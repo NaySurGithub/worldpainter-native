@@ -81,7 +81,9 @@ QIcon toolIcon(Tool tool) {
             break;
         }
         case Tool::Flatten: path({{3, 18}, {7, 9}, {15, 9}, {19, 18}}); path({{5, 5}, {17, 5}}); break;
-        case Tool::Ridge: path({{3, 18}, {11, 4}, {19, 18}}); path({{11, 4}, {11, 14}, {15, 18}}); break;
+        case Tool::Ridge:
+        case Tool::Pyramid:
+        case Tool::RotatedPyramid: path({{3, 18}, {11, 4}, {19, 18}}); path({{11, 4}, {11, 14}, {15, 18}}); break;
         case Tool::Erode: path({{3, 7}, {7, 7}, {7, 11}, {11, 11}, {11, 15}, {18, 15}}); break;
         case Tool::Paint: path({{5, 14}, {13, 5}, {17, 9}, {9, 18}, {4, 18}, {5, 14}}); path({{11, 8}, {15, 12}}); break;
         case Tool::Biome: painter.drawEllipse(QRectF(4, 4, 14, 14)); path({{6, 15}, {11, 8}, {16, 15}}); break;
@@ -297,6 +299,8 @@ QWidget *Editor::buildTools() {
     add(Tool::Flatten, "4");
     add(Tool::Ridge, "5");
     add(Tool::Erode, "6");
+    add(Tool::Pyramid, "P");
+    add(Tool::RotatedPyramid, "Shift+P");
     layout->addSpacing(9);
     layout->addWidget(label("PAINT", "Eyebrow"));
     add(Tool::Paint, "B");
@@ -337,7 +341,7 @@ QWidget *Editor::buildInspector() {
     layout->addWidget(toolHint_);
 
     auto *shape = new QComboBox;
-    shape->addItems({"Soft circle", "Hard circle", "Square"});
+    for (int i = 0; i < int(BrushShape::Count); ++i) { shape->addItem(QString::fromLatin1(name(BrushShape(i)))); }
     connect(shape, &QComboBox::currentIndexChanged, this, [this](int index) {
         canvas_->brush().shape = BrushShape(index);
         canvas_->update();
@@ -378,7 +382,7 @@ QWidget *Editor::buildInspector() {
     connect(biome, &QComboBox::currentIndexChanged, this, [this](int i) { canvas_->brush().biome = Biome(i); });
     paintPages_->addWidget(biome);
     auto *layers = new QComboBox;
-    for (auto layer : {Layer::Trees, Layer::Snow, Layer::Frost, Layer::Sand, Layer::Void, Layer::Lava}) {
+    for (auto layer : {Layer::Trees, Layer::Snow, Layer::Frost, Layer::Sand, Layer::Void, Layer::Lava, Layer::Resources}) {
         layers->addItem(swatch(color(layer)), QString::fromLatin1(name(layer)), int(layer));
     }
     connect(layers, &QComboBox::currentIndexChanged, this, [this, layers](int i) {
@@ -507,12 +511,13 @@ void Editor::selectTool(Tool tool) {
     static constexpr const char *hints[]{
         "Lift terrain. Secondary click lowers it.", "Lower terrain. Secondary click lifts it.",
         "Soften slopes and remove sharp edges.", "Level terrain to the elevation where you start.",
-        "Sculpt a steep ridge. Secondary click carves it.", "Wear down exposed peaks and edges.",
+        "Raise a mountain. Secondary click digs a crater.", "Wear down exposed peaks and edges.",
         "Paint surface materials. Secondary click reapplies the terrain theme.",
         "Paint biome regions. Secondary click restores plains.", "Add a layer. Secondary click erases it.",
         "Fill connected terrain. Secondary click lowers the fluid level.",
         "Dry up water and lava. Secondary click restores the default water level.",
-        "Pick a material from the map.", "Choose where players enter the world.", "Drag the map to move around."};
+        "Pick a material from the map.", "Choose where players enter the world.", "Drag the map to move around.",
+        "Grow a four-sided sandstone pyramid.", "Grow a sandstone pyramid rotated 45 degrees."};
     canvas_->setTool(tool);
     tools_->button(int(tool))->setChecked(true);
     toolLabel_->setText(QString::fromLatin1(name(tool)));
@@ -600,6 +605,7 @@ void Editor::newDimension() {
         } else {
             world = generate(current.name, current.bounds, current.seed, 62, Landscape::Flat);
         }
+        world.surfaceSettings = defaultSurfaceSettings(world.seed, key);
         if (key.inverted) {
             const int highest = key.id == Overworld.id ? MaxY : 255;
             world.seaLevel = MinY;
@@ -831,6 +837,7 @@ void Editor::exportMinecraft() {
     auto *commands = new QCheckBox("Enable commands", &dialog);
     auto *structures = new QCheckBox("Generate structures beyond painted chunks", &dialog);
     auto *starter = new QCheckBox("Place a starter chest near spawn", &dialog);
+    auto *resources = new QCheckBox("Generate underground resources", &dialog);
     auto *compatible = new QCheckBox("Use WorldPainter terrain-only encoding", &dialog);
     auto *subsurface = new QComboBox(&dialog);
     subsurface->addItems({"Stone and deepslate", "Stone"});
@@ -844,6 +851,7 @@ void Editor::exportMinecraft() {
     layout->addRow(commands);
     layout->addRow(structures);
     layout->addRow(starter);
+    layout->addRow(resources);
     layout->addRow("Subsurface", subsurface);
     layout->addRow(compatible);
     if (!accept(dialog, layout, "Export world")) { return; }
@@ -853,7 +861,7 @@ void Editor::exportMinecraft() {
                                  .layout = compatible->isChecked() ? ExportSettings::Layout::WorldPainter
                                                                    : ExportSettings::Layout::ModernAnvil,
                                  .subsurface = ExportSettings::Subsurface(subsurface->currentIndex()),
-                                 .starterChest = starter->isChecked()};
+                                 .starterChest = starter->isChecked(), .includeResources = resources->isChecked()};
     const auto project = document_.project();
     runTask("Exporting Minecraft regions", [project, path, options](const Progress &progress) {
         exportAnvil(project, path, options, progress);

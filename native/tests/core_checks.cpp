@@ -21,6 +21,21 @@ int main(int argc, char **argv) {
     try {
         using namespace wp;
         const auto arguments = app.arguments();
+        if (arguments.size() == 4 && arguments[1] == "--export-reference-ores") {
+            const auto imported = readLegacyWorld(arguments[2]);
+            require(imported.world.surfaceSettings && imported.world.surfaceSettings->deposits.size() >= 4 &&
+                    imported.world.at({28, 30}).resourceLevel == 15, "WorldPainter ore settings and layer import");
+            QTemporaryDir directory;
+            const auto nativePath = QDir(directory.path()).filePath("ores.wpnative");
+            writeWorkspace(imported.project(), nativePath);
+            const auto world = readProject(nativePath);
+            require(world.surfaceSettings == imported.world.surfaceSettings &&
+                    world.cells == imported.world.cells, "Native resource settings and layer round trip");
+            exportAnvil(world, arguments[3], {.mode = ExportSettings::Mode::Survival, .allowCommands = false,
+                .layout = ExportSettings::Layout::WorldPainter, .subsurface = ExportSettings::Subsurface::Stone,
+                .starterChest = true, .includeResources = true, .clockMillis = 1700000000000LL});
+            return 0;
+        }
         if (arguments.size() >= 3 && arguments[1] == "--check-reference-imports") {
             for (const auto &path : arguments.mid(2)) {
                 if (path.endsWith(".world")) {

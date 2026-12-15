@@ -21,6 +21,8 @@ import org.pepsoft.worldpainter.World2;
 import org.pepsoft.worldpainter.WorldIO;
 import org.pepsoft.worldpainter.exporting.JavaWorldExporter;
 import org.pepsoft.worldpainter.exporting.WorldExportSettings;
+import org.pepsoft.worldpainter.layers.Resources;
+import org.pepsoft.worldpainter.layers.exporters.ResourcesExporter.ResourcesExporterSettings;
 import org.pepsoft.worldpainter.plugins.PlatformManager;
 import org.pepsoft.worldpainter.plugins.WPPluginManager;
 import org.pepsoft.worldpainter.themes.SimpleTheme;
@@ -95,6 +97,7 @@ public final class ExportReference {
             return;
         }
         final boolean controlled = args[0].startsWith("controlled");
+        final boolean mineral = args[0].equals("controlledOre");
         final File folder = Files.createDirectories(Path.of(args[1])).toFile();
         final boolean legacy = platform == DefaultPlugin.JAVA_MCREGION || platform == DefaultPlugin.JAVA_ANVIL
                 || platform == DefaultPlugin.JAVA_ANVIL_1_15 || platform == DefaultPlugin.JAVA_ANVIL_1_17;
@@ -111,7 +114,31 @@ public final class ExportReference {
         surface.setSubsurfaceMaterial(Terrain.STONE);
         surface.setTopLayerMinDepth(3);
         surface.setTopLayerVariation(0);
-        surface.addTile(factory.createTile(0, 0));
+        final var tile = factory.createTile(0, 0);
+        surface.addTile(tile);
+        if (mineral) {
+            final var settings = (ResourcesExporterSettings) surface.getLayerSettings(Resources.INSTANCE);
+            final var map = ResourcesExporterSettings.class.getDeclaredField("settings");
+            map.setAccessible(true);
+            final var configurations = (java.util.Map<?, ?>) map.get(settings);
+            for (var material : settings.getMaterials()) {
+                final int chance = switch (material.name) {
+                    case "minecraft:iron_ore" -> 34;
+                    case "minecraft:diamond_ore" -> 7;
+                    case "minecraft:coal_ore" -> 18;
+                    case "minecraft:gravel" -> 65;
+                    default -> 0;
+                };
+                settings.setChance(material, chance);
+                final Object deposit = configurations.get(material);
+                final var salt = deposit.getClass().getDeclaredField("seedOffset");
+                salt.setAccessible(true);
+                salt.setLong(deposit, material.name.hashCode());
+            }
+            for (int x = 26; x < 42; x++) {
+                for (int z = 29; z < 44; z++) { tile.setLayerValue(Resources.INSTANCE, x, z, 15); }
+            }
+        }
         if (args[0].equals("dimensions")) {
             final var netherFactory = TileFactoryFactory.createFlatTileFactory(123L, Terrain.NETHERRACK,
                     0, 256, 45, 31, true, false);
@@ -121,9 +148,10 @@ public final class ExportReference {
         }
         new WorldIO(world).save(new FileOutputStream(new File(folder, world.getName() + ".world")));
         if (args[0].equals("dimensions")) { return; }
-        final var flags = controlled ? new WorldExportSettings(null, null, Set.of(WorldExportSettings.Step.RESOURCES,
-                WorldExportSettings.Step.CAVES, WorldExportSettings.Step.LIGHTING, WorldExportSettings.Step.LEAVES))
-                : WorldExportSettings.EXPORT_EVERYTHING;
+        final var skip = new java.util.HashSet<>(Set.of(WorldExportSettings.Step.CAVES,
+                WorldExportSettings.Step.LIGHTING, WorldExportSettings.Step.LEAVES));
+        if (!mineral) { skip.add(WorldExportSettings.Step.RESOURCES); }
+        final var flags = controlled ? new WorldExportSettings(null, null, skip) : WorldExportSettings.EXPORT_EVERYTHING;
         new JavaWorldExporter(world, flags).export(folder, world.getName(), null, null);
         if (controlled) { normalizeClock(folder.toPath().resolve(world.getName())); }
     }

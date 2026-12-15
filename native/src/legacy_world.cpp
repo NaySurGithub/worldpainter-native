@@ -61,6 +61,7 @@ Terrain convertTerrain(int ordinal, bool &converted) {
         case 0: return Terrain::Grass;
         case 1: return Terrain::Dirt;
         case 2: return Terrain::Sand;
+        case 3: return Terrain::Sandstone;
         case 4: return Terrain::Stone;
         case 9: return Terrain::Snow;
         case 10: return Terrain::Gravel;
@@ -76,7 +77,7 @@ Terrain convertTerrain(int ordinal, bool &converted) {
     }
     converted = true;
     switch (ordinal) {
-        case 3: case 15: case 18: case 51: case 70: return Terrain::Sand;
+        case 15: case 18: case 51: case 70: return Terrain::Sand;
         case 5: case 12: case 13: case 16: case 17: case 19: case 20: return Terrain::Stone;
         case 8: return Terrain::Snow;
         case 48: case 50: return Terrain::Dirt;
@@ -109,7 +110,7 @@ QByteArrayView array(const Object &tile, const QString &name) {
 }
 
 struct Masks {
-    QByteArrayView lava, frost, empty, absent, biomes;
+    QByteArrayView lava, frost, empty, absent, biomes, resources;
     std::vector<QByteArrayView> forests;
 };
 
@@ -129,6 +130,7 @@ Masks layers(const Object &tile, bool &converted) {
             else if (layer == "Void") { masks.empty = array(*value, "bits"); }
             else if (layer == "NotPresent") { masks.absent = array(*value, "bits"); }
             else if (layer == "Biome") { masks.biomes = value->data; }
+            else if (layer == "Resources") { masks.resources = value->data; }
             else if (layer == "DeciduousForest" || layer == "PineForest" || layer == "Jungle" || layer == "SwampLand") {
                 masks.forests.push_back(value->data);
                 converted = true;
@@ -145,9 +147,48 @@ bool bit(QByteArrayView data, int index) {
     return (word + 1) * 8 <= data.size() &&
         (qFromBigEndian<quint64>(data.constData() + word * 8) & (1ULL << (index % 64)));
 }
+quint8 nibble(QByteArrayView data, int index) {
+    return index / 2 < data.size() ? (quint8(data[index / 2]) >> ((index % 2) * 4)) & 15 : 0;
+}
+
+static SurfaceSettings surfaceSettings(const Object &dimension) {
+    SurfaceSettings settings;
+    settings.terrainSeed = dimension.number("seed");
+    settings.minimumTopDepth = std::clamp<qint64>(dimension.number("topLayerMinDepth", 3), 0, 2048);
+    settings.topDepthVariation = std::clamp<qint64>(dimension.number("topLayerVariation", 4), 0, 2048);
+    settings.coverSteepTerrain = dimension.number("coverSteepTerrain", 1);
+    settings.bottomless = dimension.number("bottomless");
+    const auto *layers = dimension.get("layerSettings");
+    if (!layers) { return settings; }
+    for (std::size_t i = 1; i < layers->children.size(); i += 2) {
+        const auto *key = layers->children[i - 1];
+        const auto *value = layers->children[i];
+        if (!key || !value || !key->is("org.pepsoft.worldpainter.layers.Resources")) { continue; }
+        settings.resourceMinimum = std::clamp<qint64>(value->number("minimumLevel"), 0, 15);
+        const auto *deposits = value->get("settings");
+        if (!deposits) { continue; }
+        for (std::size_t entry = 1; entry < deposits->children.size(); entry += 2) {
+            const auto *configuration = deposits->children[entry];
+            if (!configuration) { continue; }
+            const auto *material = configuration->get("material");
+            if (!material) { material = deposits->children[entry - 1]; }
+            const auto *identity = material ? material->get("identity") : nullptr;
+            const auto *name = identity ? identity->get("name") : nullptr;
+            if (!name && material) { name = material->get("name"); }
+            if (name && !name->text.isEmpty()) {
+                settings.deposits.push_back({name->text, int(configuration->number("minLevel")),
+                    int(configuration->number("maxLevel")), int(std::clamp<qint64>(configuration->number("chance"), 0, 1000)),
+                    configuration->number("seedOffset")});
+            }
+        }
+        break;
+    }
+    return settings;
+}
+
 bool forest(const Masks &masks, int index) {
     for (const auto bytes : masks.forests) {
-        if (index / 2 < bytes.size() && ((quint8(bytes[index / 2]) >> ((index % 2) * 4)) & 15)) { return true; }
+        if (nibble(bytes, index)) { return true; }
     }
     return false;
 }
@@ -192,6 +233,7 @@ static LegacyImport decode(const Surface &surface) {
     world.bounds = surface.bounds;
     if (const auto *name = surface.root->get("name")) { world.name = name->text; }
     world.seed = surface.dimension->number("minecraftSeed", surface.dimension->number("seed"));
+    world.surfaceSettings = surfaceSettings(*surface.dimension);
     const auto *factory = surface.dimension->get("tileFactory");
     const auto *theme = factory ? factory->get("theme") : nullptr;
     world.seaLevel = std::clamp<qint64>(theme ? theme->number("waterHeight", 62) : 62, MinY, MaxY);
@@ -224,6 +266,7 @@ static LegacyImport decode(const Surface &surface) {
             if (bit(masks.frost, i)) { cell.layers |= quint8(Layer::Frost); }
             if (bit(masks.empty, i)) { cell.layers |= quint8(Layer::Void); }
             if (forest(masks, i)) { cell.layers |= quint8(Layer::Trees); }
+            cell.resourceLevel = nibble(masks.resources, i);
             if (i < masks.biomes.size()) { cell.biome = convertBiome(quint8(masks.biomes[i]), result.convertedLayers); }
             else if (surface.key.id == Nether.id) { cell.biome = Biome::NetherWastes; }
             else if (surface.key.id == End.id) { cell.biome = Biome::TheEnd; }
@@ -298,7 +341,8 @@ void writeLegacyCopy(QByteArrayView source, const Project &project, const QStrin
         const auto initial = decode(surface).world;
         const auto &world = it.value();
         require(world.bounds == initial.bounds && world.seed == initial.seed && world.seaLevel == initial.seaLevel &&
-                world.name == initial.name, "Changed bounds, generator settings or name cannot be written to this Java dimension yet.");
+                world.name == initial.name && world.surfaceSettings == initial.surfaceSettings,
+                "Changed bounds, generator settings or name cannot be written to this Java dimension yet.");
         if (world.cells == initial.cells && world.spawn == initial.spawn) { continue; }
         altered = true;
         if (surface.key == Overworld && world.spawn != initial.spawn) {
@@ -341,13 +385,18 @@ void writeLegacyCopy(QByteArrayView source, const Project &project, const QStrin
                     else { *offsetOf(waters, "Missing Java water buffer.", i, 1) = char(raw); }
                 }
                 if (old.terrain != edited.terrain) {
-                    static constexpr quint8 JavaTerrain[]{0, 2, 4, 1, 10, 9, 52, 150, 158, 21, 49, 75, 14, 28};
+                    static constexpr quint8 JavaTerrain[]{0, 2, 4, 1, 10, 9, 52, 150, 158, 21, 49, 75, 14, 28, 3};
                     *offsetOf(materials, "Missing Java terrain buffer.", i, 1) = char(JavaTerrain[int(edited.terrain)]);
                 }
                 if (old.biome != edited.biome) {
                     static constexpr quint8 JavaBiome[]{1, 4, 2, 0, 12, 5, 37, 21, 6, 8, 9};
                     *offsetOf(masks.biomes, "The Java project has no writable biome array for an edited tile.", i, 1) =
                         char(JavaBiome[int(edited.biome)]);
+                }
+                if (old.resourceLevel != edited.resourceLevel) {
+                    auto *byte = offsetOf(masks.resources, "The Java project has no writable resource array for this tile.", i / 2, 1);
+                    const int shift = (i % 2) * 4;
+                    *byte = char((quint8(*byte) & ~(15 << shift)) | (edited.resourceLevel << shift));
                 }
                 const auto changed = quint8(old.layers ^ edited.layers);
                 constexpr quint8 supported = quint8(Layer::Lava) | quint8(Layer::Frost) | quint8(Layer::Void);

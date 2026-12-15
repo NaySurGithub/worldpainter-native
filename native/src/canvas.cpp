@@ -107,6 +107,7 @@ void Canvas::rebuild(QRect area) {
                     if (hasLayer(cell, Layer::Snow)) { pixel = blend(pixel, color(Layer::Snow), 0.92f); }
                     if (hasLayer(cell, Layer::Frost)) { pixel = blend(pixel, color(Layer::Frost), 0.55f); }
                     if (hasLayer(cell, Layer::Sand)) { pixel = blend(pixel, color(Layer::Sand), 0.9f); }
+                    if (hasLayer(cell, Layer::Resources)) { pixel = blend(pixel, color(Layer::Resources), cell.resourceLevel / 24.0f); }
                 }
                 const float east = surface(x + 1, z, cell.height), west = surface(x - 1, z, cell.height);
                 const float south = surface(x, z + 1, cell.height), north = surface(x, z - 1, cell.height);
@@ -217,7 +218,7 @@ void Canvas::drawCursor(QPainter &painter) {
     painter.setBrush(Qt::NoBrush);
     const QRectF outline(pointer_ - QPointF(radius, radius), QSizeF(radius * 2, radius * 2));
     auto ring = [&] {
-        if (brush_.shape == BrushShape::Square) { painter.drawRect(outline); }
+        if (isSquareBrush(brush_.shape)) { painter.drawRect(outline); }
         else { painter.drawEllipse(outline); }
     };
     ring();

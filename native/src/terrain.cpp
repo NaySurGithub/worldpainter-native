@@ -1,5 +1,6 @@
 #include "terrain.h"
 #include "nbt.h"
+#include "perlin_noise.h"
 
 #include <QDataStream>
 #include <QFile>
@@ -65,12 +66,34 @@ float quantizedHeight(float height) {
 int blockHeight(const Cell &cell) { return int(std::floor(double(cell.height) + 0.5)); }
 
 float radialStrength(BrushShape shape, int dx, int dz, int radius) {
-    if (shape == BrushShape::Square) { return std::max(std::abs(dx), std::abs(dz)) <= radius ? 1 : 0; }
+    dx = std::abs(dx);
+    dz = std::abs(dz);
+    if (std::max(dx, dz) > radius) { return 0; }
     const float distance = float(std::sqrt(double(dx * dx + dz * dz)));
-    if (distance > radius) { return 0; }
-    if (shape == BrushShape::Hard) { return 1; }
-    const float fraction = distance / radius;
-    return float(std::cos(fraction * std::numbers::pi)) / 2 + 0.5f;
+    float fraction = distance / radius;
+    if (isSquareBrush(shape)) {
+        if (dx != 0 && dz != 0) {
+            const int diagonal = std::min(dx, dz) * radius / std::max(dx, dz);
+            fraction /= float(std::sqrt(double(radius * radius + diagonal * diagonal))) / radius;
+        }
+    } else if (distance > radius) { return 0; }
+    switch (shape) {
+        case BrushShape::Hard:
+        case BrushShape::Square: return 1;
+        case BrushShape::LinearCircle:
+        case BrushShape::LinearSquare: return 1 - fraction;
+        case BrushShape::Soft:
+        case BrushShape::SineSquare: return float(std::cos(fraction * std::numbers::pi)) / 2 + 0.5f;
+        case BrushShape::PlateauCircle:
+        case BrushShape::PlateauSquare:
+            return fraction <= 0.5f ? 1 : float(std::cos((fraction - 0.5f) * float(2 * std::numbers::pi))) / 2 + 0.5f;
+        case BrushShape::SpikeCircle:
+        case BrushShape::SpikeSquare: return (1 - fraction) * (1 - fraction);
+        case BrushShape::DomeCircle:
+        case BrushShape::DomeSquare: return float(std::sqrt(double(1 - fraction * fraction)));
+        case BrushShape::Count: return 0;
+    }
+    Q_UNREACHABLE();
 }
 
 class HeightSamples {
@@ -109,24 +132,37 @@ private:
 constexpr char Magic[] = "WPNATIVE";
 constexpr char WorkspaceMagic[] = "WPWORLDS";
 constexpr auto FirstCellBytes = 10;
-constexpr auto CellBytes = 14;
+constexpr auto SecondCellBytes = 14;
+constexpr auto CellBytes = 15;
 constexpr auto StreamVersion = QDataStream::Qt_6_5;
 
 } // namespace
 
 bool usesTimedBrush(Tool tool) {
     return tool == Tool::Raise || tool == Tool::Lower || tool == Tool::Smooth || tool == Tool::Flatten ||
-        tool == Tool::Drain || tool == Tool::Erode;
+        tool == Tool::Drain || tool == Tool::Erode || tool == Tool::Ridge || tool == Tool::Pyramid ||
+        tool == Tool::RotatedPyramid;
+}
+
+bool isSquareBrush(BrushShape shape) {
+    return shape == BrushShape::Square || shape == BrushShape::LinearSquare || shape == BrushShape::SineSquare ||
+           shape == BrushShape::PlateauSquare || shape == BrushShape::SpikeSquare || shape == BrushShape::DomeSquare;
+}
+
+const char *name(BrushShape shape) {
+    static constexpr const char *labels[]{"Sine circle", "Constant circle", "Constant square", "Linear circle", "Linear square",
+        "Sine square", "Plateau circle", "Plateau square", "Spike circle", "Spike square", "Dome circle", "Dome square"};
+    return label(shape, labels);
 }
 
 const char *name(Tool tool) {
-    static constexpr const char *labels[]{"Raise", "Lower", "Smooth", "Flatten", "Ridge", "Erode", "Material",
-        "Biome", "Layer", "Flood", "Drain", "Sample", "Set spawn", "Pan"};
+    static constexpr const char *labels[]{"Raise", "Lower", "Smooth", "Flatten", "Mountain", "Erode", "Material",
+        "Biome", "Layer", "Flood", "Drain", "Sample", "Set spawn", "Pan", "Pyramid", "Rotated pyramid"};
     return label(tool, labels);
 }
 const char *name(Terrain terrain) {
     static constexpr const char *labels[]{"Grass", "Sand", "Stone", "Dirt", "Gravel", "Snow", "Terracotta",
-        "Deepslate", "Mud", "Beach", "Coarse dirt", "Stone mix", "Netherrack", "End stone"};
+        "Deepslate", "Mud", "Beach", "Coarse dirt", "Stone mix", "Netherrack", "End stone", "Sandstone"};
     return label(terrain, labels);
 }
 const char *name(Biome biome) {
@@ -142,12 +178,13 @@ const char *name(Layer layer) {
         case Layer::Sand: return "Sand cover";
         case Layer::Void: return "Void";
         case Layer::Lava: return "Lava";
+        case Layer::Resources: return "Resources";
     }
     Q_UNREACHABLE();
 }
 QColor color(Terrain terrain) {
     static constexpr QRgb colors[]{0x6b8c5c, 0xd5be87, 0x92908a, 0x957052, 0x8e8576, 0xe7eeed,
-                                  0xbc7657, 0x5a5a64, 0x61514b, 0xc2b285, 0x91674f, 0x8c8a83, 0x874946, 0xd1c797};
+                                  0xbc7657, 0x5a5a64, 0x61514b, 0xc2b285, 0x91674f, 0x8c8a83, 0x874946, 0xd1c797, 0xc9ae73};
     return QColor::fromRgb(colors[static_cast<int>(terrain)]);
 }
 QColor color(Biome biome) {
@@ -163,10 +200,12 @@ QColor color(Layer layer) {
         case Layer::Sand: return QColor(218, 196, 128);
         case Layer::Void: return QColor(21, 28, 35);
         case Layer::Lava: return QColor(240, 104, 55);
+        case Layer::Resources: return QColor(203, 140, 80);
     }
     Q_UNREACHABLE();
 }
 bool hasLayer(const Cell &cell, Layer layer) {
+    if (layer == Layer::Resources) { return cell.resourceLevel != 0; }
     return cell.layers & static_cast<quint8>(layer);
 }
 
@@ -201,6 +240,7 @@ World generate(QString name, QRect bounds, qint64 seed, int seaLevel, Landscape 
     require(seaLevel >= MinY && seaLevel <= MaxY, "Water level is outside the build height limits.");
     World world{std::move(name), seed, seaLevel, bounds, bounds.center(), {}};
     world.cells.resize(qsizetype(bounds.width()) * bounds.height());
+    world.surfaceSettings = defaultSurfaceSettings(seed);
     const double scale = std::min(bounds.width(), bounds.height()) / 512.0;
     const double centerX = bounds.center().x();
     const double centerZ = bounds.center().y();
@@ -469,6 +509,7 @@ void Document::resizeWorld(QRect bounds) {
     validateBounds(bounds);
     if (bounds == world_.bounds) { return; }
     auto next = generate(world_.name, bounds, world_.seed, world_.seaLevel, Landscape::Hills);
+    next.surfaceSettings = world_.surfaceSettings;
     const QRect overlap = bounds.intersected(world_.bounds);
     for (int z = overlap.top(); z <= overlap.bottom(); ++z) {
         for (int x = overlap.left(); x <= overlap.right(); ++x) { next.at({x, z}) = world_.at({x, z}); }
@@ -583,8 +624,57 @@ void Document::erode(QPoint center) {
     }
 }
 
+void Document::raisePyramid(QPoint center, bool rotated) {
+    if (!world_.contains(center)) { return; }
+    auto summit = world_.at(center);
+    float height = summit.height;
+    if (height < MaxY - 0.5f) { summit.setRawHeight(summit.rawHeight() + 256); }
+    summit.terrain = Terrain::Sandstone;
+    QRect dirty;
+    changeCell(center, summit, dirty);
+    const auto raise = [&](QPoint location) {
+        // Missing columns are lower than a ring in the original algorithm and do not get written.
+        if (!world_.contains(location)) { return true; }
+        auto cell = world_.at(location);
+        if (cell.height >= height) { return false; }
+        cell.setRawHeight(qint32((height - MinY) * 256));
+        cell.terrain = Terrain::Sandstone;
+        changeCell(location, cell, dirty);
+        return true;
+    };
+    for (int ring = 1; ring < MaxY - MinY + 1; ++ring, --height) {
+        bool raised = false;
+        if (rotated) {
+            for (int i = 0; i < ring; ++i) {
+                raised |= raise(center + QPoint(-ring + i, -i));
+                raised |= raise(center + QPoint(i, -ring + i));
+                raised |= raise(center + QPoint(ring - i, i));
+                raised |= raise(center + QPoint(-i, ring - i));
+            }
+        } else {
+            for (int i = -ring; i <= ring; ++i) {
+                raised |= raise(center + QPoint(i, -ring));
+                raised |= raise(center + QPoint(i, ring));
+            }
+            for (int i = -ring + 1; i < ring; ++i) {
+                raised |= raise(center + QPoint(-ring, i));
+                raised |= raise(center + QPoint(ring, i));
+            }
+        }
+        if (!raised) { break; }
+    }
+    if (!dirty.isEmpty()) {
+        strokeBounds_ |= dirty;
+        emit changed(dirty);
+    }
+}
+
 void Document::applyStamp(QPointF point) {
     if (brush_.tool == Tool::Erode) { erode(point.toPoint()); return; }
+    if (brush_.tool == Tool::Pyramid || brush_.tool == Tool::RotatedPyramid) {
+        raisePyramid(point.toPoint(), brush_.tool == Tool::RotatedPyramid);
+        return;
+    }
     const int radius = brush_.radius;
     const bool timed = usesTimedBrush(brush_.tool);
     if (timed) { point = point.toPoint(); }
@@ -597,20 +687,25 @@ void Document::applyStamp(QPointF point) {
     const float level = brush_.strength / 100.0f;
     const float dynamicLevel = pressure_ * level * 2;
     const float heightAdjustment = float(double(dynamicLevel) * dynamicLevel);
+    const auto center = point.toPoint();
+    const float peak = world_.contains(center) ? world_.at(center).height - MinY : 0;
+    const float peakHeight = std::clamp(peak + (inverted_ ? -heightAdjustment : heightAdjustment), 0.0f, float(MaxY - MinY));
+    static const PerlinNoise mountainNoise(67);
+    constexpr float MountainBlobSize = 32.771f;
     QRect dirty;
     for (int z = area.top(); z <= area.bottom(); ++z) {
         for (int x = area.left(); x <= area.right(); ++x) {
             const double dx = std::abs(x - point.x());
             const double dz = std::abs(z - point.y());
-            const double distance = (brush_.shape == BrushShape::Square ? std::max(dx, dz) : std::hypot(dx, dz)) / radius;
-            if (distance > 1) { continue; }
+            const double distance = (isSquareBrush(brush_.shape) ? std::max(dx, dz) : std::hypot(dx, dz)) / radius;
+            if (!timed && distance > 1) { continue; }
             const auto &current = world_.at({x, z});
             if (!current.present || current.height < brush_.minHeight || current.height > brush_.maxHeight ||
                 (brush_.onlyLand && current.height < current.water)) { continue; }
             auto next = current;
-            const float weight = timed ? radialStrength(brush_.shape, int(dx), int(dz), radius)
-                : brush_.shape == BrushShape::Soft ? 1 - distance * distance : 1;
-            if (weight <= 0) { continue; }
+            const float weight = !timed && brush_.shape == BrushShape::Soft ? 1 - distance * distance
+                : radialStrength(brush_.shape, x - center.x(), z - center.y(), radius);
+            if (!(weight > 0)) { continue; }
             const float amount = pressure_ * (weight * level);
             switch (brush_.tool) {
                 case Tool::Raise:
@@ -622,7 +717,16 @@ void Document::applyStamp(QPointF point) {
                     if (lower ? height < current.height : height > current.height) { next.height = height; }
                     break;
                 }
-                case Tool::Ridge: next.height += (inverted_ ? -1 : 1) * amount * (1 - distance) * 23; break;
+                case Tool::Ridge: {
+                    const float allowed = (0.5f - std::abs(weight - 0.5f)) / 5;
+                    const float noise = mountainNoise.sample(x / MountainBlobSize, z / MountainBlobSize);
+                    const float noisyWeight = std::clamp(weight + noise * allowed * weight, 0.0f, 1.0f);
+                    constexpr float MaxRange = MaxY - MinY;
+                    const float height = (inverted_ ? std::max(MaxRange - (MaxRange - peakHeight) * noisyWeight, 0.0f)
+                                                     : std::min(peakHeight * noisyWeight, MaxRange)) + MinY;
+                    if (inverted_ ? height < current.height : height > current.height) { next.height = height; }
+                    break;
+                }
                 case Tool::Flatten: {
                     const float height = amount * flattenHeight_ + (1 - amount) * current.height;
                     if (brush_.flattenMode == FlattenMode::Both ||
@@ -643,6 +747,8 @@ void Document::applyStamp(QPointF point) {
                         next.terrain = inverted_ ? themedTerrain(next.height, world_.seaLevel) : brush_.terrain;
                     } else if (brush_.tool == Tool::Biome) {
                         next.biome = inverted_ ? Biome::Plains : brush_.biome;
+                    } else if (brush_.layer == Layer::Resources) {
+                        next.resourceLevel = inverted_ ? 0 : std::clamp(int(std::lround(15 * amount)), 1, 15);
                     } else {
                         const auto mask = static_cast<quint8>(brush_.layer);
                         next.layers = inverted_ ? next.layers & ~mask : next.layers | mask;
@@ -661,7 +767,9 @@ void Document::applyStamp(QPointF point) {
                 case Tool::Flood:
                 case Tool::Pick:
                 case Tool::Spawn:
-                case Tool::Pan: break;
+                case Tool::Pan:
+                case Tool::Pyramid:
+                case Tool::RotatedPyramid: break;
             }
             if (next.height != current.height) {
                 next.height = quantizedHeight(next.height);
@@ -736,15 +844,30 @@ static void writeWorld(const World &world, QIODevice &file) {
     cells.setFloatingPointPrecision(QDataStream::SinglePrecision);
     for (const auto &cell : world.cells) {
         cells << cell.height << cell.water << quint8(cell.terrain) << quint8(cell.biome) << cell.layers
-              << quint8(cell.present) << cell.rawHeightOverride;
+              << quint8(cell.present) << cell.rawHeightOverride << cell.resourceLevel;
     }
     const auto payload = qCompress(data, 5);
     QDataStream stream(&file);
     stream.setVersion(StreamVersion);
     stream.writeRawData(Magic, 8);
     // Store bounded byte lengths so file input never allocates through QDataStream's container deserializers.
-    stream << quint16(2) << world.seed << qint16(world.seaLevel) << world.bounds << world.spawn << quint16(title.size());
+    stream << quint16(3) << world.seed << qint16(world.seaLevel) << world.bounds << world.spawn << quint16(title.size());
     require(stream.writeRawData(title.constData(), title.size()) == title.size(), file.errorString());
+    stream << quint8(world.surfaceSettings.has_value());
+    if (world.surfaceSettings) {
+        const auto &settings = *world.surfaceSettings;
+        require(settings.deposits.size() <= 256, "The project contains too many resource deposits.");
+        stream << settings.terrainSeed << qint32(settings.minimumTopDepth) << qint32(settings.topDepthVariation)
+               << quint8(settings.coverSteepTerrain) << quint8(settings.bottomless) << settings.resourceMinimum
+               << quint16(settings.deposits.size());
+        for (const auto &deposit : settings.deposits) {
+            const auto material = deposit.material.toUtf8();
+            require(!material.isEmpty() && material.size() <= 256, "A resource deposit has an invalid material name.");
+            stream << quint16(material.size());
+            require(stream.writeRawData(material.constData(), material.size()) == material.size(), file.errorString());
+            stream << qint32(deposit.minY) << qint32(deposit.maxY) << qint32(deposit.chance) << deposit.seedOffset;
+        }
+    }
     require(file.write(payload) == payload.size() && stream.status() == QDataStream::Ok, file.errorString());
 }
 
@@ -757,7 +880,7 @@ static World readWorld(QIODevice &file, qint64 length) {
     quint16 version, titleSize;
     qint16 sea;
     stream >> version >> world.seed >> sea >> world.bounds >> world.spawn >> titleSize;
-    require(stream.status() == QDataStream::Ok && (version == 1 || version == 2), "Unsupported Native project format.");
+    require(stream.status() == QDataStream::Ok && version >= 1 && version <= 3, "Unsupported Native project format.");
     validateBounds(world.bounds);
     require(sea >= MinY && sea <= MaxY && titleSize <= 4096 && world.bounds.contains(world.spawn),
             "Invalid project metadata.");
@@ -765,8 +888,38 @@ static World readWorld(QIODevice &file, qint64 length) {
     const auto title = file.read(titleSize);
     require(title.size() == titleSize, "Incomplete project name.");
     world.name = QString::fromUtf8(title);
+    if (version >= 3) {
+        quint8 hasSurface;
+        stream >> hasSurface;
+        require(stream.status() == QDataStream::Ok && hasSurface <= 1, "Invalid surface settings flag.");
+        if (hasSurface) {
+            auto &settings = world.surfaceSettings.emplace();
+            quint8 cover, bottomless;
+            quint16 deposits;
+            stream >> settings.terrainSeed >> settings.minimumTopDepth >> settings.topDepthVariation >> cover
+                   >> bottomless >> settings.resourceMinimum >> deposits;
+            require(stream.status() == QDataStream::Ok && cover <= 1 && bottomless <= 1 && deposits <= 256 &&
+                    settings.resourceMinimum <= 15 && settings.minimumTopDepth >= 0 && settings.minimumTopDepth <= 2048 &&
+                    settings.topDepthVariation >= 0 && settings.topDepthVariation <= 2048, "Invalid surface export settings.");
+            settings.coverSteepTerrain = cover;
+            settings.bottomless = bottomless;
+            for (int i = 0; i < deposits; ++i) {
+                quint16 nameSize;
+                stream >> nameSize;
+                require(stream.status() == QDataStream::Ok && nameSize > 0 && nameSize <= 256,
+                        "Invalid resource deposit material name.");
+                const auto name = file.read(nameSize);
+                require(name.size() == nameSize, "Truncated resource deposit material name.");
+                ResourceDeposit deposit{.material = QString::fromUtf8(name)};
+                stream >> deposit.minY >> deposit.maxY >> deposit.chance >> deposit.seedOffset;
+                require(stream.status() == QDataStream::Ok && deposit.chance >= 0 && deposit.chance <= 1000,
+                        "Invalid resource deposit settings.");
+                settings.deposits.push_back(std::move(deposit));
+            }
+        }
+    }
     const auto count = qsizetype(world.bounds.width()) * world.bounds.height();
-    const int cellBytes = version == 1 ? FirstCellBytes : CellBytes;
+    const int cellBytes = version == 1 ? FirstCellBytes : version == 2 ? SecondCellBytes : CellBytes;
     const auto remaining = end - file.pos();
     require(remaining > 0 && remaining <= count * cellBytes + count / 500 + 1024,
             "Project payload exceeds its declared bounds.");
@@ -784,9 +937,10 @@ static World readWorld(QIODevice &file, qint64 length) {
         quint8 material, biome, present;
         cells >> cell.height >> cell.water >> material >> biome >> cell.layers >> present;
         if (version >= 2) { cells >> cell.rawHeightOverride; }
+        if (version >= 3) { cells >> cell.resourceLevel; }
         require(std::isfinite(cell.height) && cell.height >= MinY && cell.height <= MaxY &&
                 cell.water >= MinY && cell.water <= MaxY && material < quint8(Terrain::Count) &&
-                biome < quint8(Biome::Count) && present <= 1, "Project contains an invalid terrain column.");
+                biome < quint8(Biome::Count) && present <= 1 && cell.resourceLevel <= 15, "Project contains an invalid terrain column.");
         if (cell.rawHeightOverride != Cell::NoRawOverride) { cell.setRawHeight(cell.rawHeightOverride); }
         cell.terrain = Terrain(material);
         cell.biome = Biome(biome);

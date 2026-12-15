@@ -14,6 +14,7 @@ using Shape = TileFactorySettings::Shape;
 quint8 terrainOrdinal(Terrain terrain) {
     switch (terrain) {
         case Terrain::Grass: return 0;
+        case Terrain::Sandstone: return 3;
         case Terrain::Snow: return 9;
         case Terrain::Beach: return 21;
         case Terrain::CoarseDirt: return 49;
@@ -112,6 +113,43 @@ QByteArray fluidBrushesSnapshot() {
     return bytes;
 }
 
+QByteArray sculptSnapshot(bool mountains) {
+    auto world = generateUpstreamTerrain("Parity", QRect(-1, 0, 1, 1), -567,
+        {.shape = Shape::Flat, .baseHeight = 68, .beaches = false});
+    for (int z = 0; z < 128; ++z) {
+        for (int x = 0; x < 128; ++x) { world.at({x - 128, z}).height = 68 + (x % 9 - z % 11) * 0.125f; }
+    }
+    Document document;
+    document.replace(std::move(world));
+    Brush brush;
+    for (int i = 0; i < int(BrushShape::Count); ++i) {
+        brush.shape = BrushShape(i);
+        brush.radius = 14 + i % 4;
+        brush.strength = 40 + 4 * i;
+        document.applyBrush(brush, {-112.0 + (i % 4) * 24, 22.0 + (i / 4) * 33}, i % 2 == 1, 0.83f);
+    }
+    if (mountains) {
+        brush.tool = Tool::Ridge;
+        brush.shape = BrushShape::PlateauCircle;
+        brush.radius = 31;
+        brush.strength = 94;
+        document.applyBrush(brush, {-72, 58});
+        document.applyBrush(brush, {-73, 60});
+        document.applyBrush(brush, {-85, 59}, true, 0.64f);
+        brush.tool = Tool::Pyramid;
+        for (int i = 0; i < 7; ++i) { document.applyBrush(brush, {-71, 57}); }
+        brush.tool = Tool::RotatedPyramid;
+        for (int i = 0; i < 12; ++i) { document.applyBrush(brush, {-82, 61}); }
+    }
+    QByteArray bytes;
+    QDataStream out(&bytes, QIODevice::WriteOnly);
+    for (const auto &cell : document.world().cells) {
+        out << cell.rawHeight();
+        if (mountains) { out << terrainOrdinal(cell.terrain); }
+    }
+    return bytes;
+}
+
 } // namespace
 
 int main(int argc, char **argv) {
@@ -169,6 +207,10 @@ int main(int argc, char **argv) {
           heightBrushSnapshot(3), 4);
     check("fluid-brushes.bin", "5c7ab646e8d5eed75fc058ecd0bf59f5e2fe7d63586198796e8b64ec18e570f0",
           fluidBrushesSnapshot(), 3);
-    if (!failures) { std::cout << "Six terrain fixtures and four brush fixtures match Java byte for byte.\n"; }
+    check("brush-shapes.bin", "9419b45bd94ebc2e4a9e6e65a04cbdb7f78b78009fd6bc40177065f16b144ca0",
+          sculptSnapshot(false), 4);
+    check("mountain-pyramids.bin", "b295c3faf2aaaba8e8199a5a9874f5d05cb78ed88387de0aa0fd072a5e240a96",
+          sculptSnapshot(true), 5);
+    if (!failures) { std::cout << "Six terrain fixtures and six brush fixtures match Java byte for byte.\n"; }
     return failures ? 1 : 0;
 }

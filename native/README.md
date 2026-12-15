@@ -24,6 +24,7 @@ On Linux or Windows, use the same CMake configure and build steps with `CMAKE_PR
 - Import grayscale height maps or export 16-bit PNG. The exported PNG uses the full Overworld elevation range of −64 to 319.
 - Switch dimensions in the header. **Edit → Add dimension** creates a Nether, End, or ceiling. Save the whole project in one `.wpnative` file.
 - Import Minecraft Java terrain from McRegion and Anvil saves. Anvil imports cover the numeric, flattened, and modern chunk layouts. Imports sample terrain, water and lava levels, and biomes. Export the Overworld, Nether, and End to a new Java 1.21.11 or 26.1 save.
+- **Generate underground resources** uses resource layer intensity, vertical ranges, and per-material placement settings from an imported Java project. Paint the Resources layer to change local intensity.
 - **File → Merge terrain into a Minecraft copy** edits existing chunks in a separate Java 1.18 or later save. It transfers elevation, terrain, fluids, and biomes where they differ. Unedited region files are copied byte for byte. The original save stays available.
 
 ## MCP connections
@@ -48,12 +49,15 @@ java -Djava.awt.headless=true -Duser.home="$ref" -cp '/path/to/worldpainter/lib/
   native/reference/ExportReference.java controlled "$ref/exports"
 java -Djava.awt.headless=true -Duser.home="$ref" -cp '/path/to/worldpainter/lib/*' \
   native/reference/ExportReference.java controlled26 "$ref/exports26"
+java -Djava.awt.headless=true -Duser.home="$ref" -cp '/path/to/worldpainter/lib/*' \
+  native/reference/ExportReference.java controlledOre "$ref/ores"
 native/build/terrain_parity "$ref/tiles"
-native/build/export_parity "$ref/exports/Controlled Flat" "$ref/exports26/Controlled Flat"
+native/build/export_parity "$ref/exports/Controlled Flat" "$ref/exports26/Controlled Flat" \
+  "$ref/ores/Controlled Flat"
 ```
 
-Six terrain fixtures compare every column's fixed-point elevation, water level, terrain ID, lava flag, and frost flag. Four brush fixtures exercise raise and lower, smoothing and flattening, erosion, and connected water and lava fills with the sponge. They include negative coordinates, pressure, and multiple ticks. The controlled 1.21.11 and 26.1 exports compare the complete level metadata, `session.lock`, and region file, including the starter chest. Its Java fixture fixes the clock and disables cave, resource, lighting, and leaf processing.
+Six terrain fixtures compare every column's fixed-point elevation, water level, terrain ID, lava flag, and frost flag. Six brush fixtures cover 12 shapes, raise and lower, smoothing and flattening, erosion, water and lava fills, the sponge, mountain, and both pyramids. They include negative coordinates, pressure, and multiple ticks. Three controlled Minecraft exports compare the complete level metadata, `session.lock`, and region file, including the starter chest. The 1.21.11 resources fixture also covers iron, coal, diamonds, gravel, and locally painted resource intensity. The Java fixtures fix the clock and disable cave, lighting, and leaf processing.
 
 ## Remaining parity work
 
-General export still needs upstream ore and cave passes, lighting, detailed terrain and object placement, fluid ticks, and other Minecraft format versions. Java projects still need arbitrary layer and custom material data and general-purpose `.world` creation. Export for master, ceiling, and cave dimensions still needs porting. Other gaps include full Minecraft merge behavior, all upstream brush and paint modes, WorldPainter scripting and plugin migration, and native coverage for the full import and export settings. The controlled exports are the current byte-for-byte export baselines. Select **Use WorldPainter terrain-only encoding** in the export dialog to use that codec.
+General export still needs upstream cave passes, lighting, detailed terrain and object placement, fluid ticks, and other Minecraft format versions. Java projects still need arbitrary layer and custom material data and general-purpose `.world` creation. Export for master, ceiling, and cave dimensions still needs porting. Other gaps include full Minecraft merge behavior, additional brush and paint modes, WorldPainter scripting and plugin migration, and native coverage for the full import and export settings. Select **Use WorldPainter terrain-only encoding** in the export dialog to use the tested Minecraft codec.

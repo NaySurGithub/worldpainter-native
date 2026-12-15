@@ -146,7 +146,7 @@ private:
             tool("terrain_stamp", "Apply a single brush tick to the open terrain as one undoable edit.",
                 schema({{"x", coordinate}, {"z", coordinate}, {"radius", integerSchema(1, 256)},
                         {"strength", integerSchema(1, 100)}, {"tool", QJsonObject{{"type", "string"}, {"enum", QJsonArray{
-                             "raise", "lower", "smooth", "flatten", "erode", "flood", "lava", "sponge"}}}},
+                             "raise", "lower", "smooth", "flatten", "erode", "flood", "lava", "sponge", "mountain", "pyramid", "rotated_pyramid"}}}},
                         {"invert", QJsonObject{{"type", "boolean"}}}}, {"x", "z", "tool"}), false),
             tool("dimension_select", "Switch to a playable dimension in the open project.",
                 schema({{"dimension", QJsonObject{{"type", "string"}, {"enum", QJsonArray{"overworld", "nether", "end"}}}}},
@@ -189,7 +189,8 @@ private:
         }
         if (tool == "terrain_stamp") {
             static const QHash<QString, Tool> types{{"raise", Tool::Raise}, {"lower", Tool::Lower}, {"smooth", Tool::Smooth},
-                {"flatten", Tool::Flatten}, {"erode", Tool::Erode}, {"flood", Tool::Flood}, {"lava", Tool::Flood}, {"sponge", Tool::Drain}};
+                {"flatten", Tool::Flatten}, {"erode", Tool::Erode}, {"flood", Tool::Flood}, {"lava", Tool::Flood}, {"sponge", Tool::Drain},
+                {"mountain", Tool::Ridge}, {"pyramid", Tool::Pyramid}, {"rotated_pyramid", Tool::RotatedPyramid}};
             const auto point = location(arguments);
             const auto selected = arguments.value("tool").toString();
             if (!world.contains(point) || !types.contains(selected)) { throw std::invalid_argument("Choose a supported tool and a point inside the map."); }

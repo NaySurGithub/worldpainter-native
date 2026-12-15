@@ -18,6 +18,10 @@ import org.pepsoft.worldpainter.operations.Flatten;
 import org.pepsoft.worldpainter.operations.Sponge;
 import org.pepsoft.worldpainter.operations.Flood;
 import org.pepsoft.worldpainter.operations.Erode;
+import org.pepsoft.worldpainter.operations.RaiseMountain;
+import org.pepsoft.worldpainter.operations.RaisePyramid;
+import org.pepsoft.worldpainter.operations.RaiseRotatedPyramid;
+import org.pepsoft.worldpainter.operations.TerrainShapingOptions;
 import org.pepsoft.worldpainter.layers.FloodWithLava;
 import org.pepsoft.worldpainter.BrushControl;
 import org.pepsoft.worldpainter.MapDragControl;
@@ -135,6 +139,59 @@ public final class BrushReference {
                 for (int x = 0; x < 128; x++) {
                     out.writeShort(tile.getWaterLevel(x, z));
                     out.writeBoolean(tile.getBitLayerValue(FloodWithLava.INSTANCE, x, z));
+                }
+            }
+        }
+
+        for (int x = 0; x < 128; x++) {
+            for (int z = 0; z < 128; z++) {
+                tile.setHeight(x, z, 68 + (x % 9 - z % 11) * 0.125f);
+                tile.setTerrain(x, z, Terrain.GRASS);
+            }
+        }
+        final SymmetricBrush[] shapes = {SymmetricBrush.COSINE_CIRCLE, SymmetricBrush.CONSTANT_CIRCLE,
+            SymmetricBrush.CONSTANT_SQUARE, SymmetricBrush.LINEAR_CIRCLE, SymmetricBrush.LINEAR_SQUARE,
+            SymmetricBrush.COSINE_SQUARE, SymmetricBrush.PLATEAU_CIRCLE, SymmetricBrush.PLATEAU_SQUARE,
+            SymmetricBrush.SPIKE_CIRCLE, SymmetricBrush.SPIKE_SQUARE, SymmetricBrush.DOME_CIRCLE, SymmetricBrush.DOME_SQUARE};
+        for (int i = 0; i < shapes.length; i++) {
+            operation.setBrush(shapes[i].clone());
+            operation.setRadius(14 + i % 4);
+            operation.setLevel((40 + 4 * i) / 100f);
+            tick.invoke(operation, -112 + (i % 4) * 24, 22 + (i / 4) * 33, i % 2 == 1, true, 0.83f);
+        }
+        try (var out = new DataOutputStream(new BufferedOutputStream(Files.newOutputStream(directory.resolve("brush-shapes.bin"))))) {
+            for (int z = 0; z < 128; z++) {
+                for (int x = 0; x < 128; x++) { out.writeInt(tile.getRawHeight(x, z)); }
+            }
+        }
+        final var mountain = new RaiseMountain(view);
+        mountain.setBrush(SymmetricBrush.PLATEAU_CIRCLE.clone());
+        mountain.setRadius(31);
+        mountain.setLevel(0.94f);
+        final var options = RaiseMountain.class.getDeclaredField("options");
+        options.setAccessible(true);
+        ((TerrainShapingOptions<?>) options.get(mountain)).setApplyTheme(false);
+        final var mountainTick = RaiseMountain.class.getDeclaredMethod("tick", int.class, int.class, boolean.class,
+                boolean.class, float.class);
+        mountainTick.setAccessible(true);
+        mountainTick.invoke(mountain, -72, 58, false, true, 1.0f);
+        mountainTick.invoke(mountain, -73, 60, false, false, 1.0f);
+        mountainTick.invoke(mountain, -85, 59, true, false, 0.64f);
+        final var pyramid = new RaisePyramid(view);
+        final var pyramidTick = RaisePyramid.class.getDeclaredMethod("tick", int.class, int.class, boolean.class,
+                boolean.class, float.class);
+        pyramidTick.setAccessible(true);
+        for (int i = 0; i < 7; i++) { pyramidTick.invoke(pyramid, -71, 57, false, i == 0, 1.0f); }
+        final var rotated = new RaiseRotatedPyramid(view);
+        final var rotatedTick = RaiseRotatedPyramid.class.getDeclaredMethod("tick", int.class, int.class, boolean.class,
+                boolean.class, float.class);
+        rotatedTick.setAccessible(true);
+        for (int i = 0; i < 12; i++) { rotatedTick.invoke(rotated, -82, 61, false, i == 0, 1.0f); }
+        try (var out = new DataOutputStream(new BufferedOutputStream(Files.newOutputStream(directory.resolve("mountain-pyramids.bin"))))) {
+            for (int z = 0; z < 128; z++) {
+                for (int x = 0; x < 128; x++) {
+                    out.writeInt(tile.getRawHeight(x, z));
+                    out.writeByte(tile.getTerrain(x, z).ordinal());
                 }
             }
         }

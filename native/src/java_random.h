@@ -8,6 +8,11 @@ class JavaRandom {
 public:
     explicit JavaRandom(qint64 seed) : state_(quint64(seed) ^ Multiplier) {}
 
+    qint64 nextLong() {
+        const qint64 high = qint32(next(32));
+        const qint64 low = qint32(next(32));
+        return qint64((quint64(high) << 32) + quint64(low));
+    }
     bool nextBoolean() { return next(1) != 0; }
     float nextFloat() { return next(24) / 16777216.0f; }
     int nextInt(int bound) {

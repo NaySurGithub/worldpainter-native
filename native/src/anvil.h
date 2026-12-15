@@ -18,6 +18,7 @@ struct ExportSettings {
     Layout layout = Layout::ModernAnvil;
     Subsurface subsurface = Subsurface::StoneAndDeepslate;
     bool starterChest = false;
+    bool includeResources = false;
     std::optional<qint64> clockMillis;
 };
 

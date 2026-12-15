@@ -11,6 +11,7 @@
 #include <QVector>
 #include <compare>
 #include <limits>
+#include <optional>
 #include <unordered_map>
 
 namespace wp {
@@ -20,11 +21,14 @@ inline constexpr int MaxY = 319;
 inline constexpr int MinExtent = 16;
 inline constexpr int MaxExtent = 4096;
 
-enum class Terrain : quint8 { Grass, Sand, Stone, Dirt, Gravel, Snow, Terracotta, Deepslate, Mud, Beach, CoarseDirt, StoneMix, Netherrack, EndStone, Count };
+enum class Terrain : quint8 { Grass, Sand, Stone, Dirt, Gravel, Snow, Terracotta, Deepslate, Mud, Beach, CoarseDirt, StoneMix, Netherrack, EndStone, Sandstone, Count };
 enum class Biome : quint8 { Plains, Forest, Desert, Ocean, SnowyPlains, Taiga, Badlands, Jungle, Swamp, NetherWastes, TheEnd, Count };
-enum class Layer : quint8 { Trees = 1, Snow = 2, Frost = 4, Sand = 8, Void = 16, Lava = 32 };
-enum class Tool { Raise, Lower, Smooth, Flatten, Ridge, Erode, Paint, Biome, Layer, Flood, Drain, Pick, Spawn, Pan };
-enum class BrushShape { Soft, Hard, Square };
+enum class Layer : quint8 { Trees = 1, Snow = 2, Frost = 4, Sand = 8, Void = 16, Lava = 32, Resources = 64 };
+enum class Tool { Raise, Lower, Smooth, Flatten, Ridge, Erode, Paint, Biome, Layer, Flood, Drain, Pick, Spawn, Pan, Pyramid, RotatedPyramid };
+enum class BrushShape {
+    Soft, Hard, Square, LinearCircle, LinearSquare, SineSquare, PlateauCircle, PlateauSquare,
+    SpikeCircle, SpikeSquare, DomeCircle, DomeSquare, Count
+};
 enum class FlattenMode { Both, RaiseOnly, LowerOnly };
 enum class Landscape { Archipelago, Mountains, Hills, Flat };
 
@@ -35,6 +39,7 @@ struct Cell {
     Biome biome = Biome::Plains;
     quint8 layers = 0;
     bool present = true;
+    quint8 resourceLevel = 0;
     static constexpr qint32 NoRawOverride = std::numeric_limits<qint32>::max();
     qint32 rawHeightOverride = NoRawOverride;
     qint32 rawHeight() const;
@@ -57,6 +62,26 @@ struct Brush {
     FlattenMode flattenMode = FlattenMode::Both;
 };
 
+struct ResourceDeposit {
+    QString material;
+    int minY = 0;
+    int maxY = MaxY;
+    int chance = 0;
+    qint64 seedOffset = 0;
+    bool operator==(const ResourceDeposit &) const = default;
+};
+
+struct SurfaceSettings {
+    qint64 terrainSeed = 0;
+    int minimumTopDepth = 3;
+    int topDepthVariation = 0;
+    bool coverSteepTerrain = false;
+    bool bottomless = false;
+    quint8 resourceMinimum = 0;
+    QVector<ResourceDeposit> deposits;
+    bool operator==(const SurfaceSettings &) const = default;
+};
+
 struct World {
     QString name;
     qint64 seed = 0;
@@ -64,6 +89,7 @@ struct World {
     QRect bounds;
     QPoint spawn;
     QVector<Cell> cells;
+    std::optional<SurfaceSettings> surfaceSettings;
 
     qsizetype index(QPoint point) const;
     const Cell &at(QPoint point) const;
@@ -89,6 +115,7 @@ struct Project {
 };
 
 QString dimensionName(DimensionKey key);
+SurfaceSettings defaultSurfaceSettings(qint64 seed, DimensionKey key = Overworld);
 
 class Document : public QObject {
     Q_OBJECT
@@ -126,6 +153,7 @@ private:
     void applyStamp(QPointF point);
     void flood(QPoint point);
     void erode(QPoint point);
+    void raisePyramid(QPoint point, bool rotated);
     void changeCell(QPoint point, const Cell &next, QRect &dirty);
     World &worldFor(DimensionKey key);
 
@@ -145,6 +173,8 @@ private:
 };
 
 bool usesTimedBrush(Tool tool);
+bool isSquareBrush(BrushShape shape);
+const char *name(BrushShape shape);
 const char *name(Tool tool);
 const char *name(Terrain terrain);
 const char *name(Biome biome);
