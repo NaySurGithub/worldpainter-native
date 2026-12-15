@@ -781,18 +781,45 @@ void Editor::importHeight() {
     if (!confirmDiscard()) { return; }
     const QString path = QFileDialog::getOpenFileName(this, "Import height map", {}, "Images (*.png *.tif *.tiff *.bmp *.jpg *.jpeg *.pgm)");
     if (path.isEmpty()) { return; }
+    double white;
+    try { white = heightMapWhiteSample(path); }
+    catch (const std::exception &error) { showError(QString::fromUtf8(error.what())); return; }
     QDialog dialog(this);
     auto *layout = form(dialog, "Height map elevations");
-    auto *low = integer(MinY, MaxY - 1, MinY, &dialog);
-    auto *high = integer(MinY + 1, MaxY, MaxY, &dialog);
+    const auto sample = [&](double value) {
+        auto *input = new QDoubleSpinBox(&dialog);
+        input->setDecimals(6);
+        input->setRange(-4294967295.0, 4294967295.0);
+        input->setValue(value);
+        return input;
+    };
+    auto *imageLow = sample(0), *imageHigh = sample(white);
+    auto *low = integer(MinY, MaxY - 1, white <= 255 ? 0 : MinY, &dialog);
+    auto *high = integer(MinY + 1, MaxY, white >= 255 && white <= MaxY ? int(white) : MaxY, &dialog);
     auto *water = integer(MinY, MaxY, 62, &dialog);
-    layout->addRow("Black maps to Y", low);
-    layout->addRow("White maps to Y", high);
+    auto *x = integer(-29995904, 29995904, 0, &dialog), *z = integer(-29995904, 29995904, 0, &dialog);
+    auto *natural = new QCheckBox("Apply terrain theme", &dialog);
+    natural->setChecked(true);
+    auto *useVoid = new QCheckBox("Make low samples void", &dialog);
+    auto *threshold = sample(0);
+    threshold->setEnabled(false);
+    connect(useVoid, &QCheckBox::toggled, threshold, &QDoubleSpinBox::setEnabled);
+    layout->addRow("Minimum image sample", imageLow);
+    layout->addRow("Maximum image sample", imageHigh);
+    layout->addRow("Minimum Minecraft Y", low);
+    layout->addRow("Maximum Minecraft Y", high);
     layout->addRow("Water level", water);
+    layout->addRow("Start X", x);
+    layout->addRow("Start Z", z);
+    layout->addRow(natural);
+    layout->addRow(useVoid, threshold);
     if (!accept(dialog, layout, "Import")) { return; }
-    const int minY = low->value(), maxY = high->value(), sea = water->value();
-    runTask("Importing height map", [=](const Progress &) {
-        return Result{readHeightMap(path, QFileInfo(path).completeBaseName(), minY, maxY, sea), {}};
+    const HeightMapImportSettings settings{.origin = {x->value(), z->value()}, .imageLow = imageLow->value(),
+        .imageHigh = imageHigh->value(), .worldLow = low->value(), .worldHigh = high->value(), .waterLevel = water->value(),
+        .voidAtOrBelow = useVoid->isChecked() ? std::optional<double>(threshold->value()) : std::nullopt,
+        .naturalTerrain = natural->isChecked()};
+    runTask("Importing height map", [path, settings](const Progress &) {
+        return Result{readWorldPainterHeightMap(path, QFileInfo(path).completeBaseName(), settings), {}};
     });
 }
 

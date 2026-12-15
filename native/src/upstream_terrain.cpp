@@ -1,5 +1,6 @@
 // Native implementation of WorldPainter's flat and noise tile factories and default terrain theme.
 #include "upstream_terrain.h"
+#include "height_map.h"
 #include "perlin_noise.h"
 
 #include <algorithm>
@@ -92,6 +93,60 @@ World generateUpstreamTerrain(QString name, QRect tiles, qint64 seed, const Tile
                     cell.terrain = chooseTerrain(x, z, rounded, settings, noise);
                     if (settings.floodWithLava) { cell.layers |= quint8(Layer::Lava); }
                     if (frost(rounded, settings.waterLevel, random)) { cell.layers |= quint8(Layer::Frost); }
+                }
+            }
+        }
+    }
+    return world;
+}
+
+World generateFromHeightSamples(QString name, QSize imageSize, std::span<const double> samples,
+                                const HeightMapImportSettings &settings) {
+    if (imageSize.isEmpty() || imageSize.width() > MaxExtent || imageSize.height() > MaxExtent ||
+        samples.size() != std::size_t(imageSize.width()) * imageSize.height() ||
+        !std::isfinite(settings.imageLow) || !std::isfinite(settings.imageHigh) || settings.imageLow >= settings.imageHigh ||
+        settings.worldLow < MinY || settings.worldHigh > MaxY || settings.worldLow >= settings.worldHigh ||
+        settings.waterLevel < MinY || settings.waterLevel > MaxY ||
+        std::abs(qint64(settings.origin.x())) > 29995904 || std::abs(qint64(settings.origin.y())) > 29995904) {
+        throw std::invalid_argument("Invalid WorldPainter height-map extent or elevation range.");
+    }
+    const QRect image(settings.origin, imageSize);
+    const QRect tiles(QPoint(image.left() >> 7, image.top() >> 7), QPoint(image.right() >> 7, image.bottom() >> 7));
+    const TileFactorySettings theme{.shape = TileFactorySettings::Shape::Noise, .baseHeight = settings.waterLevel - 4,
+        .waterLevel = settings.waterLevel, .beaches = settings.naturalTerrain};
+    auto world = generateUpstreamTerrain(std::move(name), tiles, settings.seed, theme);
+    world.spawn = image.topLeft() + QPoint(image.width() / 2, image.height() / 2);
+    const PerlinNoise noise(settings.seed);
+    JavaRandom frostRandom(0);
+    const int floor = std::max(settings.waterLevel - 20, MinY);
+    const int variation = std::min(15, (settings.waterLevel - floor) / 2);
+    const bool oneToOne = settings.imageLow == settings.worldLow && settings.imageHigh == settings.worldHigh;
+    const auto scale = double(settings.worldHigh - settings.worldLow) / (settings.imageHigh - settings.imageLow);
+    constexpr float MediumBlobs = 32.771f;
+    for (int tx = tiles.left(); tx <= tiles.right(); ++tx) {
+        for (int tz = tiles.top(); tz <= tiles.bottom(); ++tz) {
+            for (int x = 0; x < TileSize; ++x) {
+                for (int z = 0; z < TileSize; ++z) {
+                    const QPoint point(tx * TileSize + x, tz * TileSize + z);
+                    auto &cell = world.at(point);
+                    if (image.contains(point)) {
+                        const auto pixel = point - image.topLeft();
+                        const double input = samples[std::size_t(pixel.y()) * image.width() + pixel.x()];
+                        if (!std::isfinite(input)) { throw std::runtime_error("The height map contains a non-finite pixel."); }
+                        const float height = float(oneToOne ? input - 0.4375 : (input - settings.imageLow) * scale + settings.worldLow);
+                        cell.setRawHeight(int((std::clamp(height, float(MinY), float(MaxY)) - MinY) * 256));
+                        if (settings.voidAtOrBelow && input <= *settings.voidAtOrBelow) { cell.layers |= quint8(Layer::Void); }
+                        const int rounded = int(std::floor(double(cell.height) + 0.5));
+                        cell.terrain = settings.naturalTerrain ? chooseTerrain(x, z, rounded, theme, noise) : Terrain::Grass;
+                        cell.layers &= ~quint8(Layer::Frost);
+                        if (settings.naturalTerrain && frost(rounded, settings.waterLevel, frostRandom)) { cell.layers |= quint8(Layer::Frost); }
+                    } else {
+                        const float depth = floor + (noise.sample(point.x() / MediumBlobs, point.y() / MediumBlobs) + 0.5f) * variation;
+                        cell.setRawHeight(int((depth - MinY) * 256));
+                        cell.terrain = Terrain::Beach;
+                        cell.layers &= ~quint8(Layer::Frost);
+                        if (settings.voidAtOrBelow) { cell.layers |= quint8(Layer::Void); }
+                    }
                 }
             }
         }

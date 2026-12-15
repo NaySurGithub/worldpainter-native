@@ -3,6 +3,7 @@
 
 #include <QCoreApplication>
 #include <QCryptographicHash>
+#include <QDataStream>
 #include <QDir>
 #include <QFile>
 #include <QTemporaryDir>
@@ -15,6 +16,17 @@ QByteArray readFile(const QString &path) {
     QFile file(path);
     if (!file.open(QIODevice::ReadOnly)) { throw std::runtime_error(file.errorString().toStdString()); }
     return file.readAll();
+}
+
+QByteArray terrainBytes(const wp::World &world) {
+    QByteArray data;
+    QDataStream out(&data, QIODevice::WriteOnly);
+    out << qint32(world.bounds.x()) << qint32(world.bounds.y()) << qint32(world.bounds.width()) << qint32(world.bounds.height());
+    for (const auto &cell : world.cells) {
+        const quint8 terrain = cell.terrain == wp::Terrain::Beach ? 21 : cell.terrain == wp::Terrain::Grass ? 0 : 255;
+        out << cell.rawHeight() << cell.water << terrain << quint8(wp::hasLayer(cell, wp::Layer::Void));
+    }
+    return data;
 }
 
 } // namespace
@@ -84,7 +96,41 @@ int main(int argc, char **argv) {
             ++failures;
             std::cerr << "Hidden elevation samples or a legacy dimension baseline changed the output: " << legacyHash.constData() << '\n';
         }
-        if (!failures) { std::cout << "All eight WorldPainter PNG and TIFF fixtures match the Java output.\n"; }
+        QImage small(135, 103, QImage::Format_Grayscale8);
+        for (int z = 0; z < small.height(); ++z) {
+            for (int x = 0; x < small.width(); ++x) { small.scanLine(z)[x] = (x * 7 + z * 11 + x * z % 47) & 255; }
+        }
+        if (!small.save(output.filePath("import-pixels.png"))) { throw std::runtime_error("Could not write the height-map sample."); }
+        struct ImportFixture { const char *image; const char *path; HeightMapImportSettings settings; const char *sha256; };
+        const ImportFixture imports[]{
+            {"import-pixels.png", "import-png.bin", {.origin = {-17, -83}, .seed = 123, .voidAtOrBelow = 11, .naturalTerrain = false},
+                "ccba94014397fba234e37f2b4fde5af8df1b14f678750739390c380c94ae750e"},
+            {"integer-high-32.tiff", "import-tiff.bin", {.origin = {-16, 11}, .seed = 123, .imageHigh = (319 + 64) * 256,
+                .worldLow = -64, .worldHigh = 319, .naturalTerrain = false},
+                "6c46d3fb1c8e220ecc2a9a5d232d1f365636f92edf07162fe5bc94c213f86798"},
+        };
+        for (const auto &test : imports) {
+            const auto &images = argc > 1 ? reference : output;
+            const auto imported = readWorldPainterHeightMap(images.filePath(test.image), "Sample", test.settings);
+            const auto data = terrainBytes(imported);
+            const auto digest = QCryptographicHash::hash(data, QCryptographicHash::Sha256).toHex();
+            if (digest != test.sha256) {
+                ++failures;
+                std::cerr << test.path << " returned " << digest.constData() << ", expected " << test.sha256 << '\n';
+            }
+            if (argc > 1) {
+                const auto expected = readFile(reference.filePath(test.path));
+                if (expected != data) {
+                    ++failures;
+                    const auto mismatch = std::mismatch(expected.cbegin(), expected.cend(), data.cbegin(), data.cend());
+                    const auto index = mismatch.first - expected.cbegin();
+                    const auto offset = index < 16 ? 0 : 16 + (index - 16) / 8 * 8;
+                    std::cerr << test.path << " differs at byte " << index << ": Java " << expected.sliced(offset, 8).toHex().constData()
+                              << ", C++ " << data.sliced(offset, 8).toHex().constData() << '\n';
+                }
+            }
+        }
+        if (!failures) { std::cout << "Eight height-map exports and two imports match the WorldPainter Java reference.\n"; }
         return failures ? 1 : 0;
     } catch (const std::exception &error) {
         std::cerr << error.what() << '\n';

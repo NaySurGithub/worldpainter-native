@@ -4,7 +4,7 @@ A C++20 and Qt 6 port of WorldPainter with a redesigned desktop editor. The upst
 
 ## Build and run
 
-On macOS with Homebrew, install `qtbase`, `cmake`, and `ninja` if they are missing. Run from the repository root.
+On macOS with Homebrew, install `qtbase`, `libtiff`, `cmake`, and `ninja` if they are missing. Run from the repository root.
 
 ```sh
 cmake -S native -B native/build -G Ninja -DCMAKE_BUILD_TYPE=Release \
@@ -14,14 +14,14 @@ ctest --test-dir native/build --output-on-failure
 open native/build/WorldPainterNative.app
 ```
 
-On Linux or Windows, use the same CMake configure and build steps with `CMAKE_PREFIX_PATH` set to the Qt installation. The compiler must support C++20. Qt 6.5 or later and zlib are required. The current build was verified on macOS arm64.
+On Linux or Windows, use the same CMake configure and build steps with `CMAKE_PREFIX_PATH` set to the Qt installation. The compiler must support C++20. Qt 6.5 or later, zlib, and libtiff 4.5 or later are required. The current build was verified on macOS arm64.
 
 ## Editor
 
 - **File → New world** offers the ported WorldPainter noise and flat factories and three native landscape presets. WorldPainter tile factories use 128-block tiles.
 - Sculpt height, smooth slopes, flatten terrain, paint materials and biomes, place layers, control water or lava, and set spawn. Each stroke is one undo operation. Space plus drag pans, and the wheel zooms around the pointer. The 3D preview supports orbiting and PNG snapshots.
 - Open native `.wpnative` projects and import gzip `.world` projects. Java project import opens supported dimensions and converts materials and layers outside the current editor palette. **Save Java WorldPainter copy** preserves untouched serialized data and writes edits that fit existing Java tile arrays. Some newly painted layers and added or removed tiles still require a native save.
-- Import grayscale height maps. **Export height map** offers whole-block or 1/256-block WorldPainter samples in PNG or TIFF, including 32-bit TIFF for taller worlds. It also offers a 16-bit PNG scaled across the full Overworld elevation range of −64 to 319.
+- Import height maps with explicit sample and elevation ranges, an X/Z offset, and an optional void threshold. TIFF import includes 32-bit integer samples and floating-point elevations. **Export height map** offers whole-block or 1/256-block WorldPainter samples in PNG or TIFF, including 32-bit TIFF for taller worlds. It also offers a 16-bit PNG scaled across the full Overworld elevation range of −64 to 319.
 - Switch dimensions in the header. **Edit → Add dimension** creates a Nether, End, or ceiling. Save the whole project in one `.wpnative` file.
 - Import Minecraft Java terrain from McRegion and Anvil saves. Anvil imports cover the numeric, flattened, and modern chunk layouts. Imports sample terrain, water and lava levels, and biomes. Export the Overworld, Nether, and End to a new Java 1.21.11 or 26.1 save.
 - **Generate underground resources** uses resource layer intensity, vertical ranges, and per-material placement settings from an imported Java project. Paint the Resources layer to change local intensity.
@@ -66,7 +66,7 @@ native/build/height_map_parity "$ref/heightmaps"
 
 Six terrain fixtures compare every column's fixed-point elevation, water level, terrain ID, lava flag, and frost flag. Seven brush fixtures cover 12 shapes, raise and lower, smoothing and flattening, erosion, water and lava fills, the sponge, mountain, both pyramids, and painting and erasing the Resources, Caverns, and Chasms layers. They include negative coordinates, pressure, and multiple ticks. Five controlled Minecraft exports compare the complete level metadata, `session.lock`, and region file, including the starter chest. The resources fixture covers iron, coal, diamonds, gravel, and locally painted resource intensity. The Caverns and Chasms fixtures cover dry carving with decorations disabled. The Java fixtures fix the clock and disable lighting and leaf processing.
 
-Eight height-map fixtures compare the complete PNG or TIFF bytes, including missing tiles, negative tile coordinates, hidden chunks, and a legacy project with a different build-height baseline. The official portable distribution's TIFF writer throws when asked to write 32-bit floating-point pixels. The native editor currently offers the integer sample formats.
+Eight height-map export fixtures compare the complete PNG or TIFF bytes, including missing tiles, negative tile coordinates, hidden chunks, and a legacy project with a different build-height baseline. Two height-map import fixtures compare raw heights, water, terrain IDs, and void flags after PNG or 32-bit TIFF import. The official portable distribution's TIFF writer throws when asked to write 32-bit floating-point pixels. The native editor currently offers the integer sample formats for export.
 
 ## Remaining parity work
 

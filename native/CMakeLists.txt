@@ -3,6 +3,7 @@ project(WorldPainterNative VERSION 0.1.0 LANGUAGES CXX)
 
 find_package(Qt6 6.5 REQUIRED COMPONENTS Core Gui Widgets Network Concurrent)
 find_package(ZLIB REQUIRED)
+find_package(TIFF 4.5 REQUIRED)
 qt_standard_project_setup()
 
 add_library(worldpainter_core STATIC src/terrain.cpp src/upstream_terrain.cpp src/nbt.cpp src/anvil.cpp src/java_serialization.cpp src/legacy_world.cpp src/height_map.cpp)
@@ -11,7 +12,7 @@ target_compile_options(worldpainter_core PRIVATE
     $<$<CXX_COMPILER_ID:AppleClang,Clang,GNU>:-ffp-contract=off>
     $<$<CXX_COMPILER_ID:MSVC>:/fp:strict>)
 target_include_directories(worldpainter_core PUBLIC src)
-target_link_libraries(worldpainter_core PUBLIC Qt6::Core Qt6::Gui ZLIB::ZLIB)
+target_link_libraries(worldpainter_core PUBLIC Qt6::Core Qt6::Gui ZLIB::ZLIB PRIVATE TIFF::TIFF)
 
 add_library(worldpainter_mcp STATIC src/mcp.cpp)
 target_compile_features(worldpainter_mcp PUBLIC cxx_std_20)
