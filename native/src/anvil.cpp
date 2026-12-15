@@ -18,6 +18,7 @@
 #include <limits>
 #include <stdexcept>
 #include <set>
+#include <span>
 #include <tuple>
 #include <string_view>
 
@@ -39,13 +40,13 @@ enum class Block : quint8 {
     Air, Grass, Sand, Stone, Dirt, Gravel, SnowBlock, Terracotta, Deepslate, Mud, Bedrock, Water, Lava, Snow,
     Ice, OakLog, OakLeaves, CoarseDirt, Chest, Netherrack, EndStone, Sandstone, GoldOre, IronOre, CoalOre, LapisOre, DiamondOre, RedstoneOre, EmeraldOre,
     CopperOre, NetherGoldOre, NetherQuartzOre, AncientDebris, DeepGoldOre, DeepIronOre, DeepCoalOre, DeepLapisOre,
-    DeepDiamondOre, DeepRedstoneOre, DeepEmeraldOre, DeepCopperOre, Count
+    DeepDiamondOre, DeepRedstoneOre, DeepEmeraldOre, DeepCopperOre, Glass, Count
 };
 constexpr const char *blocks[]{"air", "grass_block", "sand", "stone", "dirt", "gravel", "snow_block",
     "terracotta", "deepslate", "mud", "bedrock", "water", "lava", "snow", "ice", "oak_log", "oak_leaves", "coarse_dirt", "chest", "netherrack", "end_stone", "sandstone", "gold_ore", "iron_ore", "coal_ore", "lapis_ore", "diamond_ore",
     "redstone_ore", "emerald_ore", "copper_ore", "nether_gold_ore", "nether_quartz_ore", "ancient_debris",
     "deepslate_gold_ore", "deepslate_iron_ore", "deepslate_coal_ore", "deepslate_lapis_ore", "deepslate_diamond_ore",
-    "deepslate_redstone_ore", "deepslate_emerald_ore", "deepslate_copper_ore"};
+    "deepslate_redstone_ore", "deepslate_emerald_ore", "deepslate_copper_ore", "glass"};
 constexpr const char *biomes[]{"plains", "forest", "desert", "ocean", "snowy_plains", "taiga", "badlands", "jungle",
     "swamp", "nether_wastes", "the_end"};
 
@@ -205,7 +206,8 @@ float resourceThreshold(float promillage) {
 class SurfacePattern {
 public:
     SurfacePattern(const World &world, const ExportSettings &exportSettings, DimensionKey key)
-        : settings_(world.surfaceSettings), key_(key), depthNoise_(qint64(quint64(settings_ ? settings_->terrainSeed : world.seed) + 180728193)) {
+        : settings_(world.surfaceSettings), key_(key), depthNoise_(qint64(quint64(settings_ ? settings_->terrainSeed : world.seed) + 180728193)),
+          caveNoise_(caveNoiseSources(settings_ ? settings_->terrainSeed : world.seed)) {
         if (!settings_ || !exportSettings.includeResources) { return; }
         for (const auto &deposit : settings_->deposits) {
             if (deposit.chance <= 0) { continue; }
@@ -240,6 +242,17 @@ public:
     }
 
     bool bottomless() const { return settings_ && settings_->bottomless; }
+    bool excavates(Layer layer, QPoint point, int y, float bias) const {
+        const float x = point.x() / 32.771f, z = point.y() / 32.771f;
+        if (layer == Layer::Caverns) { return caveNoise_[0].sample(x, z, y / 16.411f) + 0.5f - bias > 0.5f; }
+        const float height = (y + 15) / 32.771f;
+        const auto chasm = [&](int base) {
+            return (caveNoise_[base + 2].sample(x, z, height) - bias) + 0.5f > 0.5f &&
+                std::sin(double(caveNoise_[base].sample(x, z, height) * 25)) + 0.5 > 0.5 &&
+                std::cos(double(caveNoise_[base + 1].sample(x, z, height) * 25)) / 2 + 0.5 > 0.5;
+        };
+        return chasm(0) || chasm(3);
+    }
 
     Block resources(const Cell &cell, Block base, QPoint point, int y, int subsurfaceCeiling) const {
         if (deposits_.empty() || !cell.present || hasLayer(cell, Layer::Void) || y > subsurfaceCeiling ||
@@ -260,6 +273,10 @@ public:
     }
 
 private:
+    static std::array<PerlinNoise, 6> caveNoiseSources(qint64 seed) {
+        const auto noise = [seed](int offset) { return PerlinNoise(qint64(quint64(seed) + offset)); };
+        return {noise(37), noise(41), noise(43), noise(47), noise(49), noise(51)};
+    }
     struct Deposit {
         Block block;
         int minY;
@@ -271,8 +288,59 @@ private:
     const std::optional<SurfaceSettings> &settings_;
     DimensionKey key_;
     PerlinNoise depthNoise_;
+    std::array<PerlinNoise, 6> caveNoise_;
     std::vector<Deposit> deposits_;
 };
+
+constexpr int ChunkColumns = ChunkSize * ChunkSize;
+using SectionBlocks = std::array<Block, ChunkColumns * ChunkSize>;
+
+void carveCaveColumn(const World &world, QPoint point, int column, int ground, const Cell &cell, int firstY, int lastY,
+                     Layer layer, const CaveLayerSettings &settings, const SurfacePattern &pattern, std::span<SectionBlocks> sections) {
+    const int intensity = std::max(settings.minimumIntensity, layer == Layer::Chasms ? cell.chasmLevel : cell.cavernLevel);
+    if (!cell.present || hasLayer(cell, Layer::Void) || intensity == 0) { return; }
+    const int maximum = std::min(settings.maximumY, lastY);
+    const int terrain = std::min(ground, maximum);
+    const int cover = std::max(pattern.depth(world, point, terrain), 3);
+    const bool fallThrough = settings.minimumY == firstY && pattern.bottomless();
+    const int lower = fallThrough ? firstY : std::max(firstY + 1, settings.minimumY);
+    const int water = std::max(firstY - 1, settings.waterLevel);
+    const QPoint localPoint((point.x() & ~127) + (point.x() & 15), (point.y() & ~127) + (point.y() & 15));
+    const int roof = world.bounds.contains(localPoint)
+        ? std::min(int(std::floor(double(world.at(localPoint).height) + 0.5)), lastY) : terrain;
+    const auto at = [&](int y) -> Block & {
+        const int offset = y - firstY;
+        return sections[offset / ChunkSize][(offset % ChunkSize) * ChunkColumns + column];
+    };
+    bool breached = false;
+    for (int y = terrain; y >= lower; --y) {
+        auto &block = at(y);
+        if (block == Block::Air) {
+            breached = true;
+            continue;
+        }
+        const int roofDistance = settings.surfaceBreaking ? std::numeric_limits<int>::max() : terrain - cover - y;
+        const int floorDistance = fallThrough ? std::numeric_limits<int>::max()
+                                             : qint32(quint32(y - 1) - quint32(settings.minimumY));
+        const int distanceBias = qint32(10U - quint32(std::min({roofDistance, floorDistance, 10})));
+        float bias = 0.5f * std::max(0.1f * distanceBias, 1.0f - intensity / 15.0f);
+        if (fallThrough && y < firstY + 5) { bias -= (firstY + 5 - y) * 0.05f; }
+        if (!pattern.excavates(layer, point, y, bias)) { continue; }
+        if (!breached && y < maximum && y < lastY) {
+            if (settings.glassCeiling) {
+                for (int above = y + 1; above <= roof; ++above) { at(above) = Block::Glass; }
+            }
+            if (settings.surfaceBreaking && !settings.leaveWater) {
+                const auto fluid = at(y + 1);
+                if (fluid == Block::Water || fluid == Block::Lava) {
+                    for (int above = y + 1; above <= roof && at(above) == fluid; ++above) { at(above) = Block::Air; }
+                }
+            }
+        }
+        breached = true;
+        block = y > water ? Block::Air : settings.floodWithLava ? Block::Lava : Block::Water;
+    }
+}
 
 QByteArray chunkData(const World &world, int chunkX, int chunkZ, const ExportSettings &settings, DimensionKey key,
                      const SurfacePattern &pattern) {
@@ -282,7 +350,7 @@ QByteArray chunkData(const World &world, int chunkX, int chunkZ, const ExportSet
     const bool referenceFormat = settings.layout == ExportSettings::Layout::WorldPainter;
     const QPoint origin(chunkX * ChunkSize, chunkZ * ChunkSize);
     const QRect chunkBounds(origin, QSize(ChunkSize, ChunkSize));
-    constexpr int ColumnCount = ChunkSize * ChunkSize;
+    constexpr int ColumnCount = ChunkColumns;
     std::array<Cell, ColumnCount> columns;
     std::array<int, ColumnCount> ground{};
     std::array<int, ColumnCount> topDepth{};
@@ -301,6 +369,32 @@ QByteArray chunkData(const World &world, int chunkX, int chunkZ, const ExportSet
         }
     }
     if (!hasTerrain) { return {}; }
+
+    std::vector<SectionBlocks> terrainSections(lastSection - firstSection + 1);
+    for (int section = firstSection; section <= lastSection; ++section) {
+        auto &states = terrainSections[section - firstSection];
+        for (int y = 0; y < ChunkSize; ++y) {
+            for (int column = 0; column < ColumnCount; ++column) {
+                const int elevation = section * ChunkSize + y;
+                const auto base = columnBlock(columns[column], ground[column], elevation, settings, key,
+                                              topDepth[column], pattern.bottomless());
+                states[y * ColumnCount + column] = pattern.resources(columns[column], base,
+                    origin + QPoint(column % ChunkSize, column / ChunkSize), elevation, ground[column] - topDepth[column]);
+            }
+        }
+    }
+    if (settings.includeCaverns) {
+        const auto caverns = world.cavernSettings.value_or(CaveLayerSettings{});
+        const auto chasms = world.chasmSettings.value_or(CaveLayerSettings{});
+        for (auto layer : {Layer::Caverns, Layer::Chasms}) {
+            const auto &caveSettings = layer == Layer::Caverns ? caverns : chasms;
+            for (int column = 0; column < ColumnCount; ++column) {
+                const auto point = origin + QPoint(column % ChunkSize, column / ChunkSize);
+                carveCaveColumn(world, point, column, ground[column], columns[column], minimumY, (lastSection + 1) * ChunkSize - 1,
+                                layer, caveSettings, pattern, terrainSections);
+            }
+        }
+    }
 
     struct Tree { int x; int z; int ground; int height; };
     std::vector<Tree> trees;
@@ -329,17 +423,8 @@ QByteArray chunkData(const World &world, int chunkX, int chunkZ, const ExportSet
         ? int(std::floor(double(world.at(chest).height) + 0.5)) + 1 : MinY - 1;
     if (chestY >= MinY && chestY <= MaxY) { blockEntities.push_back(starterChest(chest, chestY, referenceFormat)); }
     for (int section = firstSection; section <= lastSection; ++section) {
-        std::array<Block, 4096> states;
+        auto &states = terrainSections[section - firstSection];
         std::array<Biome, 64> climates;
-        for (int y = 0; y < ChunkSize; ++y) {
-            for (int column = 0; column < ColumnCount; ++column) {
-                const int elevation = section * ChunkSize + y;
-                const auto base = columnBlock(columns[column], ground[column], elevation, settings, key,
-                                              topDepth[column], pattern.bottomless());
-                states[y * ColumnCount + column] = pattern.resources(columns[column], base,
-                    origin + QPoint(column % ChunkSize, column / ChunkSize), elevation, ground[column] - topDepth[column]);
-            }
-        }
         if (chestY >= MinY && chestY / ChunkSize - (chestY % ChunkSize < 0) == section) {
             const auto local = chest - origin;
             states[(chestY - section * ChunkSize) * ColumnCount + local.y() * ChunkSize + local.x()] = Block::Chest;

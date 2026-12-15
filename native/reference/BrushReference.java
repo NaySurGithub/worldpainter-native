@@ -23,6 +23,11 @@ import org.pepsoft.worldpainter.operations.RaisePyramid;
 import org.pepsoft.worldpainter.operations.RaiseRotatedPyramid;
 import org.pepsoft.worldpainter.operations.TerrainShapingOptions;
 import org.pepsoft.worldpainter.layers.FloodWithLava;
+import org.pepsoft.worldpainter.layers.Caverns;
+import org.pepsoft.worldpainter.layers.Chasms;
+import org.pepsoft.worldpainter.layers.Resources;
+import org.pepsoft.worldpainter.layers.Layer;
+import org.pepsoft.worldpainter.painting.NibbleLayerPaint;
 import org.pepsoft.worldpainter.BrushControl;
 import org.pepsoft.worldpainter.MapDragControl;
 
@@ -192,6 +197,29 @@ public final class BrushReference {
                 for (int x = 0; x < 128; x++) {
                     out.writeInt(tile.getRawHeight(x, z));
                     out.writeByte(tile.getTerrain(x, z).ordinal());
+                }
+            }
+        }
+        surface.addTile(factory.createTile(0, 0));
+        final Layer[] painted = {Resources.INSTANCE, Caverns.INSTANCE, Chasms.INSTANCE};
+        for (int i = 0; i < painted.length; i++) {
+            final var paint = new NibbleLayerPaint(painted[i]);
+            final var brush = shapes[2 * i].clone();
+            brush.setRadius(25);
+            brush.setLevel((72 + i * 7) / 100f);
+            paint.setBrush(brush);
+            paint.apply(surface, -36, 45, 0.81f);
+            paint.apply(surface, -5, 58, 1.0f);
+            brush.setLevel(0.35f);
+            paint.apply(surface, -7, 59, 0.71f);
+            brush.setRadius(12);
+            paint.remove(surface, -32, 46, 0.72f);
+            paint.remove(surface, 2, 57, 0.96f);
+        }
+        try (var out = new DataOutputStream(new BufferedOutputStream(Files.newOutputStream(directory.resolve("painted-layers.bin"))))) {
+            for (int z = 0; z < 128; z++) {
+                for (int x = -128; x < 128; x++) {
+                    for (final var layer : painted) { out.writeByte(surface.getLayerValueAt(layer, x, z)); }
                 }
             }
         }

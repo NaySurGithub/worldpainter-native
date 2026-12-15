@@ -21,19 +21,32 @@ int main(int argc, char **argv) {
     try {
         using namespace wp;
         const auto arguments = app.arguments();
-        if (arguments.size() == 4 && arguments[1] == "--export-reference-ores") {
+        if (arguments.size() == 4 && (arguments[1] == "--export-reference-ores" || arguments[1] == "--export-reference-caverns" ||
+                                      arguments[1] == "--export-reference-chasms")) {
             const auto imported = readLegacyWorld(arguments[2]);
-            require(imported.world.surfaceSettings && imported.world.surfaceSettings->deposits.size() >= 4 &&
-                    imported.world.at({28, 30}).resourceLevel == 15, "WorldPainter ore settings and layer import");
+            const bool caverns = arguments[1] == "--export-reference-caverns";
+            const bool chasms = arguments[1] == "--export-reference-chasms";
+            if (caverns) {
+                require(imported.world.cavernSettings && imported.world.cavernSettings->minimumIntensity == 6 &&
+                        imported.world.at({28, 30}).cavernLevel == 15, "WorldPainter cavern settings and layer import");
+            } else if (chasms) {
+                require(imported.world.chasmSettings && imported.world.chasmSettings->minimumIntensity == 6 &&
+                        imported.world.at({28, 30}).chasmLevel == 15, "WorldPainter chasm settings and layer import");
+            } else {
+                require(imported.world.surfaceSettings && imported.world.surfaceSettings->deposits.size() >= 4 &&
+                        imported.world.at({28, 30}).resourceLevel == 15, "WorldPainter ore settings and layer import");
+            }
             QTemporaryDir directory;
             const auto nativePath = QDir(directory.path()).filePath("ores.wpnative");
             writeWorkspace(imported.project(), nativePath);
             const auto world = readProject(nativePath);
-            require(world.surfaceSettings == imported.world.surfaceSettings &&
-                    world.cells == imported.world.cells, "Native resource settings and layer round trip");
+            require(world.surfaceSettings == imported.world.surfaceSettings && world.cavernSettings == imported.world.cavernSettings &&
+                    world.chasmSettings == imported.world.chasmSettings && world.cells == imported.world.cells,
+                    "Native generation settings and layer round trip");
             exportAnvil(world, arguments[3], {.mode = ExportSettings::Mode::Survival, .allowCommands = false,
                 .layout = ExportSettings::Layout::WorldPainter, .subsurface = ExportSettings::Subsurface::Stone,
-                .starterChest = true, .includeResources = true, .clockMillis = 1700000000000LL});
+                .starterChest = true, .includeResources = !caverns && !chasms, .includeCaverns = caverns || chasms,
+                .clockMillis = 1700000000000LL});
             return 0;
         }
         if (arguments.size() >= 3 && arguments[1] == "--check-reference-imports") {

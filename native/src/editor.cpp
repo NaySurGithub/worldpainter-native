@@ -383,7 +383,7 @@ QWidget *Editor::buildInspector() {
     connect(biome, &QComboBox::currentIndexChanged, this, [this](int i) { canvas_->brush().biome = Biome(i); });
     paintPages_->addWidget(biome);
     auto *layers = new QComboBox;
-    for (auto layer : {Layer::Trees, Layer::Snow, Layer::Frost, Layer::Sand, Layer::Void, Layer::Lava, Layer::Resources}) {
+    for (auto layer : {Layer::Trees, Layer::Snow, Layer::Frost, Layer::Sand, Layer::Void, Layer::Lava, Layer::Resources, Layer::Caverns, Layer::Chasms}) {
         layers->addItem(swatch(color(layer)), QString::fromLatin1(name(layer)), int(layer));
     }
     connect(layers, &QComboBox::currentIndexChanged, this, [this, layers](int i) {
@@ -839,6 +839,8 @@ void Editor::exportMinecraft() {
     auto *structures = new QCheckBox("Generate structures beyond painted chunks", &dialog);
     auto *starter = new QCheckBox("Place a starter chest near spawn", &dialog);
     auto *resources = new QCheckBox("Generate underground resources", &dialog);
+    auto *caverns = new QCheckBox("Carve Caverns and Chasms", &dialog);
+    caverns->setChecked(true);
     auto *compatible = new QCheckBox("Use WorldPainter terrain-only encoding", &dialog);
     auto *subsurface = new QComboBox(&dialog);
     subsurface->addItems({"Stone and deepslate", "Stone"});
@@ -853,6 +855,7 @@ void Editor::exportMinecraft() {
     layout->addRow(structures);
     layout->addRow(starter);
     layout->addRow(resources);
+    layout->addRow(caverns);
     layout->addRow("Subsurface", subsurface);
     layout->addRow(compatible);
     if (!accept(dialog, layout, "Export world")) { return; }
@@ -862,7 +865,8 @@ void Editor::exportMinecraft() {
                                  .layout = compatible->isChecked() ? ExportSettings::Layout::WorldPainter
                                                                    : ExportSettings::Layout::ModernAnvil,
                                  .subsurface = ExportSettings::Subsurface(subsurface->currentIndex()),
-                                 .starterChest = starter->isChecked(), .includeResources = resources->isChecked()};
+                                 .starterChest = starter->isChecked(), .includeResources = resources->isChecked(),
+                                 .includeCaverns = caverns->isChecked()};
     const auto project = document_.project();
     runTask("Exporting Minecraft regions", [project, path, options](const Progress &progress) {
         exportAnvil(project, path, options, progress);

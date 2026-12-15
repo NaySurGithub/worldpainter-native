@@ -23,7 +23,9 @@ inline constexpr int MaxExtent = 4096;
 
 enum class Terrain : quint8 { Grass, Sand, Stone, Dirt, Gravel, Snow, Terracotta, Deepslate, Mud, Beach, CoarseDirt, StoneMix, Netherrack, EndStone, Sandstone, Count };
 enum class Biome : quint8 { Plains, Forest, Desert, Ocean, SnowyPlains, Taiga, Badlands, Jungle, Swamp, NetherWastes, TheEnd, Count };
-enum class Layer : quint8 { Trees = 1, Snow = 2, Frost = 4, Sand = 8, Void = 16, Lava = 32, Resources = 64 };
+enum class Layer : quint16 {
+    Trees = 1, Snow = 2, Frost = 4, Sand = 8, Void = 16, Lava = 32, Resources = 64, Caverns = 128, Chasms = 256
+};
 enum class Tool { Raise, Lower, Smooth, Flatten, Ridge, Erode, Paint, Biome, Layer, Flood, Drain, Pick, Spawn, Pan, Pyramid, RotatedPyramid };
 enum class BrushShape {
     Soft, Hard, Square, LinearCircle, LinearSquare, SineSquare, PlateauCircle, PlateauSquare,
@@ -40,6 +42,8 @@ struct Cell {
     quint8 layers = 0;
     bool present = true;
     quint8 resourceLevel = 0;
+    quint8 cavernLevel = 0;
+    quint8 chasmLevel = 0;
     bool hasHiddenHeightSample = false;
     static constexpr qint32 NoRawOverride = std::numeric_limits<qint32>::max();
     qint32 rawHeightOverride = NoRawOverride;
@@ -83,6 +87,18 @@ struct SurfaceSettings {
     bool operator==(const SurfaceSettings &) const = default;
 };
 
+struct CaveLayerSettings {
+    int minimumY = std::numeric_limits<int>::min();
+    int maximumY = std::numeric_limits<int>::max();
+    int waterLevel = std::numeric_limits<int>::min();
+    quint8 minimumIntensity = 0;
+    bool floodWithLava = false;
+    bool surfaceBreaking = false;
+    bool leaveWater = true;
+    bool glassCeiling = false;
+    bool operator==(const CaveLayerSettings &) const = default;
+};
+
 struct World {
     QString name;
     qint64 seed = 0;
@@ -92,6 +108,8 @@ struct World {
     QVector<Cell> cells;
     std::optional<SurfaceSettings> surfaceSettings;
     int heightMapBase = MinY;
+    std::optional<CaveLayerSettings> cavernSettings;
+    std::optional<CaveLayerSettings> chasmSettings;
 
     qsizetype index(QPoint point) const;
     const Cell &at(QPoint point) const;

@@ -113,6 +113,27 @@ QByteArray fluidBrushesSnapshot() {
     return bytes;
 }
 
+QByteArray paintedLayerSnapshot() {
+    Document document;
+    document.replace(generateUpstreamTerrain("Parity", QRect(-1, 0, 2, 1), -567,
+        {.shape = Shape::Flat, .baseHeight = 68, .beaches = false}));
+    constexpr Layer painted[]{Layer::Resources, Layer::Caverns, Layer::Chasms};
+    for (int i = 0; i < 3; ++i) {
+        Brush brush{.tool = Tool::Layer, .shape = BrushShape(2 * i), .radius = 25, .strength = 72 + 7 * i, .layer = painted[i]};
+        document.applyBrush(brush, {-36, 45}, false, 0.81f);
+        document.applyBrush(brush, {-5, 58});
+        brush.strength = 35;
+        document.applyBrush(brush, {-7, 59}, false, 0.71f);
+        brush.radius = 12;
+        document.applyBrush(brush, {-32, 46}, true, 0.72f);
+        document.applyBrush(brush, {2, 57}, true, 0.96f);
+    }
+    QByteArray bytes;
+    QDataStream out(&bytes, QIODevice::WriteOnly);
+    for (const auto &cell : document.world().cells) { out << cell.resourceLevel << cell.cavernLevel << cell.chasmLevel; }
+    return bytes;
+}
+
 QByteArray sculptSnapshot(bool mountains) {
     auto world = generateUpstreamTerrain("Parity", QRect(-1, 0, 1, 1), -567,
         {.shape = Shape::Flat, .baseHeight = 68, .beaches = false});
@@ -211,6 +232,8 @@ int main(int argc, char **argv) {
           sculptSnapshot(false), 4);
     check("mountain-pyramids.bin", "b295c3faf2aaaba8e8199a5a9874f5d05cb78ed88387de0aa0fd072a5e240a96",
           sculptSnapshot(true), 5);
-    if (!failures) { std::cout << "Six terrain fixtures and six brush fixtures match Java byte for byte.\n"; }
+    check("painted-layers.bin", "3221d1642ae31ae5906c895ccafa460b62609fb4ccb9a4a4b047c1a209b749d9",
+          paintedLayerSnapshot(), 3);
+    if (!failures) { std::cout << "Six terrain fixtures and seven brush fixtures match Java byte for byte.\n"; }
     return failures ? 1 : 0;
 }

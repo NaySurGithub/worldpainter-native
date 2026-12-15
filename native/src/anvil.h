@@ -19,6 +19,7 @@ struct ExportSettings {
     Subsurface subsurface = Subsurface::StoneAndDeepslate;
     bool starterChest = false;
     bool includeResources = false;
+    bool includeCaverns = false;
     std::optional<qint64> clockMillis;
 };
 

@@ -22,6 +22,11 @@ import org.pepsoft.worldpainter.WorldIO;
 import org.pepsoft.worldpainter.exporting.JavaWorldExporter;
 import org.pepsoft.worldpainter.exporting.WorldExportSettings;
 import org.pepsoft.worldpainter.layers.Resources;
+import org.pepsoft.worldpainter.layers.Caverns;
+import org.pepsoft.worldpainter.layers.Chasms;
+import org.pepsoft.worldpainter.layers.exporters.AbstractCavesExporter.CaveDecorationSettings;
+import org.pepsoft.worldpainter.layers.exporters.CavernsExporter.CavernsSettings;
+import org.pepsoft.worldpainter.layers.exporters.ChasmsExporter.ChasmsSettings;
 import org.pepsoft.worldpainter.layers.exporters.ResourcesExporter.ResourcesExporterSettings;
 import org.pepsoft.worldpainter.plugins.PlatformManager;
 import org.pepsoft.worldpainter.plugins.WPPluginManager;
@@ -98,6 +103,8 @@ public final class ExportReference {
         }
         final boolean controlled = args[0].startsWith("controlled");
         final boolean mineral = args[0].equals("controlledOre");
+        final boolean cavern = args[0].equals("controlledCaverns");
+        final boolean chasm = args[0].equals("controlledChasms");
         final File folder = Files.createDirectories(Path.of(args[1])).toFile();
         final boolean legacy = platform == DefaultPlugin.JAVA_MCREGION || platform == DefaultPlugin.JAVA_ANVIL
                 || platform == DefaultPlugin.JAVA_ANVIL_1_15 || platform == DefaultPlugin.JAVA_ANVIL_1_17;
@@ -139,6 +146,28 @@ public final class ExportReference {
                 for (int z = 29; z < 44; z++) { tile.setLayerValue(Resources.INSTANCE, x, z, 15); }
             }
         }
+        if (cavern) {
+            final var settings = new CavernsSettings();
+            settings.setMinimumLevel(-58);
+            settings.setMaximumLevel(49);
+            settings.setCavernsEverywhereLevel(6);
+            settings.setCaveDecorationSettings(new CaveDecorationSettings(false, false, false, false));
+            surface.setLayerSettings(Caverns.INSTANCE, settings);
+            for (int x = 26; x < 42; x++) {
+                for (int z = 29; z < 44; z++) { tile.setLayerValue(Caverns.INSTANCE, x, z, 15); }
+            }
+        }
+        if (chasm) {
+            final var settings = new ChasmsSettings();
+            settings.setMinimumLevel(-58);
+            settings.setMaximumLevel(49);
+            settings.setChasmsEverywhereLevel(6);
+            settings.setCaveDecorationSettings(new CaveDecorationSettings(false, false, false, false));
+            surface.setLayerSettings(Chasms.INSTANCE, settings);
+            for (int x = 26; x < 42; x++) {
+                for (int z = 29; z < 44; z++) { tile.setLayerValue(Chasms.INSTANCE, x, z, 15); }
+            }
+        }
         if (args[0].equals("dimensions")) {
             final var netherFactory = TileFactoryFactory.createFlatTileFactory(123L, Terrain.NETHERRACK,
                     0, 256, 45, 31, true, false);
@@ -151,6 +180,7 @@ public final class ExportReference {
         final var skip = new java.util.HashSet<>(Set.of(WorldExportSettings.Step.CAVES,
                 WorldExportSettings.Step.LIGHTING, WorldExportSettings.Step.LEAVES));
         if (!mineral) { skip.add(WorldExportSettings.Step.RESOURCES); }
+        if (cavern || chasm) { skip.remove(WorldExportSettings.Step.CAVES); }
         final var flags = controlled ? new WorldExportSettings(null, null, skip) : WorldExportSettings.EXPORT_EVERYTHING;
         new JavaWorldExporter(world, flags).export(folder, world.getName(), null, null);
         if (controlled) { normalizeClock(folder.toPath().resolve(world.getName())); }
