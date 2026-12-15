@@ -8,11 +8,13 @@ namespace wp {
 
 struct ExportSettings {
     enum class Mode { Survival, Creative, Adventure };
+    enum class Edition { Java12111, Java261 };
     enum class Layout { ModernAnvil, WorldPainter };
     enum class Subsurface { StoneAndDeepslate, Stone };
     Mode mode = Mode::Creative;
     bool structures = false;
     bool allowCommands = true;
+    Edition edition = Edition::Java12111;
     Layout layout = Layout::ModernAnvil;
     Subsurface subsurface = Subsurface::StoneAndDeepslate;
     bool starterChest = false;

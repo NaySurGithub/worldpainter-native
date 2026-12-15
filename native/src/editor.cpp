@@ -729,8 +729,10 @@ void Editor::exportMinecraft() {
     const auto folder = QFileDialog::getExistingDirectory(this, "Choose the parent folder for a new Minecraft save");
     if (folder.isEmpty()) { return; }
     QDialog dialog(this);
-    auto *layout = form(dialog, "Export Java Edition 1.21.11");
+    auto *layout = form(dialog, "Export Minecraft Java Edition");
     auto *title = new QLineEdit(safeFolderName(document_.world().name), &dialog);
+    auto *edition = new QComboBox(&dialog);
+    edition->addItems({"Java Edition 1.21.11", "Java Edition 26.1"});
     auto *mode = new QComboBox(&dialog);
     mode->addItems({"Survival", "Creative", "Adventure"});
     mode->setCurrentIndex(1);
@@ -739,6 +741,7 @@ void Editor::exportMinecraft() {
     auto *starter = new QCheckBox("Place a starter chest near spawn", &dialog);
     commands->setChecked(true);
     layout->addRow("New folder name", title);
+    layout->addRow("Minecraft version", edition);
     layout->addRow("Game mode", mode);
     layout->addRow(commands);
     layout->addRow(structures);
@@ -746,7 +749,8 @@ void Editor::exportMinecraft() {
     if (!accept(dialog, layout, "Export world")) { return; }
     const auto path = QDir(folder).filePath(safeFolderName(title->text()));
     const ExportSettings options{.mode = ExportSettings::Mode(mode->currentIndex()), .structures = structures->isChecked(),
-                                 .allowCommands = commands->isChecked(), .starterChest = starter->isChecked()};
+                                 .allowCommands = commands->isChecked(), .edition = ExportSettings::Edition(edition->currentIndex()),
+                                 .starterChest = starter->isChecked()};
     const World world = document_.world();
     runTask("Exporting Minecraft regions", [world, path, options](const Progress &progress) {
         exportAnvil(world, path, options, progress);

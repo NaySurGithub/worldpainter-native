@@ -17,6 +17,7 @@ import org.pepsoft.worldpainter.operations.Smooth;
 import org.pepsoft.worldpainter.operations.Flatten;
 import org.pepsoft.worldpainter.operations.Sponge;
 import org.pepsoft.worldpainter.operations.Flood;
+import org.pepsoft.worldpainter.operations.Erode;
 import org.pepsoft.worldpainter.layers.FloodWithLava;
 import org.pepsoft.worldpainter.BrushControl;
 import org.pepsoft.worldpainter.MapDragControl;
@@ -85,6 +86,24 @@ public final class BrushReference {
         flattenTick.invoke(flatten, -62, 54, false, true, 1.0f);
         flattenTick.invoke(flatten, -59, 57, false, false, 0.62f);
         try (var out = new DataOutputStream(new BufferedOutputStream(Files.newOutputStream(directory.resolve("smooth-flatten.bin"))))) {
+            for (int z = 0; z < 128; z++) {
+                for (int x = 0; x < 128; x++) { out.writeInt(tile.getRawHeight(x, z)); }
+            }
+        }
+
+        final var erosion = new Erode(view);
+        erosion.setBrush(SymmetricBrush.COSINE_CIRCLE.clone());
+        erosion.setRadius(16);
+        erosion.setLevel(0.82f);
+        final var random = Erode.class.getDeclaredField("random");
+        random.setAccessible(true);
+        ((java.util.Random) random.get(erosion)).setSeed(-567L);
+        final var erosionTick = Erode.class.getDeclaredMethod("tick", int.class, int.class, boolean.class,
+                boolean.class, float.class);
+        erosionTick.setAccessible(true);
+        erosionTick.invoke(erosion, -64, 53, false, true, 1.0f);
+        erosionTick.invoke(erosion, -120, 10, true, false, 0.6f);
+        try (var out = new DataOutputStream(new BufferedOutputStream(Files.newOutputStream(directory.resolve("erosion.bin"))))) {
             for (int z = 0; z < 128; z++) {
                 for (int x = 0; x < 128; x++) { out.writeInt(tile.getRawHeight(x, z)); }
             }

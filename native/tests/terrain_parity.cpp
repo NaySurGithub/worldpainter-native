@@ -33,7 +33,7 @@ QByteArray snapshot(QPoint tile, qint64 seed, TileFactorySettings settings) {
     return bytes;
 }
 
-QByteArray heightBrushSnapshot(bool finishShape = false) {
+QByteArray heightBrushSnapshot(int stages = 1) {
     Document document;
     document.replace(generateUpstreamTerrain("Parity", QRect(-1, 0, 1, 1), -567,
         {.shape = Shape::Flat, .baseHeight = 68, .beaches = false}));
@@ -54,7 +54,7 @@ QByteArray heightBrushSnapshot(bool finishShape = false) {
     brush.radius = 23;
     brush.strength = 95;
     document.applyBrush(brush, {-120, 4}, true, 0.54f);
-    if (finishShape) {
+    if (stages >= 2) {
         brush.tool = Tool::Smooth;
         brush.shape = BrushShape::Soft;
         brush.radius = 21;
@@ -71,9 +71,18 @@ QByteArray heightBrushSnapshot(bool finishShape = false) {
         document.tickStroke();
         document.endStroke();
     }
+    if (stages >= 3) {
+        brush.tool = Tool::Erode;
+        brush.radius = 16;
+        brush.strength = 82;
+        document.beginStroke(brush, {-64, 53}, false);
+        document.moveStroke({-120, 10}, 0.6f);
+        document.tickStroke();
+        document.endStroke();
+    }
     QByteArray bytes;
     QDataStream out(&bytes, QIODevice::WriteOnly);
-    for (const auto &cell : document.world().cells) { out << qint32((cell.height - MinY) * 256); }
+    for (const auto &cell : document.world().cells) { out << cell.rawHeight(); }
     return bytes;
 }
 
@@ -155,9 +164,11 @@ int main(int argc, char **argv) {
     check("height-brush.bin", "0d7719d411aa2f508ae37c91a7a2cc76281209b24b5ffd12e2c400d94e7db136",
           heightBrushSnapshot(), 4);
     check("smooth-flatten.bin", "c1546a131f6bc98ceefa67e6148acb95b19f59d71435ea13fae2f9ce9b7c50db",
-          heightBrushSnapshot(true), 4);
+          heightBrushSnapshot(2), 4);
+    check("erosion.bin", "82eb242496d27dd022ce580a90279e6ac2cfd67915ad5e50dd81110f92079f72",
+          heightBrushSnapshot(3), 4);
     check("fluid-brushes.bin", "5c7ab646e8d5eed75fc058ecd0bf59f5e2fe7d63586198796e8b64ec18e570f0",
           fluidBrushesSnapshot(), 3);
-    if (!failures) { std::cout << "Six terrain fixtures and three brush fixtures match Java byte for byte.\n"; }
+    if (!failures) { std::cout << "Six terrain fixtures and four brush fixtures match Java byte for byte.\n"; }
     return failures ? 1 : 0;
 }

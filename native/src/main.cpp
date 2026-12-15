@@ -1,4 +1,5 @@
 #include "editor.h"
+#include "mcp_server.h"
 #include "theme.h"
 
 #include <QApplication>
@@ -28,6 +29,7 @@ protected:
 } // namespace
 
 int main(int argc, char **argv) {
+    if (argc > 1 && QByteArrayView(argv[1]) == "--mcp") { return wp::runMcpServer(argc, argv); }
     Application app(argc, argv);
     app.setApplicationName("WorldPainter Native");
     app.setOrganizationName("WorldPainter Community");

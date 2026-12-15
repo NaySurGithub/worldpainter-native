@@ -1,11 +1,14 @@
 #pragma once
 
+#include "java_random.h"
+
 #include <QImage>
 #include <QPoint>
 #include <QRect>
 #include <QString>
 #include <QUndoStack>
 #include <QVector>
+#include <limits>
 #include <unordered_map>
 
 namespace wp {
@@ -30,6 +33,10 @@ struct Cell {
     Biome biome = Biome::Plains;
     quint8 layers = 0;
     bool present = true;
+    static constexpr qint32 NoRawOverride = std::numeric_limits<qint32>::max();
+    qint32 rawHeightOverride = NoRawOverride;
+    qint32 rawHeight() const;
+    void setRawHeight(qint32 raw);
     bool operator==(const Cell &) const = default;
 };
 
@@ -89,6 +96,7 @@ private:
     friend class ResizeCommand;
     void applyStamp(QPointF point);
     void flood(QPoint point);
+    void erode(QPoint point);
     void changeCell(QPoint point, const Cell &next, QRect &dirty);
 
     World world_;
@@ -99,6 +107,7 @@ private:
     QRect strokeBounds_;
     float flattenHeight_ = 64;
     float pressure_ = 1;
+    JavaRandom erosionRandom_{0};
     bool stroking_ = false;
     bool inverted_ = false;
 };

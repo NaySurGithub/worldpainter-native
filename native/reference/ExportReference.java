@@ -45,7 +45,9 @@ public final class ExportReference {
         ByteBuffer.wrap(level).putLong(found, FIXED_TIME);
         try (var out = new GZIPOutputStream(Files.newOutputStream(path))) { out.write(level); }
         Files.write(world.resolve("session.lock"), ByteBuffer.allocate(8).putLong(FIXED_TIME).array());
-        try (var file = new RandomAccessFile(world.resolve("region/r.0.0.mca").toFile(), "rw")) {
+        final Path modern = world.resolve("dimensions/minecraft/overworld/region/r.0.0.mca");
+        final Path region = Files.isRegularFile(modern) ? modern : world.resolve("region/r.0.0.mca");
+        try (var file = new RandomAccessFile(region.toFile(), "rw")) {
             for (int slot = 0; slot < 1024; slot++) {
                 file.seek(4L * slot);
                 if (file.readInt() != 0) {
@@ -56,7 +58,7 @@ public final class ExportReference {
         }
     }
     public static void main(String[] args) throws Exception {
-        final var platform = DefaultPlugin.JAVA_ANVIL_1_21_11;
+        final var platform = args[0].equals("controlled26") ? DefaultPlugin.JAVA_ANVIL_26_1 : DefaultPlugin.JAVA_ANVIL_1_21_11;
         Configuration.setInstance(new Configuration());
         WPPluginManager.initialise(UUID.fromString("315a64a1-1458-4b13-8a01-f4d95eae057c"), WPContext.INSTANCE);
         if (args[0].equals("read-world")) {
@@ -84,7 +86,7 @@ public final class ExportReference {
             }
             return;
         }
-        final boolean controlled = args[0].equals("controlled");
+        final boolean controlled = args[0].startsWith("controlled");
         final File folder = Files.createDirectories(Path.of(args[1])).toFile();
         final var factory = TileFactoryFactory.createFlatTileFactory(123L, Terrain.STONE,
                 -64, 320, 58, controlled ? -64 : 62, false, false);

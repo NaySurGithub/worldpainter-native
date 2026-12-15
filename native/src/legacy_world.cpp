@@ -205,7 +205,9 @@ static LegacyImport decode(const Surface &surface) {
                                     : qFromBigEndian<quint16>(heights.constData() + i * 2);
             const int water = tall ? qFromBigEndian<quint16>(waters.constData() + i * 2) : quint8(waters[i]);
             cell.present = true;
-            cell.height = std::clamp(height / 256.0f + offset, float(MinY), float(MaxY));
+            const qint64 rebased = qint64(height) + qint64(offset - MinY) * 256;
+            cell.setRawHeight(qint32(std::clamp<qint64>(rebased, std::numeric_limits<qint32>::min(),
+                                                       std::numeric_limits<qint32>::max() - 1)));
             cell.water = std::clamp(water + offset, MinY, MaxY);
             const int material = quint8(materials[i]);
             cell.terrain = convertTerrain(material, result.convertedMaterials);
@@ -286,10 +288,11 @@ void writeLegacyCopy(QByteArrayView source, const World &world, const QString &p
             if (old == edited) { continue; }
             ++changedColumns;
             require(old.present && edited.present, "The Java project cannot save added or removed chunks yet.");
-            if (old.height != edited.height) {
-                require(edited.height >= offset && edited.height <= ceiling - 1,
-                        "An edited column is outside the Java project's build height.");
-                const int raw = int((edited.height - offset) * 256);
+            if (old.rawHeight() != edited.rawHeight()) {
+                const qint64 raw = qint64(edited.rawHeight()) + qint64(MinY - offset) * 256;
+                require(tall ? raw >= std::numeric_limits<qint32>::min() && raw <= std::numeric_limits<qint32>::max()
+                             : (edited.height >= offset && edited.height <= ceiling - 1 && raw >= 0 && raw <= 65535),
+                        "An edited column is outside the Java project's raw height range.");
                 if (tall) { qToBigEndian<qint32>(raw, offsetOf(heights, "Missing Java height buffer.", i * 4, 4)); }
                 else { qToBigEndian<quint16>(raw, offsetOf(heights, "Missing Java height buffer.", i * 2, 2)); }
             }

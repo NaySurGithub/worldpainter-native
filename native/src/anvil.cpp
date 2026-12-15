@@ -20,8 +20,10 @@ namespace wp {
 namespace {
 using namespace nbt;
 
-constexpr int DataVersion = 4671;
-constexpr auto GameVersion = "1.21.11";
+constexpr int DataVersion12111 = 4671;
+constexpr int DataVersion261 = 4786;
+constexpr auto NestedRegionPath = "dimensions/minecraft/overworld/region";
+constexpr auto WorldGenPath = "data/minecraft/world_gen_settings.dat";
 constexpr int Sector = 4096;
 constexpr int RegionSize = 32;
 constexpr int ChunkSize = 16;
@@ -288,7 +290,7 @@ QByteArray chunkData(const World &world, int chunkX, int chunkZ, const ExportSet
         })));
     }
     return zip(write(compound({
-        {"DataVersion", integer(DataVersion)}, {"xPos", integer(chunkX)}, {"zPos", integer(chunkZ)},
+        {"DataVersion", integer(settings.edition == ExportSettings::Edition::Java261 ? DataVersion261 : DataVersion12111)}, {"xPos", integer(chunkX)}, {"zPos", integer(chunkZ)},
         {"yPos", integer(LowestSection)}, {"Status", string(id("full"))}, {"InhabitedTime", longInt(0)},
         {"LastUpdate", longInt(0)}, {"isLightOn", byte(0)}, {"sections", list(Type::Compound, std::move(sections))},
         {"Heightmaps", compound({{"WORLD_SURFACE", longArray(pack(surfaceHeight, 9))},
@@ -301,17 +303,45 @@ QByteArray chunkData(const World &world, int chunkX, int chunkZ, const ExportSet
     })));
 }
 
+Tag generationDimensions(qint64 seed) {
+    const auto dimension = [seed](const char *name, const char *preset) {
+        const auto biomeSource = preset == std::string_view("end")
+            ? ordered({{"seed", longInt(seed)}, {"type", string(id("the_end"))}})
+            : ordered({{"preset", string(id(preset))}, {"type", string(id("multi_noise"))}});
+        return ordered({{"generator", ordered({{"settings", string(id(preset))}, {"seed", longInt(seed)},
+            {"biome_source", biomeSource}, {"type", string(id("noise"))}})}, {"type", string(id(name))}});
+    };
+    return ordered({{"minecraft:overworld", dimension("overworld", "overworld")},
+                    {"minecraft:the_nether", dimension("the_nether", "nether")},
+                    {"minecraft:the_end", dimension("the_end", "end")}});
+}
+
+QByteArray generationData(const World &world, const ExportSettings &settings) {
+    return zip(write(ordered({{"data", ordered({{"generate_structures", byte(settings.structures)},
+        {"seed", longInt(world.seed)}, {"dimensions", generationDimensions(world.seed)}})},
+        {"DataVersion", integer(DataVersion261)}})), true);
+}
+
 QByteArray levelData(const World &world, const ExportSettings &settings, qint64 now) {
     const auto &spawn = world.at(world.spawn);
     const int spawnHeight = std::clamp(std::max(int(std::lround(spawn.height)), int(spawn.water)) + 1, MinY + 1, MaxY);
+    if (settings.edition == ExportSettings::Edition::Java261) {
+        const bool compatible = settings.layout == ExportSettings::Layout::WorldPainter;
+        return zip(write(compound({{"Data", ordered({
+            {"BorderCenterZ", decimal(0)}, {"hardcore", byte(0)}, {"Difficulty", byte(2)},
+            {"BorderSizeLerpTime", longInt(0)}, {"GameType", integer(int(settings.mode))}, {"BorderCenterX", decimal(0)},
+            {"version", integer(19133)}, {"BorderSafeZone", decimal(5)}, {"BorderWarningBlocks", decimal(5)},
+            {"BorderDamagePerBlock", decimal(0.2f)}, {"BorderWarningTime", decimal(15)}, {"LastPlayed", longInt(now)},
+            {"spawn", ordered({{"pitch", integer(0)}, {"pos", intArray({world.spawn.x(), spawnHeight, world.spawn.y()})},
+                               {"dimension", string(id("overworld"))}, {"yaw", integer(0)}})},
+            {"BorderSizeLerpTarget", decimal(60000000)},
+            {"Version", ordered({{"Snapshot", byte(0)}, {"Id", integer(DataVersion261)},
+                                 {"Name", string(compatible ? "WorldPainter" : "26.1")}})},
+            {"LevelName", string(world.name)}, {"BorderSize", decimal(60000000)}, {"DataVersion", integer(DataVersion261)},
+            {"allowCommands", byte(settings.allowCommands)}, {"MapHeight", integer(MaxY + 1)}
+        })}})), true);
+    }
     if (settings.layout == ExportSettings::Layout::WorldPainter) {
-        const auto dimensions = [&](const char *type, const char *preset) {
-            const auto biomeSource = preset == std::string_view("end")
-                ? ordered({{"seed", longInt(world.seed)}, {"type", string(id("the_end"))}})
-                : ordered({{"preset", string(id(preset))}, {"type", string(id("multi_noise"))}});
-            return ordered({{"generator", ordered({{"settings", string(id(preset))}, {"seed", longInt(world.seed)},
-                {"biome_source", biomeSource}, {"type", string(id("noise"))}})}, {"type", string(id(type))}});
-        };
         const auto spawnX = integer(world.spawn.x());
         const auto spawnY = integer(spawnHeight);
         const auto spawnZ = integer(world.spawn.y());
@@ -320,18 +350,16 @@ QByteArray levelData(const World &world, const ExportSettings &settings, qint64 
             {"GameType", integer(int(settings.mode))}, {"BorderCenterX", decimal(0)}, {"BorderWarningBlocks", decimal(5)},
             {"BorderDamagePerBlock", decimal(0.2f)},
             {"WorldGenSettings", ordered({{"seed", longInt(world.seed)}, {"generate_features", byte(settings.structures)},
-                {"dimensions", ordered({{"minecraft:overworld", dimensions("overworld", "overworld")},
-                    {"minecraft:the_nether", dimensions("the_nether", "nether")},
-                    {"minecraft:the_end", dimensions("the_end", "end")}})}})},
+                {"dimensions", generationDimensions(world.seed)}})},
             {"BorderSizeLerpTarget", decimal(60000000)},
-            {"Version", ordered({{"Snapshot", byte(0)}, {"Id", integer(DataVersion)}, {"Name", string("WorldPainter")}})},
+            {"Version", ordered({{"Snapshot", byte(0)}, {"Id", integer(DataVersion12111)}, {"Name", string("WorldPainter")}})},
             {"allowCommands", byte(settings.allowCommands)}, {"SpawnDimension", string(id("overworld"))},
             {"Player", ordered({{"SpawnY", spawnY}, {"SpawnZ", spawnZ}, {"Pos", list(Type::Double,
                 {decimal(world.spawn.x() + 0.5), decimal(spawnHeight), decimal(world.spawn.y() + 0.5)})},
                 {"SpawnX", spawnX}, {"SpawnForced", byte(1)}})}, {"SpawnY", spawnY}, {"SpawnZ", spawnZ},
             {"hardcore", byte(0)}, {"SpawnX", spawnX}, {"version", integer(19133)}, {"BorderSafeZone", decimal(5)},
             {"BorderWarningTime", decimal(15)}, {"LastPlayed", longInt(now)}, {"LevelName", string(world.name)},
-            {"BorderSize", decimal(60000000)}, {"DataVersion", integer(DataVersion)}, {"MapHeight", integer(MaxY + 1)}
+            {"BorderSize", decimal(60000000)}, {"DataVersion", integer(DataVersion12111)}, {"MapHeight", integer(MaxY + 1)}
         })}})), true);
     }
     auto noiseDimension = [](const char *name, const char *biomePreset) {
@@ -345,8 +373,8 @@ QByteArray levelData(const World &world, const ExportSettings &settings, qint64 
     const auto end = compound({{"type", string(id("the_end"))}, {"generator", compound({{"type", string(id("noise"))},
         {"settings", string(id("end"))}, {"biome_source", compound({{"type", string(id("the_end"))}})}})}});
     return zip(write(compound({{"Data", compound({
-        {"DataVersion", integer(DataVersion)}, {"version", integer(19133)},
-        {"Version", compound({{"Name", string(GameVersion)}, {"Id", integer(DataVersion)}, {"Series", string("main")},
+        {"DataVersion", integer(DataVersion12111)}, {"version", integer(19133)},
+        {"Version", compound({{"Name", string("1.21.11")}, {"Id", integer(DataVersion12111)}, {"Series", string("main")},
                               {"Snapshot", byte(0)}})},
         {"LevelName", string(world.name)}, {"LastPlayed", longInt(now)}, {"initialized", byte(1)},
         {"GameType", integer(int(settings.mode))}, {"Difficulty", byte(2)}, {"hardcore", byte(0)},
@@ -527,14 +555,16 @@ void exportAnvil(const World &world, const QString &destination, const ExportSet
     require(staging.isValid(), "Could not create an export staging directory.");
     const QDir output(staging.path());
     const auto now = settings.clockMillis.value_or(QDateTime::currentMSecsSinceEpoch());
-    require(output.mkdir("region"), "Could not create the region directory.");
+    const bool separated = settings.edition == ExportSettings::Edition::Java261;
+    const auto regionDirectory = separated ? QString::fromLatin1(NestedRegionPath) : QStringLiteral("region");
+    require(output.mkpath(regionDirectory), "Could not create the region directory.");
     const int left = floorDiv(world.bounds.left(), ChunkSize), right = floorDiv(world.bounds.right(), ChunkSize);
     const int top = floorDiv(world.bounds.top(), ChunkSize), bottom = floorDiv(world.bounds.bottom(), ChunkSize);
     const int count = (right - left + 1) * (bottom - top + 1);
     int done = 0;
     for (int rz = floorDiv(top, RegionSize); rz <= floorDiv(bottom, RegionSize); ++rz) {
         for (int rx = floorDiv(left, RegionSize); rx <= floorDiv(right, RegionSize); ++rx) {
-            RegionWriter region(output.filePath(QStringLiteral("region/r.%1.%2.mca").arg(rx).arg(rz)), now / 1000);
+            RegionWriter region(output.filePath(QStringLiteral("%1/r.%2.%3.mca").arg(regionDirectory).arg(rx).arg(rz)), now / 1000);
             const int minX = std::max(left, rx * RegionSize), maxX = std::min(right, rx * RegionSize + RegionSize - 1);
             const int minZ = std::max(top, rz * RegionSize), maxZ = std::min(bottom, rz * RegionSize + RegionSize - 1);
             const bool xMajor = settings.layout == ExportSettings::Layout::WorldPainter;
@@ -552,7 +582,11 @@ void exportAnvil(const World &world, const QString &destination, const ExportSet
         }
     }
     writeFile(output.filePath("level.dat"), levelData(world, settings, now));
-    if (settings.layout == ExportSettings::Layout::WorldPainter) {
+    if (separated) {
+        require(output.mkpath("data/minecraft"), "Could not create the Minecraft data directory.");
+        writeFile(output.filePath(WorldGenPath), generationData(world, settings));
+    }
+    {
         QByteArray lock(8, Qt::Uninitialized);
         qToBigEndian(now, lock.data());
         writeFile(output.filePath("session.lock"), lock);
@@ -569,9 +603,15 @@ World importAnvil(const QString &directory, QRect selection, const Progress &pro
     require(level.size() < 32 * 1024 * 1024, "Minecraft level metadata exceeds the size limit.");
     const auto levelTag = read(unzip(level.readAll(), 32 * 1024 * 1024));
     const auto &data = levelTag.get("Data");
-    const auto &settings = data.get("WorldGenSettings");
-    auto region = QDir(root.filePath("region"));
-    if (!region.exists()) { region = QDir(root.filePath("dimensions/minecraft/overworld/region")); }
+    const bool separated = data.get("DataVersion").number >= DataVersion261;
+    qint64 seed = data.get("WorldGenSettings").get("seed").number;
+    if (separated) {
+        QFile options(root.filePath(WorldGenPath));
+        require(options.open(QIODevice::ReadOnly), "Minecraft 26.1+ world generation metadata is missing.");
+        require(options.size() <= 32 * 1024 * 1024, "Minecraft world generation metadata exceeds the size limit.");
+        seed = read(unzip(options.readAll(), 32 * 1024 * 1024)).get("data").get("seed").number;
+    }
+    const QDir region(root.filePath(separated ? QString::fromLatin1(NestedRegionPath) : QStringLiteral("region")));
     struct Chunk { QString file; QPoint position; quint32 entry; };
     std::vector<Chunk> chunks;
     QRect found;
@@ -608,7 +648,7 @@ World importAnvil(const QString &directory, QRect selection, const Progress &pro
     require(bounds.isValid(), "No generated Overworld chunks were found in the selected area.");
     require(bounds.width() >= MinExtent && bounds.height() >= MinExtent &&
             bounds.width() <= MaxExtent && bounds.height() <= MaxExtent, "Import area must be 16 to 4096 blocks per side.");
-    World world{data.get("LevelName").text, settings.get("seed").number, 62, bounds, bounds.center(), {}};
+    World world{data.get("LevelName").text, seed, 62, bounds, bounds.center(), {}};
     world.cells.fill(Cell{.present = false}, qsizetype(bounds.width()) * bounds.height());
     QFile file;
     int done = 0;

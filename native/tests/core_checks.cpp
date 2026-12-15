@@ -76,6 +76,12 @@ int main(int argc, char **argv) {
         require(imported.at({-5, -5}).water == 78 && (imported.at({-5, -5}).layers & quint8(Layer::Lava)),
                 "Minecraft lava round trip");
         require(importAnvil(minecraft, QRect(-16, 0, 32, 16)).bounds == QRect(-16, 0, 32, 16), "Minecraft crop");
+        const auto newMinecraft = dir.filePath("java26");
+        exportAnvil(world, newMinecraft, {.edition = ExportSettings::Edition::Java261});
+        const auto imported26 = importAnvil(newMinecraft);
+        require(imported26.name == world.name && imported26.seed == world.seed && imported26.bounds == world.bounds &&
+                imported26.spawn == world.spawn && imported26.at({16, 16}).terrain == Terrain::Terracotta,
+                "Java Edition 26.1 metadata and terrain round trip");
         bool cancelled = false;
         const auto cancelPath = dir.filePath("cancelled");
         try { exportAnvil(world, cancelPath, {}, [](int) { return false; }); }

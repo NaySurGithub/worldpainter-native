@@ -107,13 +107,15 @@ private:
 };
 
 constexpr char Magic[] = "WPNATIVE";
-constexpr auto CellBytes = 10;
+constexpr auto FirstCellBytes = 10;
+constexpr auto CellBytes = 14;
 constexpr auto StreamVersion = QDataStream::Qt_6_5;
 
 } // namespace
 
 bool usesTimedBrush(Tool tool) {
-    return tool == Tool::Raise || tool == Tool::Lower || tool == Tool::Smooth || tool == Tool::Flatten || tool == Tool::Drain;
+    return tool == Tool::Raise || tool == Tool::Lower || tool == Tool::Smooth || tool == Tool::Flatten ||
+        tool == Tool::Drain || tool == Tool::Erode;
 }
 
 const char *name(Tool tool) {
@@ -172,6 +174,18 @@ quint32 locationHash(int x, int z, quint64 seed) {
     bits = (bits ^ (bits >> 30)) * 0xbf58476d1ce4e5b9ULL;
     bits = (bits ^ (bits >> 27)) * 0x94d049bb133111ebULL;
     return quint32((bits ^ (bits >> 31)) >> 32);
+}
+
+qint32 Cell::rawHeight() const {
+    return rawHeightOverride == NoRawOverride ? qint32((height - MinY) * 256) : rawHeightOverride;
+}
+
+void Cell::setRawHeight(qint32 raw) {
+    // WorldPainter erosion can write raw values past the tile's build height at an absent neighbor.
+    // Keep that serialized value while bounding the elevation used by the renderer and export.
+    constexpr int maxRaw = (MaxY - MinY) * 256;
+    rawHeightOverride = raw < 0 || raw > maxRaw ? raw : NoRawOverride;
+    height = std::clamp(raw, 0, maxRaw) / 256.0f + MinY;
 }
 
 qsizetype World::index(QPoint point) const {
@@ -296,6 +310,7 @@ Document::Document(QObject *parent) : QObject(parent) { history_.setUndoLimit(80
 void Document::replace(World world) {
     endStroke();
     world_ = std::move(world);
+    erosionRandom_ = JavaRandom(world_.seed);
     history_.clear();
     emit reset();
 }
@@ -426,7 +441,62 @@ void Document::flood(QPoint point) {
     }
 }
 
+void Document::erode(QPoint center) {
+    const int radius = brush_.radius;
+    const float level = brush_.strength / 100.0f;
+    constexpr float Diagonal = 1.4142135623730950488f;
+    const auto raw = [this](QPoint point) {
+        return world_.contains(point) ? world_.at(point).rawHeight() : std::numeric_limits<qint32>::min();
+    };
+    QRect dirty;
+    for (int x = center.x() - radius; x <= center.x() + radius; ++x) {
+        for (int z = center.y() - radius; z <= center.y() + radius; ++z) {
+            const QPoint point(x, z);
+            const auto occupied = world_.contains(point);
+            float strength = radialStrength(brush_.shape, x - center.x(), z - center.y(), radius) * level;
+            if (occupied) {
+                const auto &cell = world_.at(point);
+                if (cell.height < brush_.minHeight || cell.height > brush_.maxHeight ||
+                    (brush_.onlyLand && cell.height < cell.water)) { strength = 0; }
+            }
+            if (strength != 1 && erosionRandom_.nextFloat() >= strength) { continue; }
+            const int dx = erosionRandom_.nextBoolean() ? -1 : 1;
+            const int dz = erosionRandom_.nextBoolean() ? -1 : 1;
+            qint32 lowest = std::numeric_limits<qint32>::max();
+            QPoint direction;
+            for (int ix = -dx; ix != 2 * dx; ix += dx) {
+                for (int iz = -dz; iz != 2 * dz; iz += dz) {
+                    const auto candidate = raw(point + QPoint(ix, iz));
+                    if (candidate < lowest) { lowest = candidate; direction = {ix, iz}; }
+                }
+            }
+            if (direction.isNull()) { continue; }
+            const auto current = raw(point);
+            const qint32 difference = qint32(quint32(current) - quint32(lowest));
+            const int amount = std::min(int((difference / 2) / ((direction.x() && direction.y()) ? Diagonal : 1)), 64);
+            const float scaled = amount / 64.0f;
+            const qint32 moved = qint32(std::min(double((scaled * scaled) * 64), double(std::numeric_limits<qint32>::max())));
+            if (moved <= 0) { continue; }
+            if (occupied) {
+                auto lowered = world_.at(point);
+                lowered.setRawHeight(qint32(quint32(current) - quint32(moved)));
+                changeCell(point, lowered, dirty);
+            }
+            if (world_.contains(point + direction)) {
+                auto raised = world_.at(point + direction);
+                raised.setRawHeight(qint32(quint32(lowest) + quint32(moved)));
+                changeCell(point + direction, raised, dirty);
+            }
+        }
+    }
+    if (!dirty.isEmpty()) {
+        strokeBounds_ |= dirty;
+        emit changed(dirty);
+    }
+}
+
 void Document::applyStamp(QPointF point) {
+    if (brush_.tool == Tool::Erode) { erode(point.toPoint()); return; }
     const int radius = brush_.radius;
     const bool timed = usesTimedBrush(brush_.tool);
     if (timed) { point = point.toPoint(); }
@@ -434,7 +504,7 @@ void Document::applyStamp(QPointF point) {
         .intersected(world_.bounds);
     if (area.isEmpty()) { return; }
     const QRect sample = area.adjusted(-5, -5, 5, 5).intersected(world_.bounds);
-    const auto samples = brush_.tool == Tool::Smooth || brush_.tool == Tool::Erode
+    const auto samples = brush_.tool == Tool::Smooth
         ? std::optional<HeightSamples>(std::in_place, world_, sample) : std::nullopt;
     const float level = brush_.strength / 100.0f;
     const float dynamicLevel = pressure_ * level * 2;
@@ -472,10 +542,8 @@ void Document::applyStamp(QPointF point) {
                         (brush_.flattenMode == FlattenMode::LowerOnly && height < current.height)) { next.height = height; }
                     break;
                 }
-                case Tool::Smooth:
-                case Tool::Erode: {
-                    float target = samples->average({x, z}, current.height);
-                    if (brush_.tool == Tool::Erode) { target = std::min(target, current.height); }
+                case Tool::Smooth: {
+                    const float target = samples->average({x, z}, current.height);
                     next.height = amount * target + (1 - amount) * current.height;
                     break;
                 }
@@ -501,12 +569,16 @@ void Document::applyStamp(QPointF point) {
                         }
                     } else { next.water = MinY; }
                     break;
+                case Tool::Erode:
                 case Tool::Flood:
                 case Tool::Pick:
                 case Tool::Spawn:
                 case Tool::Pan: break;
             }
-            if (next.height != current.height) { next.height = quantizedHeight(next.height); }
+            if (next.height != current.height) {
+                next.height = quantizedHeight(next.height);
+                next.rawHeightOverride = Cell::NoRawOverride;
+            }
             changeCell({x, z}, next, dirty);
         }
     }
@@ -576,7 +648,7 @@ void writeProject(const World &world, const QString &path) {
     cells.setFloatingPointPrecision(QDataStream::SinglePrecision);
     for (const auto &cell : world.cells) {
         cells << cell.height << cell.water << quint8(cell.terrain) << quint8(cell.biome) << cell.layers
-              << quint8(cell.present);
+              << quint8(cell.present) << cell.rawHeightOverride;
     }
     const auto payload = qCompress(data, 5);
     QSaveFile file(path);
@@ -585,7 +657,7 @@ void writeProject(const World &world, const QString &path) {
     stream.setVersion(StreamVersion);
     stream.writeRawData(Magic, 8);
     // Store bounded byte lengths so file input never allocates through QDataStream's container deserializers.
-    stream << quint16(1) << world.seed << qint16(world.seaLevel) << world.bounds << world.spawn << quint16(title.size());
+    stream << quint16(2) << world.seed << qint16(world.seaLevel) << world.bounds << world.spawn << quint16(title.size());
     require(stream.writeRawData(title.constData(), title.size()) == title.size(), file.errorString());
     require(file.write(payload) == payload.size() && stream.status() == QDataStream::Ok, file.errorString());
     require(file.commit(), file.errorString());
@@ -601,7 +673,7 @@ World readProject(const QString &path) {
     quint16 version, titleSize;
     qint16 sea;
     stream >> version >> world.seed >> sea >> world.bounds >> world.spawn >> titleSize;
-    require(stream.status() == QDataStream::Ok && version == 1, "Unsupported Native project format.");
+    require(stream.status() == QDataStream::Ok && (version == 1 || version == 2), "Unsupported Native project format.");
     validateBounds(world.bounds);
     require(sea >= MinY && sea <= MaxY && titleSize <= 4096 && world.bounds.contains(world.spawn),
             "Invalid project metadata.");
@@ -610,12 +682,13 @@ World readProject(const QString &path) {
     require(title.size() == titleSize, "Incomplete project name.");
     world.name = QString::fromUtf8(title);
     const auto count = qsizetype(world.bounds.width()) * world.bounds.height();
-    require(file.size() - file.pos() <= count * CellBytes + 100000, "Project payload exceeds its declared bounds.");
+    const int cellBytes = version == 1 ? FirstCellBytes : CellBytes;
+    require(file.size() - file.pos() <= count * cellBytes + count / 500 + 1024, "Project payload exceeds its declared bounds.");
     const auto payload = file.readAll();
-    require(payload.size() > 4 && qFromBigEndian<quint32>(payload.constData()) == count * CellBytes,
+    require(payload.size() > 4 && qFromBigEndian<quint32>(payload.constData()) == count * cellBytes,
             "Project payload size is invalid.");
-    const auto data = nbt::unzip(QByteArrayView(payload).sliced(4), count * CellBytes);
-    require(data.size() == count * CellBytes, "Project payload is damaged or incomplete.");
+    const auto data = nbt::unzip(QByteArrayView(payload).sliced(4), count * cellBytes);
+    require(data.size() == count * cellBytes, "Project payload is damaged or incomplete.");
     QDataStream cells(data);
     cells.setVersion(StreamVersion);
     cells.setFloatingPointPrecision(QDataStream::SinglePrecision);
@@ -623,9 +696,11 @@ World readProject(const QString &path) {
     for (auto &cell : world.cells) {
         quint8 material, biome, present;
         cells >> cell.height >> cell.water >> material >> biome >> cell.layers >> present;
+        if (version >= 2) { cells >> cell.rawHeightOverride; }
         require(std::isfinite(cell.height) && cell.height >= MinY && cell.height <= MaxY &&
                 cell.water >= MinY && cell.water <= MaxY && material < quint8(Terrain::Count) &&
                 biome < quint8(Biome::Count) && present <= 1, "Project contains an invalid terrain column.");
+        if (cell.rawHeightOverride != Cell::NoRawOverride) { cell.setRawHeight(cell.rawHeightOverride); }
         cell.terrain = Terrain(material);
         cell.biome = Biome(biome);
         cell.present = present;

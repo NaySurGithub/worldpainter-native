@@ -14,27 +14,6 @@ constexpr float LargeBlobs = 65.537f;
 constexpr float SmallBlobs = 16.411f;
 constexpr float TinyBlobs = 4.099f;
 
-class JavaRandom {
-public:
-    explicit JavaRandom(qint64 seed) : state_(quint64(seed) ^ Multiplier) {}
-    int nextInt(int bound) {
-        if ((bound & (bound - 1)) == 0) { return int(quint64(bound) * next31() >> 31); }
-        quint32 bits, value;
-        do {
-            bits = next31();
-            value = bits % quint32(bound);
-        } while (bits - value + quint32(bound - 1) >= (1U << 31));
-        return int(value);
-    }
-private:
-    quint32 next31() {
-        state_ = (state_ * Multiplier + 11) & ((1ULL << 48) - 1);
-        return quint32(state_ >> 17);
-    }
-    static constexpr quint64 Multiplier = 25214903917ULL;
-    quint64 state_;
-};
-
 class PerlinNoise {
 public:
     explicit PerlinNoise(qint64 seed) {

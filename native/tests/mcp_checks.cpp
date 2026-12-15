@@ -1,7 +1,12 @@
 #include "mcp.h"
+#include "anvil.h"
 
 #include <QCoreApplication>
 #include <QJsonDocument>
+#include <QFile>
+#include <QFileInfo>
+#include <QDir>
+#include <QTemporaryDir>
 #include <QTcpServer>
 #include <QTcpSocket>
 #include <QtTest>
@@ -54,6 +59,7 @@ private slots:
     void stdio();
     void streamableHttp_data();
     void streamableHttp();
+    void nativeServer();
 };
 
 void McpChecks::stdio() {
@@ -156,13 +162,61 @@ void McpChecks::streamableHttp() {
     QCOMPARE(errors.size(), 0);
     QCOMPARE(rejected, 0);
 }
+
+void McpChecks::nativeServer() {
+    const auto paths = QCoreApplication::arguments();
+    QVERIFY(paths.size() >= 2);
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    QDir root(directory.path());
+    const auto project = root.filePath("Agent World.wpnative");
+    const auto destination = root.filePath("Minecraft Save");
+    wp::McpClient client;
+    QSignalSpy tools(&client, &wp::McpClient::toolsChanged);
+    QSignalSpy result(&client, &wp::McpClient::toolResult);
+    QSignalSpy errors(&client, &wp::McpClient::error);
+    client.connectLocal(paths.at(1), {"--mcp", "--project", project, "--export", destination});
+    QTRY_VERIFY_WITH_TIMEOUT(tools.size() >= 2, 4000);
+    QCOMPARE(tools.last().first().toJsonArray().size(), 7);
+    client.callTool("terrain_sample", {{"x", 0}, {"z", 0}});
+    QTRY_COMPARE_WITH_TIMEOUT(result.size(), 1, 4000);
+    const auto getLast = [&] { return result.last().first().toJsonObject(); };
+    const double height = getLast().value("structuredContent").toObject().value("height").toDouble();
+    client.callTool("terrain_stamp", {{"x", 0}, {"z", 0}, {"tool", "raise"}, {"radius", 5}, {"strength", 100}});
+    QTRY_COMPARE_WITH_TIMEOUT(result.size(), 2, 4000);
+    const auto raised = getLast().value("structuredContent").toObject();
+    QVERIFY(raised.value("changed").toBool());
+    QCOMPARE(raised.value("height").toDouble(), height + 4);
+    client.callTool("terrain_undo", {});
+    QTRY_COMPARE_WITH_TIMEOUT(result.size(), 3, 4000);
+    client.callTool("terrain_redo", {});
+    QTRY_COMPARE_WITH_TIMEOUT(result.size(), 4, 4000);
+    client.callTool("project_save", {});
+    QTRY_COMPARE_WITH_TIMEOUT(result.size(), 5, 4000);
+    QVERIFY(QFileInfo::exists(project));
+    QCOMPARE(double(wp::readProject(project).at({0, 0}).height), height + 4);
+    client.callTool("minecraft_export", {});
+    QTRY_COMPARE_WITH_TIMEOUT(result.size(), 6, 10000);
+    QVERIFY(QFileInfo::exists(QDir(destination).filePath("level.dat")));
+    QFile changed(project);
+    QVERIFY(changed.open(QIODevice::Append));
+    QCOMPARE(changed.write("edit", 4), 4);
+    changed.close();
+    client.callTool("project_save", {});
+    QTRY_COMPARE_WITH_TIMEOUT(result.size(), 7, 4000);
+    QVERIFY(getLast().value("isError").toBool());
+    QCOMPARE(errors.size(), 0);
+    client.disconnectServer();
+    QTest::qWait(100);
+}
+
 } // namespace
 
 int main(int argc, char **argv) {
     QCoreApplication app(argc, argv);
     if (argc > 1 && QByteArrayView(argv[1]) == "--fixture") { return fixture(); }
     McpChecks test;
-    return QTest::qExec(&test, argc, argv);
+    return QTest::qExec(&test, argc > 1 ? 1 : argc, argv);
 }
 
 #include "mcp_checks.moc"
