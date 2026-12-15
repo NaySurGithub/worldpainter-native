@@ -510,6 +510,7 @@ void Document::resizeWorld(QRect bounds) {
     if (bounds == world_.bounds) { return; }
     auto next = generate(world_.name, bounds, world_.seed, world_.seaLevel, Landscape::Hills);
     next.surfaceSettings = world_.surfaceSettings;
+    next.heightMapBase = world_.heightMapBase;
     const QRect overlap = bounds.intersected(world_.bounds);
     for (int z = overlap.top(); z <= overlap.bottom(); ++z) {
         for (int x = overlap.left(); x <= overlap.right(); ++x) { next.at({x, z}) = world_.at({x, z}); }
@@ -843,15 +844,16 @@ static void writeWorld(const World &world, QIODevice &file) {
     cells.setVersion(StreamVersion);
     cells.setFloatingPointPrecision(QDataStream::SinglePrecision);
     for (const auto &cell : world.cells) {
+        const quint8 presence = cell.present ? 1 : cell.hasHiddenHeightSample ? 2 : 0;
         cells << cell.height << cell.water << quint8(cell.terrain) << quint8(cell.biome) << cell.layers
-              << quint8(cell.present) << cell.rawHeightOverride << cell.resourceLevel;
+              << presence << cell.rawHeightOverride << cell.resourceLevel;
     }
     const auto payload = qCompress(data, 5);
     QDataStream stream(&file);
     stream.setVersion(StreamVersion);
     stream.writeRawData(Magic, 8);
     // Store bounded byte lengths so file input never allocates through QDataStream's container deserializers.
-    stream << quint16(3) << world.seed << qint16(world.seaLevel) << world.bounds << world.spawn << quint16(title.size());
+    stream << quint16(4) << world.seed << qint16(world.seaLevel) << world.bounds << world.spawn << quint16(title.size());
     require(stream.writeRawData(title.constData(), title.size()) == title.size(), file.errorString());
     stream << quint8(world.surfaceSettings.has_value());
     if (world.surfaceSettings) {
@@ -868,6 +870,7 @@ static void writeWorld(const World &world, QIODevice &file) {
             stream << qint32(deposit.minY) << qint32(deposit.maxY) << qint32(deposit.chance) << deposit.seedOffset;
         }
     }
+    stream << qint32(world.heightMapBase);
     require(file.write(payload) == payload.size() && stream.status() == QDataStream::Ok, file.errorString());
 }
 
@@ -880,7 +883,7 @@ static World readWorld(QIODevice &file, qint64 length) {
     quint16 version, titleSize;
     qint16 sea;
     stream >> version >> world.seed >> sea >> world.bounds >> world.spawn >> titleSize;
-    require(stream.status() == QDataStream::Ok && version >= 1 && version <= 3, "Unsupported Native project format.");
+    require(stream.status() == QDataStream::Ok && version >= 1 && version <= 4, "Unsupported Native project format.");
     validateBounds(world.bounds);
     require(sea >= MinY && sea <= MaxY && titleSize <= 4096 && world.bounds.contains(world.spawn),
             "Invalid project metadata.");
@@ -918,6 +921,10 @@ static World readWorld(QIODevice &file, qint64 length) {
             }
         }
     }
+    if (version >= 4) {
+        stream >> world.heightMapBase;
+        require(stream.status() == QDataStream::Ok, "Missing height-map base elevation.");
+    }
     const auto count = qsizetype(world.bounds.width()) * world.bounds.height();
     const int cellBytes = version == 1 ? FirstCellBytes : version == 2 ? SecondCellBytes : CellBytes;
     const auto remaining = end - file.pos();
@@ -940,11 +947,13 @@ static World readWorld(QIODevice &file, qint64 length) {
         if (version >= 3) { cells >> cell.resourceLevel; }
         require(std::isfinite(cell.height) && cell.height >= MinY && cell.height <= MaxY &&
                 cell.water >= MinY && cell.water <= MaxY && material < quint8(Terrain::Count) &&
-                biome < quint8(Biome::Count) && present <= 1 && cell.resourceLevel <= 15, "Project contains an invalid terrain column.");
+                biome < quint8(Biome::Count) && present <= (version >= 4 ? 2 : 1) && cell.resourceLevel <= 15,
+                "Project contains an invalid terrain column.");
         if (cell.rawHeightOverride != Cell::NoRawOverride) { cell.setRawHeight(cell.rawHeightOverride); }
         cell.terrain = Terrain(material);
         cell.biome = Biome(biome);
-        cell.present = present;
+        cell.present = present == 1;
+        cell.hasHiddenHeightSample = present == 2;
     }
     return world;
 }

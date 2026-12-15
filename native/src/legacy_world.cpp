@@ -234,6 +234,7 @@ static LegacyImport decode(const Surface &surface) {
     if (const auto *name = surface.root->get("name")) { world.name = name->text; }
     world.seed = surface.dimension->number("minecraftSeed", surface.dimension->number("seed"));
     world.surfaceSettings = surfaceSettings(*surface.dimension);
+    world.heightMapBase = surface.dimension->number("minHeight", surface.tiles.front().tile->number("minHeight"));
     const auto *factory = surface.dimension->get("tileFactory");
     const auto *theme = factory ? factory->get("theme") : nullptr;
     world.seaLevel = std::clamp<qint64>(theme ? theme->number("waterHeight", 62) : 62, MinY, MaxY);
@@ -250,14 +251,15 @@ static LegacyImport decode(const Surface &surface) {
         for (int i = 0; i < TileArea; ++i) {
             const QPoint point = origin + QPoint(i % TileSize, i / TileSize);
             auto &cell = world.at(point);
-            if (bit(masks.absent, ((i / TileSize) / 16) * 8 + ((i % TileSize) / 16))) { continue; }
             const int height = tall ? qFromBigEndian<qint32>(heights.constData() + i * 4)
                                     : qFromBigEndian<quint16>(heights.constData() + i * 2);
-            const int water = tall ? qFromBigEndian<quint16>(waters.constData() + i * 2) : quint8(waters[i]);
-            cell.present = true;
             const qint64 rebased = qint64(height) + qint64(offset - MinY) * 256;
             cell.setRawHeight(qint32(std::clamp<qint64>(rebased, std::numeric_limits<qint32>::min(),
                                                        std::numeric_limits<qint32>::max() - 1)));
+            cell.present = !bit(masks.absent, ((i / TileSize) / 16) * 8 + ((i % TileSize) / 16));
+            cell.hasHiddenHeightSample = !cell.present;
+            if (!cell.present) { continue; }
+            const int water = tall ? qFromBigEndian<quint16>(waters.constData() + i * 2) : quint8(waters[i]);
             cell.water = std::clamp(water + offset, MinY, MaxY);
             const int material = quint8(materials[i]);
             cell.terrain = convertTerrain(material, result.convertedMaterials);
@@ -341,7 +343,8 @@ void writeLegacyCopy(QByteArrayView source, const Project &project, const QStrin
         const auto initial = decode(surface).world;
         const auto &world = it.value();
         require(world.bounds == initial.bounds && world.seed == initial.seed && world.seaLevel == initial.seaLevel &&
-                world.name == initial.name && world.surfaceSettings == initial.surfaceSettings,
+                world.name == initial.name && world.surfaceSettings == initial.surfaceSettings &&
+                world.heightMapBase == initial.heightMapBase,
                 "Changed bounds, generator settings or name cannot be written to this Java dimension yet.");
         if (world.cells == initial.cells && world.spawn == initial.spawn) { continue; }
         altered = true;

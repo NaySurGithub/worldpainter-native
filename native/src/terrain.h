@@ -40,6 +40,7 @@ struct Cell {
     quint8 layers = 0;
     bool present = true;
     quint8 resourceLevel = 0;
+    bool hasHiddenHeightSample = false;
     static constexpr qint32 NoRawOverride = std::numeric_limits<qint32>::max();
     qint32 rawHeightOverride = NoRawOverride;
     qint32 rawHeight() const;
@@ -90,6 +91,7 @@ struct World {
     QPoint spawn;
     QVector<Cell> cells;
     std::optional<SurfaceSettings> surfaceSettings;
+    int heightMapBase = MinY;
 
     qsizetype index(QPoint point) const;
     const Cell &at(QPoint point) const;

@@ -1,5 +1,6 @@
 #include "editor.h"
 #include "anvil.h"
+#include "height_map.h"
 #include "legacy_world.h"
 #include "mcp_window.h"
 #include "relief_view.h"
@@ -486,7 +487,7 @@ void Editor::buildMenus() {
     file->addAction("Import Minecraft world…", this, &Editor::importMinecraft);
     file->addAction("Export to Minecraft…", QKeySequence(QStringLiteral("Ctrl+E")), this, &Editor::exportMinecraft);
     file->addAction("Merge terrain into a Minecraft copy…", this, &Editor::mergeMinecraft);
-    file->addAction("Export 16-bit height map…", this, &Editor::exportHeight);
+    file->addAction("Export height map…", this, &Editor::exportHeight);
     file->addSeparator();
     file->addAction("Close", QKeySequence::Close, this, &QWidget::close);
     auto *edit = menuBar()->addMenu("&Edit");
@@ -891,12 +892,30 @@ void Editor::mergeMinecraft() {
 
 void Editor::exportHeight() {
     if (busy_) { return; }
-    auto path = QFileDialog::getSaveFileName(this, "Export 16-bit height map", {}, "PNG image (*.png)");
-    if (path.isEmpty()) { return; }
-    if (!path.endsWith(".png", Qt::CaseInsensitive)) { path += ".png"; }
+    QDialog dialog(this);
+    auto *layout = form(dialog, "Export height map");
+    auto *format = new QComboBox(&dialog);
+    format->addItems({"WorldPainter whole blocks", "WorldPainter fixed-point (1/256 block)", "Scaled to 16-bit PNG"});
+    layout->addRow("Elevation samples", format);
+    if (!accept(dialog, layout, "Choose file")) { return; }
     const auto world = document_.world();
-    runTask("Exporting height map", [world, path](const Progress &) {
-        writeHeightMap(world, path);
+    const bool normalized = format->currentIndex() == 2;
+    const auto samples = format->currentIndex() == 1 ? HeightMapSamples::FixedPoint : HeightMapSamples::WholeBlocks;
+    const bool tiffOnly = !normalized && heightMapBitDepth(world, samples) == 32;
+    const QString png = "PNG image (*.png)", tiff = "TIFF image (*.tiff *.tif)";
+    QString selected;
+    const auto defaultName = QFileInfo(document_.world().name).fileName() + " height map";
+    auto path = QFileDialog::getSaveFileName(this, "Save height map", defaultName,
+        normalized ? png : tiffOnly ? tiff : png + ";;" + tiff, &selected);
+    if (path.isEmpty()) { return; }
+    if (QFileInfo(path).suffix().isEmpty()) { path += selected == tiff ? ".tiff" : ".png"; }
+    if (normalized && QFileInfo(path).suffix().compare("png", Qt::CaseInsensitive) != 0) {
+        showError("The scaled height map uses a .png filename.");
+        return;
+    }
+    runTask("Exporting height map", [world, path, normalized, samples](const Progress &) {
+        if (normalized) { writeHeightMap(world, path); }
+        else { writeWorldPainterHeightMap(world, path, samples); }
         return Result{std::nullopt, QStringLiteral("Height map exported to\n%1").arg(path), true};
     }, false);
 }

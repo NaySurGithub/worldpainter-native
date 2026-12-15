@@ -5,7 +5,7 @@ find_package(Qt6 6.5 REQUIRED COMPONENTS Core Gui Widgets Network Concurrent)
 find_package(ZLIB REQUIRED)
 qt_standard_project_setup()
 
-add_library(worldpainter_core STATIC src/terrain.cpp src/upstream_terrain.cpp src/nbt.cpp src/anvil.cpp src/java_serialization.cpp src/legacy_world.cpp)
+add_library(worldpainter_core STATIC src/terrain.cpp src/upstream_terrain.cpp src/nbt.cpp src/anvil.cpp src/java_serialization.cpp src/legacy_world.cpp src/height_map.cpp)
 target_compile_features(worldpainter_core PUBLIC cxx_std_20)
 target_compile_options(worldpainter_core PRIVATE
     $<$<CXX_COMPILER_ID:AppleClang,Clang,GNU>:-ffp-contract=off>
@@ -46,5 +46,8 @@ if(BUILD_TESTING)
     add_executable(terrain_parity tests/terrain_parity.cpp)
     target_link_libraries(terrain_parity PRIVATE worldpainter_core)
     add_test(NAME terrain_parity COMMAND terrain_parity)
+    add_executable(height_map_parity tests/height_map_parity.cpp)
+    target_link_libraries(height_map_parity PRIVATE worldpainter_core)
+    add_test(NAME height_map_parity COMMAND height_map_parity)
     add_test(NAME worldpainter_core COMMAND worldpainter_checks "${CMAKE_CURRENT_SOURCE_DIR}/../WorldPainter")
 endif()

@@ -21,7 +21,7 @@ On Linux or Windows, use the same CMake configure and build steps with `CMAKE_PR
 - **File → New world** offers the ported WorldPainter noise and flat factories and three native landscape presets. WorldPainter tile factories use 128-block tiles.
 - Sculpt height, smooth slopes, flatten terrain, paint materials and biomes, place layers, control water or lava, and set spawn. Each stroke is one undo operation. Space plus drag pans, and the wheel zooms around the pointer. The 3D preview supports orbiting and PNG snapshots.
 - Open native `.wpnative` projects and import gzip `.world` projects. Java project import opens supported dimensions and converts materials and layers outside the current editor palette. **Save Java WorldPainter copy** preserves untouched serialized data and writes edits that fit existing Java tile arrays. Some newly painted layers and added or removed tiles still require a native save.
-- Import grayscale height maps or export 16-bit PNG. The exported PNG uses the full Overworld elevation range of −64 to 319.
+- Import grayscale height maps. **Export height map** offers whole-block or 1/256-block WorldPainter samples in PNG or TIFF, including 32-bit TIFF for taller worlds. It also offers a 16-bit PNG scaled across the full Overworld elevation range of −64 to 319.
 - Switch dimensions in the header. **Edit → Add dimension** creates a Nether, End, or ceiling. Save the whole project in one `.wpnative` file.
 - Import Minecraft Java terrain from McRegion and Anvil saves. Anvil imports cover the numeric, flattened, and modern chunk layouts. Imports sample terrain, water and lava levels, and biomes. Export the Overworld, Nether, and End to a new Java 1.21.11 or 26.1 save.
 - **Generate underground resources** uses resource layer intensity, vertical ranges, and per-material placement settings from an imported Java project. Paint the Resources layer to change local intensity.
@@ -51,12 +51,17 @@ java -Djava.awt.headless=true -Duser.home="$ref" -cp '/path/to/worldpainter/lib/
   native/reference/ExportReference.java controlled26 "$ref/exports26"
 java -Djava.awt.headless=true -Duser.home="$ref" -cp '/path/to/worldpainter/lib/*' \
   native/reference/ExportReference.java controlledOre "$ref/ores"
+java -Djava.awt.headless=true -Duser.home="$ref" -cp '/path/to/worldpainter/lib/*' \
+  native/reference/HeightMapReference.java "$ref/heightmaps"
 native/build/terrain_parity "$ref/tiles"
 native/build/export_parity "$ref/exports/Controlled Flat" "$ref/exports26/Controlled Flat" \
   "$ref/ores/Controlled Flat"
+native/build/height_map_parity "$ref/heightmaps"
 ```
 
 Six terrain fixtures compare every column's fixed-point elevation, water level, terrain ID, lava flag, and frost flag. Six brush fixtures cover 12 shapes, raise and lower, smoothing and flattening, erosion, water and lava fills, the sponge, mountain, and both pyramids. They include negative coordinates, pressure, and multiple ticks. Three controlled Minecraft exports compare the complete level metadata, `session.lock`, and region file, including the starter chest. The 1.21.11 resources fixture also covers iron, coal, diamonds, gravel, and locally painted resource intensity. The Java fixtures fix the clock and disable cave, lighting, and leaf processing.
+
+Eight height-map fixtures compare the complete PNG or TIFF bytes, including missing tiles, negative tile coordinates, hidden chunks, and a legacy project with a different build-height baseline. The official portable distribution's TIFF writer throws when asked to write 32-bit floating-point pixels. The native editor currently offers the integer sample formats.
 
 ## Remaining parity work
 
