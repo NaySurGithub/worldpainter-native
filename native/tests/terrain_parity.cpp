@@ -1,0 +1,163 @@
+#include "upstream_terrain.h"
+
+#include <QCoreApplication>
+#include <QCryptographicHash>
+#include <QDataStream>
+#include <QDir>
+#include <QFile>
+#include <iostream>
+
+namespace {
+using namespace wp;
+using Shape = TileFactorySettings::Shape;
+
+quint8 terrainOrdinal(Terrain terrain) {
+    switch (terrain) {
+        case Terrain::Grass: return 0;
+        case Terrain::Snow: return 9;
+        case Terrain::Beach: return 21;
+        case Terrain::CoarseDirt: return 49;
+        case Terrain::StoneMix: return 75;
+        default: throw std::runtime_error("Unexpected terrain in parity fixture.");
+    }
+}
+
+QByteArray snapshot(QPoint tile, qint64 seed, TileFactorySettings settings) {
+    const auto world = generateUpstreamTerrain("Parity", QRect(tile, QSize(1, 1)), seed, settings);
+    QByteArray bytes;
+    QDataStream out(&bytes, QIODevice::WriteOnly);
+    for (const auto &cell : world.cells) {
+        out << qint32((cell.height - MinY) * 256) << cell.water << terrainOrdinal(cell.terrain)
+            << quint8(hasLayer(cell, Layer::Lava)) << quint8(hasLayer(cell, Layer::Frost));
+    }
+    return bytes;
+}
+
+QByteArray heightBrushSnapshot(bool finishShape = false) {
+    Document document;
+    document.replace(generateUpstreamTerrain("Parity", QRect(-1, 0, 1, 1), -567,
+        {.shape = Shape::Flat, .baseHeight = 68, .beaches = false}));
+    Brush brush;
+    brush.radius = 17;
+    brush.strength = 55;
+    document.beginStroke(brush, {-68, 51}, false);
+    document.moveStroke({-64, 55}, 0.6f);
+    document.tickStroke();
+    document.moveStroke({-60, 53});
+    document.tickStroke();
+    document.endStroke();
+    brush.shape = BrushShape::Hard;
+    brush.radius = 11;
+    brush.strength = 73;
+    document.applyBrush(brush, {-66, 59}, true);
+    brush.shape = BrushShape::Square;
+    brush.radius = 23;
+    brush.strength = 95;
+    document.applyBrush(brush, {-120, 4}, true, 0.54f);
+    if (finishShape) {
+        brush.tool = Tool::Smooth;
+        brush.shape = BrushShape::Soft;
+        brush.radius = 21;
+        brush.strength = 82;
+        document.beginStroke(brush, {-111, 7}, false, 0.87f);
+        document.moveStroke({-67, 55});
+        document.tickStroke();
+        document.endStroke();
+        brush.tool = Tool::Flatten;
+        brush.radius = 14;
+        brush.strength = 73;
+        document.beginStroke(brush, {-62, 54}, false);
+        document.moveStroke({-59, 57}, 0.62f);
+        document.tickStroke();
+        document.endStroke();
+    }
+    QByteArray bytes;
+    QDataStream out(&bytes, QIODevice::WriteOnly);
+    for (const auto &cell : document.world().cells) { out << qint32((cell.height - MinY) * 256); }
+    return bytes;
+}
+
+QByteArray fluidBrushesSnapshot() {
+    Document document;
+    auto world = generateUpstreamTerrain("Parity", QRect(-1, 0, 1, 1), -567,
+        {.shape = Shape::Flat, .baseHeight = 68, .beaches = false});
+    for (int x = -103; x < -88; ++x) {
+        for (int z = 75; z < 90; ++z) { world.at({x, z}).height = 60; }
+    }
+    document.replace(std::move(world));
+    Brush brush;
+    brush.tool = Tool::Flood;
+    document.applyBrush(brush, {-97, 81});
+    document.applyBrush(brush, {-97, 81});
+    brush.floodWithLava = true;
+    document.applyBrush(brush, {-96, 81});
+    document.applyBrush(brush, {-96, 81}, true);
+    brush.tool = Tool::Drain;
+    brush.radius = 9;
+    brush.strength = 54;
+    document.applyBrush(brush, {-97, 82});
+    document.applyBrush(brush, {-92, 82}, true);
+    QByteArray bytes;
+    QDataStream out(&bytes, QIODevice::WriteOnly);
+    for (const auto &cell : document.world().cells) { out << cell.water << quint8(hasLayer(cell, Layer::Lava)); }
+    return bytes;
+}
+
+} // namespace
+
+int main(int argc, char **argv) {
+    QCoreApplication app(argc, argv);
+    struct Test {
+        const char *name;
+        QPoint tile;
+        qint64 seed;
+        TileFactorySettings settings;
+        const char *sha256;
+    };
+    const Test tests[]{
+        {"flat.bin", {0, 0}, 123, {.shape = Shape::Flat},
+            "a59689a1a62e0ab98158c0a375bb238e2ddeff43d4b2a3ee2a39f6115920b4e6"},
+        {"beach.bin", {-1, 0}, -453, {.shape = Shape::Flat, .baseHeight = 61, .floodWithLava = true},
+            "90c53d0f86f121e2ec3997431d00b8d83c30ffbddf0a99a7193434889ce32c76"},
+        {"noise.bin", {-3, 5}, 82763, {},
+            "43dfe54fe0d119a469a3b6df4ce25e3e3722464579a0810f352cd19318acca02"},
+        {"noise-scaled.bin", {2, -2}, -193476234, {.baseHeight = 51, .waterLevel = 60, .range = 46.25f, .scale = 0.875},
+            "fa196c24dd2b1f08f477089723391ee184d95a438e1f0b0ce11c1422dbf5200e"},
+        {"alpine.bin", {3, 0}, 12598, {.baseHeight = 206, .range = 32, .scale = 0.75, .beaches = false,
+                                       .themeRandomSeed = 156},
+            "65cec71c50c8746833820819d04bcb914292a73148f28a26eaf4b3b875572815"},
+        {"slopes.bin", {-1, -3}, -654560, {.baseHeight = 129, .range = 45, .scale = 0.9, .beaches = false},
+            "571a9b415aeda44fb90ccfd33adb847c7aecc2de348b9e9b262af40cf082682e"},
+    };
+    int failures = 0;
+    const auto check = [&](const char *name, const char *sha256, const QByteArray &actual, int bytesPerColumn) {
+        const auto hash = QCryptographicHash::hash(actual, QCryptographicHash::Sha256).toHex();
+        if (hash != sha256) {
+            ++failures;
+            std::cerr << name << " expected " << sha256 << ", got " << hash.constData() << '\n';
+        }
+        if (argc > 1) {
+            QFile reference(QDir(QString::fromLocal8Bit(argv[1])).filePath(QString::fromLatin1(name)));
+            if (!reference.open(QIODevice::ReadOnly)) {
+                ++failures;
+                std::cerr << "Could not open " << reference.fileName().toStdString() << '\n';
+            } else if (const auto expected = reference.readAll(); expected != actual) {
+                ++failures;
+                const auto mismatch = std::mismatch(expected.cbegin(), expected.cend(), actual.cbegin(), actual.cend());
+                const auto offset = mismatch.first - expected.cbegin();
+                std::cerr << name << " first differing column " << offset / bytesPerColumn << ", byte " << offset % bytesPerColumn << '\n';
+                std::cerr << "Java " << expected.sliced(offset / bytesPerColumn * bytesPerColumn, bytesPerColumn).toHex().constData()
+                          << ", C++ " << actual.sliced(offset / bytesPerColumn * bytesPerColumn, bytesPerColumn).toHex().constData() << '\n';
+            }
+        }
+    };
+    for (const auto &test : tests) { check(test.name, test.sha256, snapshot(test.tile, test.seed, test.settings), 9); }
+    check("height-brush.bin", "0d7719d411aa2f508ae37c91a7a2cc76281209b24b5ffd12e2c400d94e7db136",
+          heightBrushSnapshot(), 4);
+    check("smooth-flatten.bin", "c1546a131f6bc98ceefa67e6148acb95b19f59d71435ea13fae2f9ce9b7c50db",
+          heightBrushSnapshot(true), 4);
+    check("fluid-brushes.bin", "5c7ab646e8d5eed75fc058ecd0bf59f5e2fe7d63586198796e8b64ec18e570f0",
+          fluidBrushesSnapshot(), 3);
+    if (!failures) { std::cout << "Six terrain fixtures and three brush fixtures match Java byte for byte.\n"; }
+    return failures ? 1 : 0;
+}

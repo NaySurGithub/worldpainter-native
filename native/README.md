@@ -1,0 +1,53 @@
+# WorldPainter Native
+
+A C++20 and Qt 6 port of WorldPainter with a redesigned desktop editor. The upstream Java source remains available in the parent directory under the same GPL license. The native application runs without a Java runtime. Java is used to generate and verify reference test data.
+
+## Build and run
+
+On macOS with Homebrew, install `qtbase`, `cmake`, and `ninja` if they are missing. Run from the repository root.
+
+```sh
+cmake -S native -B native/build -G Ninja -DCMAKE_BUILD_TYPE=Release \
+  -DCMAKE_PREFIX_PATH="$(brew --prefix qtbase)"
+cmake --build native/build
+ctest --test-dir native/build --output-on-failure
+open native/build/WorldPainterNative.app
+```
+
+On Linux or Windows, use the same CMake configure and build steps with `CMAKE_PREFIX_PATH` set to the Qt installation. The compiler must support C++20. Qt 6.5 or later and zlib are required. The current build was verified on macOS arm64.
+
+## Editor
+
+- **File → New world** offers the ported WorldPainter noise and flat factories and three native landscape presets. WorldPainter tile factories use 128-block tiles.
+- Sculpt height, smooth slopes, flatten terrain, paint materials and biomes, place layers, control water or lava, and set spawn. Each stroke is one undo operation. Space plus drag pans, and the wheel zooms around the pointer. The 3D preview supports orbiting and PNG snapshots.
+- Open native `.wpnative` projects and import gzip `.world` projects. Java project import displays the Overworld and converts materials and layers outside the current editor palette. **Save Java WorldPainter copy** preserves untouched serialized data and writes edits that fit existing Java tile arrays. Some newly painted layers and added or removed tiles still require a native save.
+- Import grayscale height maps or export 16-bit PNG. The exported PNG uses the full Overworld elevation range of −64 to 319.
+- Import the generated terrain of a Minecraft Java Overworld from 1.18 or later. Export a fresh Minecraft Java 1.21.11 save. Imports sample the surface, fluid levels, and biomes. The native exporter writes directly to a new folder under the chosen parent.
+
+## MCP connections
+
+Open **MCP** in the header. Select **Streamable HTTP** and enter the server endpoint, with a bearer token when required, or select **Local process (stdio)** and enter the executable and arguments. Put paths with spaces in double quotes. The tool list includes each server tool's argument schema. Enter a JSON object and click **Run selected tool** to see its response.
+
+The client supports the `2026-07-28` discovery protocol and falls back to the initialization-based revisions supported by the selected transport. It discovers paginated tools and accepts JSON or SSE responses over Streamable HTTP. The token stays in the connection window's memory. The editor runs whichever tool you select with the arguments you provide.
+
+## Parity checks
+
+The reference is WorldPainter 2.27.1 at `d0891cfd`. The source clone is at `8e3329aa`, whose only changes from that release are four Maven version fields. The standard test suite checks stored fixture digests. To compare the actual Java bytes, use the official 2.27.1 portable distribution and run these commands from the repository root, substituting its directory for `/path/to/worldpainter`.
+
+```sh
+ref=$(mktemp -d)
+java -Djava.awt.headless=true -Duser.home="$ref" -cp '/path/to/worldpainter/lib/*' \
+  native/reference/TerrainReference.java "$ref/tiles"
+java -Djava.awt.headless=true -Duser.home="$ref" -cp '/path/to/worldpainter/lib/*' \
+  native/reference/BrushReference.java "$ref/tiles"
+java -Djava.awt.headless=true -Duser.home="$ref" -cp '/path/to/worldpainter/lib/*' \
+  native/reference/ExportReference.java controlled "$ref/exports"
+native/build/terrain_parity "$ref/tiles"
+native/build/export_parity "$ref/exports/Controlled Flat"
+```
+
+Six terrain fixtures compare every column's fixed-point elevation, water level, terrain ID, lava flag, and frost flag. Three brush fixtures exercise raise and lower, smoothing and flattening, and connected water and lava fills with the sponge. They include negative coordinates, pressure, and multiple ticks. The controlled export compares the complete `level.dat`, `session.lock`, and region file, including the starter chest. Its Java fixture fixes the clock and disables cave, resource, lighting, and leaf processing.
+
+## Remaining parity work
+
+General export still needs upstream ore and cave passes, lighting, detailed terrain and object placement, fluid ticks, and other Minecraft format versions. Java projects still need editable dimensions, arbitrary layer and custom material data, and general-purpose `.world` creation. Other gaps include Minecraft merging, all upstream brush and paint modes, WorldPainter scripting and plugin migration, and native coverage for the full import and export settings. The controlled fixture is the current byte-for-byte export baseline.

@@ -1,0 +1,168 @@
+#include "mcp.h"
+
+#include <QCoreApplication>
+#include <QJsonDocument>
+#include <QTcpServer>
+#include <QTcpSocket>
+#include <QtTest>
+#include <iostream>
+
+namespace {
+QJsonObject answer(const QJsonObject &message, bool modern = false) {
+    const auto id = message.value("id");
+    const auto method = message.value("method").toString();
+    const auto params = message.value("params").toObject();
+    QJsonObject result;
+    if (method == "server/discover") {
+        if (!modern) {
+            return {{"jsonrpc", "2.0"}, {"id", id}, {"error", QJsonObject{{"code", -32601}, {"message", "Unknown method"}}}};
+        }
+        result = {{"resultType", "complete"}, {"supportedVersions", QJsonArray{"2026-07-28"}},
+                  {"capabilities", QJsonObject{{"tools", QJsonObject{}}}}, {"_meta", QJsonObject{
+                    {"io.modelcontextprotocol/serverInfo", QJsonObject{{"name", "Modern Fixture"}, {"version", "1"}}}}}};
+    } else if (method == "initialize") {
+        result = {{"protocolVersion", "2025-11-25"}, {"capabilities", QJsonObject{{"tools", QJsonObject{}}}},
+                  {"serverInfo", QJsonObject{{"name", "Fixture"}, {"version", "1"}}}};
+    } else if (method == "tools/list") {
+        const bool second = params.value("cursor") == "page-2";
+        const QJsonObject schema{{"type", "object"}, {"properties", QJsonObject{
+            {"biome", QJsonObject{{"type", "string"}, {"x-mcp-header", "Biome"}}}}}};
+        result["tools"] = QJsonArray{QJsonObject{{"name", second ? "sample_biome" : "sample_height"},
+                                               {"inputSchema", schema}}};
+        if (!second) { result["nextCursor"] = "page-2"; }
+    } else if (method == "tools/call") {
+        result = {{"structuredContent", params.value("arguments")},
+                  {"content", QJsonArray{QJsonObject{{"type", "text"}, {"text", "Sample received"}}}}};
+    }
+    return {{"jsonrpc", "2.0"}, {"id", id}, {"result", result}};
+}
+
+int fixture() {
+    std::string line;
+    while (std::getline(std::cin, line)) {
+        const auto message = QJsonDocument::fromJson(QByteArray::fromStdString(line)).object();
+        if (!message.contains("id")) { continue; }
+        const auto bytes = QJsonDocument(answer(message)).toJson(QJsonDocument::Compact);
+        std::cout << bytes.constData() << std::endl;
+    }
+    return 0;
+}
+
+class McpChecks : public QObject {
+    Q_OBJECT
+private slots:
+    void stdio();
+    void streamableHttp_data();
+    void streamableHttp();
+};
+
+void McpChecks::stdio() {
+    wp::McpClient client;
+    QSignalSpy tools(&client, &wp::McpClient::toolsChanged);
+    QSignalSpy result(&client, &wp::McpClient::toolResult);
+    QSignalSpy errors(&client, &wp::McpClient::error);
+    client.connectLocal(QCoreApplication::applicationFilePath(), {"--fixture"});
+    QTRY_VERIFY_WITH_TIMEOUT(tools.size() >= 2, 4000);
+    QCOMPARE(tools.last().first().toJsonArray().size(), 2);
+    client.callTool("sample_height", {{"x", -17}, {"z", 4}});
+    QTRY_COMPARE_WITH_TIMEOUT(result.size(), 1, 4000);
+    QCOMPARE(result[0][0].toJsonObject().value("structuredContent").toObject().value("x").toInt(), -17);
+    QCOMPARE(errors.size(), 0);
+    client.disconnectServer();
+    QCOMPARE(tools.last().first().toJsonArray().size(), 0);
+    QTest::qWait(100);
+}
+
+void McpChecks::streamableHttp_data() {
+    QTest::addColumn<bool>("modern");
+    QTest::newRow("session transport (2025-11-25)") << false;
+    QTest::newRow("stateless transport (2026-07-28)") << true;
+}
+
+void McpChecks::streamableHttp() {
+    QFETCH(bool, modern);
+    QTcpServer server;
+    QVERIFY(server.listen(QHostAddress::LocalHost));
+    int rejected = 0;
+    bool closed = false;
+    bool initialized = false;
+    connect(&server, &QTcpServer::newConnection, this, [&] {
+        auto *socket = server.nextPendingConnection();
+        connect(socket, &QTcpSocket::disconnected, socket, &QObject::deleteLater);
+        connect(socket, &QTcpSocket::readyRead, socket, [&, socket] {
+            auto request = socket->property("buffer").toByteArray() + socket->readAll();
+            socket->setProperty("buffer", request);
+            const auto bodyStart = request.indexOf("\r\n\r\n");
+            if (bodyStart < 0) { return; }
+            const auto header = request.first(bodyStart).toLower();
+            QByteArray body = request.sliced(bodyStart + 4);
+            const auto size = header.indexOf("content-length:");
+            if (size >= 0) {
+                const auto end = header.indexOf("\r\n", size);
+                const int count = header.sliced(size + 15, end < 0 ? header.size() - size - 15 : end - size - 15).trimmed().toInt();
+                if (body.size() < count) { return; }
+                body.truncate(count);
+            }
+            const auto message = QJsonDocument::fromJson(body).object();
+            const auto method = message.value("method").toString();
+            const bool opening = method == "initialize";
+            const bool discovery = method == "server/discover";
+            const bool unsupported = discovery && !modern;
+            const bool closing = request.startsWith("DELETE ");
+            const bool allowsPost = header.contains("accept: application/json, text/event-stream");
+            const auto protocol = message.value("params").toObject().value("_meta").toObject()
+                .value("io.modelcontextprotocol/protocolVersion");
+            const bool modernHeaders = !closing && !opening && header.contains("mcp-protocol-version: 2026-07-28") &&
+                header.contains("mcp-method: " + method.toLatin1()) && protocol == "2026-07-28" &&
+                (method != "tools/call" || (header.contains("mcp-name: sample_biome") &&
+                                            request.first(bodyStart).contains("=?base64?asO2a3VsbAp0cmFpbA==?=")));
+            const bool legacyHeaders = discovery || ((opening || (header.contains("mcp-session-id: test-mcp-session") &&
+                header.contains("mcp-protocol-version: 2025-11-25"))) && (method != "tools/list" || initialized));
+            const bool valid = (closing || allowsPost) && header.contains("authorization: bearer tool-test") &&
+                (modern ? modernHeaders : legacyHeaders);
+            const bool stream = method == "tools/call";
+            const bool notification = !message.contains("id");
+            QByteArray response;
+            if (valid && !notification) {
+                response = QJsonDocument(answer(message, modern)).toJson(QJsonDocument::Compact);
+                if (stream) { response = QByteArray("event: message\r\ndata: ") + response + "\r\n\r\n"; }
+            }
+            if (!valid) { ++rejected; }
+            if (valid && closing) { closed = true; }
+            if (valid && method == "notifications/initialized") { initialized = true; }
+            QByteArray headers = valid && !unsupported ? (notification ? "HTTP/1.1 202 Accepted\r\n" : "HTTP/1.1 200 OK\r\n")
+                                       : "HTTP/1.1 400 Bad Request\r\n";
+            if (opening) { headers += "Mcp-Session-Id: test-mcp-session\r\n"; }
+            headers += stream ? "Content-Type: text/event-stream\r\n" : "Content-Type: application/json\r\n";
+            socket->write(headers + "Connection: close\r\nContent-Length: " + QByteArray::number(response.size()) +
+                          "\r\n\r\n" + response);
+            socket->disconnectFromHost();
+        });
+    });
+    wp::McpClient client;
+    QSignalSpy result(&client, &wp::McpClient::toolResult);
+    QSignalSpy tools(&client, &wp::McpClient::toolsChanged);
+    QSignalSpy errors(&client, &wp::McpClient::error);
+    client.connectHttp(QUrl(QStringLiteral("http://127.0.0.1:%1/mcp").arg(server.serverPort())), "tool-test");
+    QTRY_VERIFY_WITH_TIMEOUT(tools.size() >= 2, 4000);
+    QCOMPARE(tools.last().first().toJsonArray().size(), 2);
+    const auto biome = modern ? QStringLiteral("jökull\ntrail") : QStringLiteral("taiga");
+    client.callTool("sample_biome", {{"biome", biome}});
+    QTRY_COMPARE_WITH_TIMEOUT(result.size(), 1, 4000);
+    QCOMPARE(result[0][0].toJsonObject().value("structuredContent").toObject().value("biome").toString(), biome);
+    client.disconnectServer();
+    if (!modern) { QTRY_VERIFY_WITH_TIMEOUT(closed, 4000); }
+    else { QVERIFY(!closed); }
+    QCOMPARE(errors.size(), 0);
+    QCOMPARE(rejected, 0);
+}
+} // namespace
+
+int main(int argc, char **argv) {
+    QCoreApplication app(argc, argv);
+    if (argc > 1 && QByteArrayView(argv[1]) == "--fixture") { return fixture(); }
+    McpChecks test;
+    return QTest::qExec(&test, argc, argv);
+}
+
+#include "mcp_checks.moc"

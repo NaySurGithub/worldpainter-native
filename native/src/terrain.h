@@ -1,0 +1,122 @@
+#pragma once
+
+#include <QImage>
+#include <QPoint>
+#include <QRect>
+#include <QString>
+#include <QUndoStack>
+#include <QVector>
+#include <unordered_map>
+
+namespace wp {
+
+inline constexpr int MinY = -64;
+inline constexpr int MaxY = 319;
+inline constexpr int MinExtent = 16;
+inline constexpr int MaxExtent = 4096;
+
+enum class Terrain : quint8 { Grass, Sand, Stone, Dirt, Gravel, Snow, Terracotta, Deepslate, Mud, Beach, CoarseDirt, StoneMix, Count };
+enum class Biome : quint8 { Plains, Forest, Desert, Ocean, SnowyPlains, Taiga, Badlands, Jungle, Swamp, Count };
+enum class Layer : quint8 { Trees = 1, Snow = 2, Frost = 4, Sand = 8, Void = 16, Lava = 32 };
+enum class Tool { Raise, Lower, Smooth, Flatten, Ridge, Erode, Paint, Biome, Layer, Flood, Drain, Pick, Spawn, Pan };
+enum class BrushShape { Soft, Hard, Square };
+enum class FlattenMode { Both, RaiseOnly, LowerOnly };
+enum class Landscape { Archipelago, Mountains, Hills, Flat };
+
+struct Cell {
+    float height = 64;
+    qint16 water = MinY;
+    Terrain terrain = Terrain::Grass;
+    Biome biome = Biome::Plains;
+    quint8 layers = 0;
+    bool present = true;
+    bool operator==(const Cell &) const = default;
+};
+
+struct Brush {
+    Tool tool = Tool::Raise;
+    BrushShape shape = BrushShape::Soft;
+    int radius = 24;
+    int strength = 55;
+    Terrain terrain = Terrain::Grass;
+    Biome biome = Biome::Plains;
+    Layer layer = Layer::Trees;
+    int minHeight = MinY;
+    int maxHeight = MaxY;
+    bool onlyLand = false;
+    bool floodWithLava = false;
+    FlattenMode flattenMode = FlattenMode::Both;
+};
+
+struct World {
+    QString name;
+    qint64 seed = 0;
+    int seaLevel = 62;
+    QRect bounds;
+    QPoint spawn;
+    QVector<Cell> cells;
+
+    qsizetype index(QPoint point) const;
+    const Cell &at(QPoint point) const;
+    Cell &at(QPoint point);
+    bool contains(QPoint point) const;
+};
+
+class Document : public QObject {
+    Q_OBJECT
+public:
+    explicit Document(QObject *parent = nullptr);
+
+    const World &world() const { return world_; }
+    QUndoStack &history() { return history_; }
+    void replace(World world);
+    void beginStroke(const Brush &brush, QPointF point, bool inverted, float pressure = 1);
+    void moveStroke(QPointF point, float pressure = 1);
+    void tickStroke();
+    void endStroke();
+    void setSpawn(QPoint point);
+    void applyBrush(const Brush &brush, QPointF point, bool inverted = false, float pressure = 1);
+    void resizeWorld(QRect bounds);
+
+signals:
+    void reset();
+    void changed(QRect area);
+    void spawnChanged();
+
+private:
+    friend class StrokeCommand;
+    friend class SpawnCommand;
+    friend class ResizeCommand;
+    void applyStamp(QPointF point);
+    void flood(QPoint point);
+    void changeCell(QPoint point, const Cell &next, QRect &dirty);
+
+    World world_;
+    QUndoStack history_;
+    Brush brush_;
+    std::unordered_map<qsizetype, Cell> original_;
+    QPointF lastStamp_;
+    QRect strokeBounds_;
+    float flattenHeight_ = 64;
+    float pressure_ = 1;
+    bool stroking_ = false;
+    bool inverted_ = false;
+};
+
+bool usesTimedBrush(Tool tool);
+const char *name(Tool tool);
+const char *name(Terrain terrain);
+const char *name(Biome biome);
+const char *name(Layer layer);
+QColor color(Terrain terrain);
+QColor color(Biome biome);
+QColor color(Layer layer);
+bool hasLayer(const Cell &cell, Layer layer);
+World generate(QString name, QRect bounds, qint64 seed, int seaLevel, Landscape landscape);
+World readHeightMap(const QString &path, QString name, int minY, int maxY, int seaLevel);
+void writeHeightMap(const World &world, const QString &path);
+World readProject(const QString &path);
+void writeProject(const World &world, const QString &path);
+quint32 locationHash(int x, int z, quint64 seed);
+
+} // namespace wp

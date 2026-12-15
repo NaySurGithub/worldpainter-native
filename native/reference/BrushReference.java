@@ -1,0 +1,123 @@
+import java.io.BufferedOutputStream;
+import java.io.DataOutputStream;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import org.pepsoft.worldpainter.Configuration;
+import org.pepsoft.worldpainter.DefaultPlugin;
+import org.pepsoft.worldpainter.Dimension;
+import org.pepsoft.worldpainter.Terrain;
+import org.pepsoft.worldpainter.TileFactoryFactory;
+import org.pepsoft.worldpainter.World2;
+import org.pepsoft.worldpainter.WorldPainter;
+import org.pepsoft.worldpainter.biomeschemes.CustomBiomeManager;
+import org.pepsoft.worldpainter.brushes.SymmetricBrush;
+import org.pepsoft.worldpainter.colourschemes.HardcodedColourScheme;
+import org.pepsoft.worldpainter.operations.Height;
+import org.pepsoft.worldpainter.operations.Smooth;
+import org.pepsoft.worldpainter.operations.Flatten;
+import org.pepsoft.worldpainter.operations.Sponge;
+import org.pepsoft.worldpainter.operations.Flood;
+import org.pepsoft.worldpainter.layers.FloodWithLava;
+import org.pepsoft.worldpainter.BrushControl;
+import org.pepsoft.worldpainter.MapDragControl;
+
+/** Invoke the real upstream Height operation with a scripted sequence of mouse and tablet ticks. */
+public final class BrushReference {
+    public static void main(String[] args) throws Exception {
+        final var config = new Configuration();
+        Configuration.setInstance(config);
+        final var factory = TileFactoryFactory.createFlatTileFactory(-567L, Terrain.GRASS,
+                -64, 320, 68, 62, false, false);
+        final var world = new World2(DefaultPlugin.JAVA_ANVIL_1_21_11, -567L, factory);
+        final var surface = world.getDimension(Dimension.Anchor.NORMAL_DETAIL);
+        final var tile = factory.createTile(-1, 0);
+        surface.addTile(tile);
+        final var view = new WorldPainter(surface, new HardcodedColourScheme(), new CustomBiomeManager()) {
+            @Override public BrushControl getBrushControl() { return null; }
+            @Override public MapDragControl getMapDragControl() { return null; }
+        };
+        final var operation = new Height(view);
+        final var tick = Height.class.getDeclaredMethod("tick", int.class, int.class, boolean.class,
+                boolean.class, float.class);
+        tick.setAccessible(true);
+        final var soft = SymmetricBrush.COSINE_CIRCLE.clone();
+        operation.setBrush(soft);
+        operation.setRadius(17);
+        operation.setLevel(0.55f);
+        tick.invoke(operation, -68, 51, false, true, 1.0f);
+        tick.invoke(operation, -64, 55, false, false, 0.6f);
+        tick.invoke(operation, -60, 53, false, false, 1.0f);
+        final var hard = SymmetricBrush.CONSTANT_CIRCLE.clone();
+        operation.setBrush(hard);
+        operation.setRadius(11);
+        operation.setLevel(0.73f);
+        tick.invoke(operation, -66, 59, true, true, 1.0f);
+        final var square = SymmetricBrush.CONSTANT_SQUARE.clone();
+        operation.setBrush(square);
+        operation.setRadius(23);
+        operation.setLevel(0.95f);
+        tick.invoke(operation, -120, 4, true, true, 0.54f);
+        final Path directory = Files.createDirectories(Path.of(args[0]));
+        try (var out = new DataOutputStream(new BufferedOutputStream(Files.newOutputStream(directory.resolve("height-brush.bin"))))) {
+            for (int z = 0; z < 128; z++) {
+                for (int x = 0; x < 128; x++) {
+                    out.writeInt(tile.getRawHeight(x, z));
+                }
+            }
+        }
+
+        final var smooth = new Smooth(view);
+        smooth.setBrush(SymmetricBrush.COSINE_CIRCLE.clone());
+        smooth.setRadius(21);
+        smooth.setLevel(0.82f);
+        final var smoothTick = Smooth.class.getDeclaredMethod("tick", int.class, int.class, boolean.class,
+                boolean.class, float.class);
+        smoothTick.setAccessible(true);
+        smoothTick.invoke(smooth, -111, 7, false, true, 0.87f);
+        smoothTick.invoke(smooth, -67, 55, false, false, 1.0f);
+        final var flatten = new Flatten(view);
+        flatten.setBrush(SymmetricBrush.COSINE_CIRCLE.clone());
+        flatten.setRadius(14);
+        flatten.setLevel(0.73f);
+        final var flattenTick = Flatten.class.getDeclaredMethod("tick", int.class, int.class, boolean.class,
+                boolean.class, float.class);
+        flattenTick.setAccessible(true);
+        flattenTick.invoke(flatten, -62, 54, false, true, 1.0f);
+        flattenTick.invoke(flatten, -59, 57, false, false, 0.62f);
+        try (var out = new DataOutputStream(new BufferedOutputStream(Files.newOutputStream(directory.resolve("smooth-flatten.bin"))))) {
+            for (int z = 0; z < 128; z++) {
+                for (int x = 0; x < 128; x++) { out.writeInt(tile.getRawHeight(x, z)); }
+            }
+        }
+
+        for (int x = 25; x < 40; x++) {
+            for (int z = 75; z < 90; z++) { tile.setHeight(x, z, 60); }
+        }
+        final var flood = new Flood(view, false);
+        final var floodTick = Flood.class.getDeclaredMethod("tick", int.class, int.class, boolean.class,
+                boolean.class, float.class);
+        floodTick.setAccessible(true);
+        floodTick.invoke(flood, -97, 81, false, true, 1.0f);
+        floodTick.invoke(flood, -97, 81, false, true, 1.0f);
+        final var lava = new Flood(view, true);
+        floodTick.invoke(lava, -96, 81, false, true, 1.0f);
+        floodTick.invoke(lava, -96, 81, true, true, 1.0f);
+        final var sponge = new Sponge(view);
+        sponge.setBrush(SymmetricBrush.COSINE_CIRCLE.clone());
+        sponge.setRadius(9);
+        sponge.setLevel(0.54f);
+        final var spongeTick = Sponge.class.getDeclaredMethod("tick", int.class, int.class, boolean.class,
+                boolean.class, float.class);
+        spongeTick.setAccessible(true);
+        spongeTick.invoke(sponge, -97, 82, false, true, 1.0f);
+        spongeTick.invoke(sponge, -92, 82, true, false, 1.0f);
+        try (var out = new DataOutputStream(new BufferedOutputStream(Files.newOutputStream(directory.resolve("fluid-brushes.bin"))))) {
+            for (int z = 0; z < 128; z++) {
+                for (int x = 0; x < 128; x++) {
+                    out.writeShort(tile.getWaterLevel(x, z));
+                    out.writeBoolean(tile.getBitLayerValue(FloodWithLava.INSTANCE, x, z));
+                }
+            }
+        }
+    }
+}

@@ -1,0 +1,28 @@
+#pragma once
+
+#include "terrain.h"
+#include <functional>
+#include <optional>
+
+namespace wp {
+
+struct ExportSettings {
+    enum class Mode { Survival, Creative, Adventure };
+    enum class Layout { ModernAnvil, WorldPainter };
+    enum class Subsurface { StoneAndDeepslate, Stone };
+    Mode mode = Mode::Creative;
+    bool structures = false;
+    bool allowCommands = true;
+    Layout layout = Layout::ModernAnvil;
+    Subsurface subsurface = Subsurface::StoneAndDeepslate;
+    bool starterChest = false;
+    std::optional<qint64> clockMillis;
+};
+
+// Return false from the progress callback to cancel before committing the destination.
+using Progress = std::function<bool(int percent)>;
+void exportAnvil(const World &world, const QString &destination, const ExportSettings &settings = {},
+                 const Progress &progress = {});
+World importAnvil(const QString &directory, QRect selection = {}, const Progress &progress = {});
+
+} // namespace wp

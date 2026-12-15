@@ -1,0 +1,50 @@
+cmake_minimum_required(VERSION 3.24)
+project(WorldPainterNative VERSION 0.1.0 LANGUAGES CXX)
+
+find_package(Qt6 6.5 REQUIRED COMPONENTS Core Gui Widgets Network Concurrent)
+find_package(ZLIB REQUIRED)
+qt_standard_project_setup()
+
+add_library(worldpainter_core STATIC src/terrain.cpp src/upstream_terrain.cpp src/nbt.cpp src/anvil.cpp src/java_serialization.cpp src/legacy_world.cpp)
+target_compile_features(worldpainter_core PUBLIC cxx_std_20)
+target_compile_options(worldpainter_core PRIVATE
+    $<$<CXX_COMPILER_ID:AppleClang,Clang,GNU>:-ffp-contract=off>
+    $<$<CXX_COMPILER_ID:MSVC>:/fp:strict>)
+target_include_directories(worldpainter_core PUBLIC src)
+target_link_libraries(worldpainter_core PUBLIC Qt6::Core Qt6::Gui ZLIB::ZLIB)
+
+add_library(worldpainter_mcp STATIC src/mcp.cpp)
+target_compile_features(worldpainter_mcp PUBLIC cxx_std_20)
+target_include_directories(worldpainter_mcp PUBLIC src)
+target_link_libraries(worldpainter_mcp PUBLIC Qt6::Core Qt6::Network)
+
+add_library(worldpainter_desktop STATIC src/editor.cpp src/canvas.cpp src/mcp_window.cpp src/relief_view.cpp src/theme.cpp)
+target_link_libraries(worldpainter_desktop PUBLIC worldpainter_core worldpainter_mcp Qt6::Widgets Qt6::Concurrent)
+
+qt_add_executable(WorldPainterNative MACOSX_BUNDLE WIN32 src/main.cpp)
+target_link_libraries(WorldPainterNative PRIVATE worldpainter_desktop)
+set_target_properties(WorldPainterNative PROPERTIES
+    MACOSX_BUNDLE_BUNDLE_NAME "WorldPainter Native"
+    MACOSX_BUNDLE_GUI_IDENTIFIER "org.pepsoft.community.worldpainter.native"
+    MACOSX_BUNDLE_SHORT_VERSION_STRING "${PROJECT_VERSION}")
+
+include(CTest)
+if(BUILD_TESTING)
+    find_package(Qt6 6.5 REQUIRED COMPONENTS Test)
+    add_executable(desktop_checks tests/desktop_checks.cpp)
+    target_link_libraries(desktop_checks PRIVATE worldpainter_desktop Qt6::Test)
+    add_test(NAME desktop_workflows COMMAND desktop_checks)
+    set_tests_properties(desktop_workflows PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+    add_executable(mcp_checks tests/mcp_checks.cpp)
+    target_link_libraries(mcp_checks PRIVATE worldpainter_mcp Qt6::Test)
+    add_test(NAME mcp_connections COMMAND mcp_checks)
+    add_executable(worldpainter_checks tests/core_checks.cpp)
+    target_link_libraries(worldpainter_checks PRIVATE worldpainter_core)
+    add_executable(export_parity tests/export_parity.cpp)
+    target_link_libraries(export_parity PRIVATE worldpainter_core)
+    add_test(NAME export_parity COMMAND export_parity)
+    add_executable(terrain_parity tests/terrain_parity.cpp)
+    target_link_libraries(terrain_parity PRIVATE worldpainter_core)
+    add_test(NAME terrain_parity COMMAND terrain_parity)
+    add_test(NAME worldpainter_core COMMAND worldpainter_checks "${CMAKE_CURRENT_SOURCE_DIR}/../WorldPainter")
+endif()

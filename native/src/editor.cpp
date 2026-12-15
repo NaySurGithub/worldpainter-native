@@ -1,0 +1,842 @@
+#include "editor.h"
+#include "anvil.h"
+#include "legacy_world.h"
+#include "mcp_window.h"
+#include "relief_view.h"
+#include "upstream_terrain.h"
+
+#include <QAction>
+#include <QButtonGroup>
+#include <QCheckBox>
+#include <QCloseEvent>
+#include <QComboBox>
+#include <QDialog>
+#include <QDialogButtonBox>
+#include <QDoubleSpinBox>
+#include <QDir>
+#include <QFileDialog>
+#include <QFileInfo>
+#include <QFormLayout>
+#include <QFrame>
+#include <QFutureWatcher>
+#include <QGridLayout>
+#include <QInputDialog>
+#include <QLabel>
+#include <QLineEdit>
+#include <QMenuBar>
+#include <QMessageBox>
+#include <QPainter>
+#include <QPainterPath>
+#include <QProgressDialog>
+#include <QPushButton>
+#include <QRandomGenerator>
+#include <QScrollArea>
+#include <QShortcut>
+#include <QSlider>
+#include <QSpinBox>
+#include <QStackedWidget>
+#include <QStandardPaths>
+#include <QTimer>
+#include <QToolButton>
+#include <QtConcurrentRun>
+#include <array>
+#include <cmath>
+#include <memory>
+#include <atomic>
+
+namespace wp {
+namespace {
+
+QLabel *label(const QString &text, const char *role = nullptr) {
+    auto *result = new QLabel(text);
+    result->setTextFormat(Qt::PlainText);
+    if (role) { result->setObjectName(QString::fromLatin1(role)); }
+    return result;
+}
+
+QFrame *line() {
+    auto *frame = new QFrame;
+    frame->setObjectName("Divider");
+    frame->setFixedHeight(1);
+    return frame;
+}
+
+QIcon toolIcon(Tool tool) {
+    QPixmap icon(44, 44);
+    icon.fill(Qt::transparent);
+    QPainter painter(&icon);
+    painter.setRenderHint(QPainter::Antialiasing);
+    painter.scale(2, 2);
+    painter.setPen(QPen(QColor("#e9dfc7"), 1.45, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+    auto path = [&](std::initializer_list<QPointF> points) { painter.drawPolyline(QPolygonF(points)); };
+    switch (tool) {
+        case Tool::Raise: path({{3, 17}, {9, 8}, {12, 12}, {15, 7}, {19, 17}, {3, 17}}); break;
+        case Tool::Lower: path({{3, 6}, {8, 14}, {12, 9}, {16, 16}, {19, 6}}); break;
+        case Tool::Smooth: {
+            QPainterPath curve(QPointF(3, 15));
+            curve.cubicTo(7, 15, 6, 6, 11, 6);
+            curve.cubicTo(16, 6, 15, 15, 19, 15);
+            painter.drawPath(curve);
+            break;
+        }
+        case Tool::Flatten: path({{3, 18}, {7, 9}, {15, 9}, {19, 18}}); path({{5, 5}, {17, 5}}); break;
+        case Tool::Ridge: path({{3, 18}, {11, 4}, {19, 18}}); path({{11, 4}, {11, 14}, {15, 18}}); break;
+        case Tool::Erode: path({{3, 7}, {7, 7}, {7, 11}, {11, 11}, {11, 15}, {18, 15}}); break;
+        case Tool::Paint: path({{5, 14}, {13, 5}, {17, 9}, {9, 18}, {4, 18}, {5, 14}}); path({{11, 8}, {15, 12}}); break;
+        case Tool::Biome: painter.drawEllipse(QRectF(4, 4, 14, 14)); path({{6, 15}, {11, 8}, {16, 15}}); break;
+        case Tool::Layer: path({{3, 8}, {11, 4}, {19, 8}, {11, 12}, {3, 8}});
+            path({{3, 12}, {11, 16}, {19, 12}}); path({{3, 16}, {11, 20}, {19, 16}}); break;
+        case Tool::Flood: path({{3, 15}, {7, 13}, {11, 15}, {15, 13}, {19, 15}});
+            path({{3, 19}, {7, 17}, {11, 19}, {15, 17}, {19, 19}}); path({{11, 4}, {11, 10}}); break;
+        case Tool::Drain: path({{5, 5}, {17, 5}, {13, 11}, {13, 16}, {9, 18}, {9, 11}, {5, 5}}); break;
+        case Tool::Pick: path({{6, 13}, {13, 6}, {16, 9}, {9, 16}, {5, 17}, {6, 13}});
+            path({{11, 5}, {17, 11}}); painter.drawPoint(QPointF(4, 19)); break;
+        case Tool::Spawn: path({{5, 19}, {5, 4}, {17, 4}, {14, 8}, {17, 12}, {6, 12}}); break;
+        case Tool::Pan: path({{11, 3}, {11, 19}}); path({{3, 11}, {19, 11}});
+            path({{8, 6}, {11, 3}, {14, 6}}); path({{8, 16}, {11, 19}, {14, 16}});
+            path({{6, 8}, {3, 11}, {6, 14}}); path({{16, 8}, {19, 11}, {16, 14}}); break;
+    }
+    icon.setDevicePixelRatio(2);
+    return QIcon(icon);
+}
+
+QIcon swatch(QColor color) {
+    QPixmap icon(20, 20);
+    icon.fill(Qt::transparent);
+    QPainter painter(&icon);
+    painter.setRenderHint(QPainter::Antialiasing);
+    painter.setBrush(color);
+    painter.setPen(QColor(255, 255, 255, 45));
+    painter.drawRoundedRect(QRectF(1, 1, 18, 18), 4, 4);
+    return QIcon(icon);
+}
+
+QSpinBox *integer(int minimum, int maximum, int value, QWidget *parent) {
+    auto *box = new QSpinBox(parent);
+    box->setRange(minimum, maximum);
+    box->setValue(value);
+    return box;
+}
+
+QFormLayout *form(QDialog &dialog, const QString &title) {
+    dialog.setWindowTitle(title);
+    dialog.setMinimumWidth(390);
+    auto *layout = new QFormLayout(&dialog);
+    layout->setContentsMargins(23, 23, 23, 23);
+    layout->setHorizontalSpacing(18);
+    layout->setVerticalSpacing(12);
+    layout->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);
+    return layout;
+}
+
+bool accept(QDialog &dialog, QFormLayout *layout, const QString &action) {
+    auto *buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog);
+    buttons->button(QDialogButtonBox::Ok)->setText(action);
+    buttons->button(QDialogButtonBox::Ok)->setObjectName("Primary");
+    QObject::connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
+    QObject::connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+    layout->addRow(buttons);
+    return dialog.exec() == QDialog::Accepted;
+}
+
+QString safeFolderName(QString name) {
+    for (auto &character : name) {
+        if (QStringLiteral("/\\:*?\"<>|").contains(character) || character.unicode() < 32) { character = '_'; }
+    }
+    name = name.trimmed();
+    return name.isEmpty() || name == "." || name == ".." ? QStringLiteral("Painted World") : name;
+}
+
+} // namespace
+
+Editor::Editor(QWidget *parent) : QMainWindow(parent), document_(this), canvas_(new Canvas(document_)) {
+    setObjectName("Editor");
+    setMinimumSize(1010, 620);
+    resize(1390, 875);
+    buildWorkspace();
+    buildMenus();
+    connect(&document_.history(), &QUndoStack::cleanChanged, this, &Editor::updateDocumentLabels);
+    connect(&document_, &Document::reset, this, &Editor::updateDocumentLabels);
+    adopt(generate("Alder Coast", QRect(-256, -256, 512, 512), 4242, 62, Landscape::Archipelago));
+    selectTool(Tool::Raise);
+}
+
+void Editor::buildWorkspace() {
+    auto *root = new QWidget;
+    auto *outer = new QVBoxLayout(root);
+    outer->setContentsMargins(0, 0, 0, 0);
+    outer->setSpacing(0);
+    outer->addWidget(buildHeader());
+    auto *body = new QWidget;
+    auto *row = new QHBoxLayout(body);
+    row->setContentsMargins(0, 0, 0, 0);
+    row->setSpacing(0);
+    row->addWidget(buildTools());
+    row->addWidget(canvas_, 1);
+    row->addWidget(buildInspector());
+    outer->addWidget(body, 1);
+    outer->addWidget(buildFooter());
+    setCentralWidget(root);
+
+    connect(canvas_, &Canvas::cursorMoved, this, [this](QPoint point) {
+        const auto &cell = document_.world().at(point);
+        position_->setText(QStringLiteral("X %1     Y %2     Z %3    ·    %4    ·    %5")
+            .arg(point.x()).arg(std::lround(cell.height)).arg(point.y()).arg(name(cell.terrain), name(cell.biome)));
+    });
+    connect(canvas_, &Canvas::cursorLeft, this, [this] { position_->setText("Move over the map to inspect a column"); });
+    connect(canvas_, &Canvas::zoomChanged, this, [this](double value) { zoom_->setText(QString::number(qRound(value * 100)) + '%'); });
+    connect(canvas_, &Canvas::sampled, this, [this](const Cell &cell) {
+        materials_->setCurrentIndex(int(cell.terrain));
+        selectTool(Tool::Paint);
+    });
+}
+
+QWidget *Editor::buildHeader() {
+    auto *bar = new QFrame;
+    bar->setObjectName("Header");
+    bar->setFixedHeight(72);
+    auto *layout = new QHBoxLayout(bar);
+    layout->setContentsMargins(18, 8, 23, 8);
+    layout->setSpacing(11);
+    auto *mark = label({}, "BrandMark");
+    mark->setPixmap(toolIcon(Tool::Ridge).pixmap(24, 24));
+    mark->setFixedSize(38, 38);
+    mark->setAlignment(Qt::AlignCenter);
+    layout->addWidget(mark);
+    auto *brand = new QVBoxLayout;
+    brand->setSpacing(1);
+    brand->addWidget(label("WorldPainter", "Brand"));
+    brand->addWidget(label("NATIVE EDITOR", "Eyebrow"));
+    layout->addLayout(brand);
+    layout->addSpacing(25);
+    auto *file = new QVBoxLayout;
+    file->setSpacing(2);
+    worldName_ = label({}, "WorldName");
+    worldSize_ = label({}, "Muted");
+    file->addWidget(worldName_);
+    file->addWidget(worldSize_);
+    layout->addLayout(file);
+    layout->addStretch();
+    auto *undo = new QPushButton("↶");
+    undo->setFixedWidth(35);
+    undo->setToolTip("Undo");
+    undo->setEnabled(false);
+    connect(undo, &QPushButton::clicked, &document_.history(), &QUndoStack::undo);
+    connect(&document_.history(), &QUndoStack::canUndoChanged, undo, &QPushButton::setEnabled);
+    layout->addWidget(undo);
+    auto *redo = new QPushButton("↷");
+    redo->setFixedWidth(35);
+    redo->setToolTip("Redo");
+    redo->setEnabled(false);
+    connect(redo, &QPushButton::clicked, &document_.history(), &QUndoStack::redo);
+    connect(&document_.history(), &QUndoStack::canRedoChanged, redo, &QPushButton::setEnabled);
+    layout->addWidget(redo);
+    auto *relief = new QPushButton("3D");
+    relief->setToolTip("Open the 3D terrain preview");
+    connect(relief, &QPushButton::clicked, this, &Editor::openRelief);
+    layout->addWidget(relief);
+    auto *mcp = new QPushButton("MCP");
+    mcp->setToolTip("Connect a Model Context Protocol server");
+    connect(mcp, &QPushButton::clicked, this, &Editor::openMcp);
+    layout->addWidget(mcp);
+    auto *exportButton = new QPushButton("Export to Minecraft  ↗");
+    exportButton->setObjectName("Primary");
+    connect(exportButton, &QPushButton::clicked, this, &Editor::exportMinecraft);
+    layout->addWidget(exportButton);
+    return bar;
+}
+
+QWidget *Editor::buildTools() {
+    auto *panel = new QFrame;
+    panel->setObjectName("Tools");
+    panel->setFixedWidth(176);
+    auto *layout = new QVBoxLayout(panel);
+    layout->setContentsMargins(12, 17, 12, 12);
+    layout->setSpacing(3);
+    tools_ = new QButtonGroup(panel);
+    tools_->setExclusive(true);
+    const auto add = [&](Tool tool, const QString &key) {
+        auto *button = new QToolButton;
+        button->setText(QString::fromLatin1(name(tool)));
+        button->setIcon(toolIcon(tool));
+        button->setIconSize(QSize(19, 19));
+        button->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
+        button->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+        button->setCheckable(true);
+        button->setToolTip(key.isEmpty() ? button->text() : QStringLiteral("%1 (%2)").arg(button->text(), key));
+        tools_->addButton(button, int(tool));
+        layout->addWidget(button);
+        if (!key.isEmpty()) {
+            auto *shortcut = new QShortcut(QKeySequence(key), canvas_);
+            shortcut->setContext(Qt::WidgetShortcut);
+            connect(shortcut, &QShortcut::activated, this, [this, tool] { selectTool(tool); });
+        }
+    };
+    layout->addWidget(label("SCULPT", "Eyebrow"));
+    add(Tool::Raise, "1");
+    add(Tool::Lower, "2");
+    add(Tool::Smooth, "3");
+    add(Tool::Flatten, "4");
+    add(Tool::Ridge, "5");
+    add(Tool::Erode, "6");
+    layout->addSpacing(9);
+    layout->addWidget(label("PAINT", "Eyebrow"));
+    add(Tool::Paint, "B");
+    add(Tool::Biome, "");
+    add(Tool::Layer, "L");
+    add(Tool::Flood, "W");
+    add(Tool::Drain, "D");
+    layout->addSpacing(9);
+    layout->addWidget(label("MAP", "Eyebrow"));
+    add(Tool::Pick, "I");
+    add(Tool::Spawn, "");
+    add(Tool::Pan, "H");
+    layout->addStretch();
+    connect(tools_, &QButtonGroup::idClicked, this, [this](int id) { selectTool(Tool(id)); });
+    auto *scroll = new QScrollArea;
+    scroll->setObjectName("ToolScroll");
+    scroll->setFixedWidth(176);
+    scroll->setFrameShape(QFrame::NoFrame);
+    scroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    scroll->setWidgetResizable(true);
+    scroll->setWidget(panel);
+    return scroll;
+}
+
+QWidget *Editor::buildInspector() {
+    auto *panel = new QFrame;
+    panel->setObjectName("Inspector");
+    panel->setFixedWidth(263);
+    auto *layout = new QVBoxLayout(panel);
+    layout->setContentsMargins(17, 19, 17, 16);
+    layout->setSpacing(10);
+    layout->addWidget(label("BRUSH", "Eyebrow"));
+    toolLabel_ = label({}, "SectionTitle");
+    layout->addWidget(toolLabel_);
+    toolHint_ = label({}, "Muted");
+    toolHint_->setWordWrap(true);
+    toolHint_->setMinimumHeight(35);
+    layout->addWidget(toolHint_);
+
+    auto *shape = new QComboBox;
+    shape->addItems({"Soft circle", "Hard circle", "Square"});
+    connect(shape, &QComboBox::currentIndexChanged, this, [this](int index) {
+        canvas_->brush().shape = BrushShape(index);
+        canvas_->update();
+    });
+    layout->addWidget(shape);
+    auto slider = [&](const QString &title, int initial, int maximum, int Brush::*field, const QString &unit) {
+        auto *row = new QHBoxLayout;
+        row->addWidget(label(title));
+        row->addStretch();
+        auto *readout = label(QString::number(initial) + unit, "Value");
+        row->addWidget(readout);
+        layout->addLayout(row);
+        auto *control = new QSlider(Qt::Horizontal);
+        control->setRange(1, maximum);
+        control->setValue(initial);
+        connect(control, &QSlider::valueChanged, this, [this, readout, field, unit](int value) {
+            canvas_->brush().*field = value;
+            readout->setText(QString::number(value) + unit);
+            canvas_->update();
+        });
+        layout->addWidget(control);
+    };
+    slider("Radius", 24, 256, &Brush::radius, " blocks");
+    slider("Strength", 55, 100, &Brush::strength, "%");
+    layout->addSpacing(4);
+    layout->addWidget(line());
+    layout->addWidget(label("TOOL OPTIONS", "Eyebrow"));
+    paintPages_ = new QStackedWidget;
+    materials_ = new QComboBox;
+    for (int i = 0; i < int(Terrain::Count); ++i) {
+        materials_->addItem(swatch(color(Terrain(i))), QString::fromLatin1(name(Terrain(i))));
+    }
+    connect(materials_, &QComboBox::activated, this, [this](int i) { selectTool(Tool::Paint); canvas_->brush().terrain = Terrain(i); });
+    connect(materials_, &QComboBox::currentIndexChanged, this, [this](int i) { canvas_->brush().terrain = Terrain(i); });
+    paintPages_->addWidget(materials_);
+    auto *biome = new QComboBox;
+    for (int i = 0; i < int(Biome::Count); ++i) { biome->addItem(swatch(color(Biome(i))), QString::fromLatin1(name(Biome(i)))); }
+    connect(biome, &QComboBox::currentIndexChanged, this, [this](int i) { canvas_->brush().biome = Biome(i); });
+    paintPages_->addWidget(biome);
+    auto *layers = new QComboBox;
+    for (auto layer : {Layer::Trees, Layer::Snow, Layer::Frost, Layer::Sand, Layer::Void, Layer::Lava}) {
+        layers->addItem(swatch(color(layer)), QString::fromLatin1(name(layer)), int(layer));
+    }
+    connect(layers, &QComboBox::currentIndexChanged, this, [this, layers](int i) {
+        canvas_->brush().layer = Layer(layers->itemData(i).toInt());
+    });
+    paintPages_->addWidget(layers);
+    auto *fluid = new QComboBox;
+    fluid->addItems({"Water", "Lava"});
+    connect(fluid, &QComboBox::currentIndexChanged, this, [this](int i) { canvas_->brush().floodWithLava = i == 1; });
+    paintPages_->addWidget(fluid);
+    auto *flatten = new QComboBox;
+    flatten->addItems({"Flatten in both directions", "Raise only", "Lower only"});
+    connect(flatten, &QComboBox::currentIndexChanged, this, [this](int i) { canvas_->brush().flattenMode = FlattenMode(i); });
+    paintPages_->addWidget(flatten);
+    layout->addWidget(paintPages_);
+
+    layout->addSpacing(4);
+    layout->addWidget(line());
+    layout->addWidget(label("FILTER", "Eyebrow"));
+    auto *elevations = new QHBoxLayout;
+    auto *low = integer(MinY, MaxY, MinY, panel);
+    auto *high = integer(MinY, MaxY, MaxY, panel);
+    low->setToolTip("Minimum elevation");
+    high->setToolTip("Maximum elevation");
+    elevations->addWidget(low);
+    elevations->addWidget(label("to", "Muted"));
+    elevations->addWidget(high);
+    layout->addLayout(elevations);
+    connect(low, &QSpinBox::valueChanged, this, [this, high](int value) {
+        canvas_->brush().minHeight = value;
+        high->setMinimum(value);
+    });
+    connect(high, &QSpinBox::valueChanged, this, [this, low](int value) {
+        canvas_->brush().maxHeight = value;
+        low->setMaximum(value);
+    });
+    auto *dry = new QCheckBox("Dry terrain only");
+    connect(dry, &QCheckBox::toggled, this, [this](bool on) { canvas_->brush().onlyLand = on; });
+    layout->addWidget(dry);
+
+    layout->addSpacing(4);
+    layout->addWidget(line());
+    layout->addWidget(label("DISPLAY", "Eyebrow"));
+    auto *display = new QComboBox;
+    display->addItems({"Shaded relief", "Elevation", "Biomes"});
+    connect(display, &QComboBox::currentIndexChanged, this, [this](int index) { canvas_->setView(Canvas::View(index)); });
+    layout->addWidget(display);
+    auto checkbox = [&](const QString &title, bool checked, void (Canvas::*slot)(bool)) {
+        auto *box = new QCheckBox(title);
+        box->setChecked(checked);
+        connect(box, &QCheckBox::toggled, canvas_, slot);
+        layout->addWidget(box);
+    };
+    checkbox("Contour lines", true, &Canvas::setContours);
+    checkbox("Chunk and tile grid", false, &Canvas::setGrid);
+    checkbox("Layer colors", true, &Canvas::setLayersVisible);
+    layout->addStretch();
+    return panel;
+}
+
+QWidget *Editor::buildFooter() {
+    auto *footer = new QFrame;
+    footer->setObjectName("Footer");
+    footer->setFixedHeight(41);
+    auto *row = new QHBoxLayout(footer);
+    row->setContentsMargins(14, 4, 14, 4);
+    row->setSpacing(9);
+    position_ = label("Move over the map to inspect a column", "Coordinates");
+    row->addWidget(position_);
+    row->addStretch();
+    row->addWidget(label("Space + drag to pan    ·    Scroll to zoom", "Muted"));
+    row->addSpacing(18);
+    auto *minus = new QPushButton("−");
+    minus->setFixedWidth(31);
+    auto *plus = new QPushButton("+");
+    plus->setFixedWidth(31);
+    auto *fit = new QPushButton("Fit");
+    zoom_ = label("100%", "Coordinates");
+    zoom_->setAlignment(Qt::AlignCenter);
+    zoom_->setFixedWidth(49);
+    row->addWidget(minus);
+    row->addWidget(zoom_);
+    row->addWidget(plus);
+    row->addWidget(fit);
+    connect(minus, &QPushButton::clicked, this, [this] { canvas_->zoomBy(1.0 / 1.25); });
+    connect(plus, &QPushButton::clicked, this, [this] { canvas_->zoomBy(1.25); });
+    connect(fit, &QPushButton::clicked, canvas_, &Canvas::fitWorld);
+    return footer;
+}
+
+void Editor::buildMenus() {
+    auto *file = menuBar()->addMenu("&File");
+    file->addAction("New world…", QKeySequence::New, this, &Editor::newWorld);
+    file->addAction("Open project…", QKeySequence::Open, this, &Editor::chooseOpen);
+    file->addAction("Save", QKeySequence::Save, this, [this] { save(); });
+    file->addAction("Save as…", QKeySequence::SaveAs, this, [this] { save(true); });
+    legacySave_ = file->addAction("Save Java WorldPainter copy…", this, &Editor::saveLegacy);
+    legacySave_->setEnabled(false);
+    file->addSeparator();
+    file->addAction("Import height map…", this, &Editor::importHeight);
+    file->addAction("Import Minecraft Overworld…", this, &Editor::importMinecraft);
+    file->addAction("Export to Minecraft…", QKeySequence(QStringLiteral("Ctrl+E")), this, &Editor::exportMinecraft);
+    file->addAction("Export 16-bit height map…", this, &Editor::exportHeight);
+    file->addSeparator();
+    file->addAction("Close", QKeySequence::Close, this, &QWidget::close);
+    auto *edit = menuBar()->addMenu("&Edit");
+    auto *undo = document_.history().createUndoAction(this);
+    auto *redo = document_.history().createRedoAction(this);
+    undo->setShortcut(QKeySequence::Undo);
+    redo->setShortcut(QKeySequence::Redo);
+    edit->addAction(undo);
+    edit->addAction(redo);
+    edit->addSeparator();
+    edit->addAction("Resize world…", this, &Editor::resizeWorld);
+    auto *view = menuBar()->addMenu("&View");
+    view->addAction("3D terrain preview", this, &Editor::openRelief);
+    view->addAction("Fit world", QKeySequence(QStringLiteral("Ctrl+0")), canvas_, &Canvas::fitWorld);
+    view->addAction("Zoom in", QKeySequence::ZoomIn, this, [this] { canvas_->zoomBy(1.25); });
+    view->addAction("Zoom out", QKeySequence::ZoomOut, this, [this] { canvas_->zoomBy(1.0 / 1.25); });
+    menuBar()->addMenu("&Tools")->addAction("MCP connections…", this, &Editor::openMcp);
+}
+
+void Editor::selectTool(Tool tool) {
+    static constexpr const char *hints[]{
+        "Lift terrain. Secondary click lowers it.", "Lower terrain. Secondary click lifts it.",
+        "Soften slopes and remove sharp edges.", "Level terrain to the elevation where you start.",
+        "Sculpt a steep ridge. Secondary click carves it.", "Wear down exposed peaks and edges.",
+        "Paint surface materials. Secondary click reapplies the terrain theme.",
+        "Paint biome regions. Secondary click restores plains.", "Add a layer. Secondary click erases it.",
+        "Fill connected terrain. Secondary click lowers the fluid level.",
+        "Dry up water and lava. Secondary click restores the default water level.",
+        "Pick a material from the map.", "Choose where players enter the world.", "Drag the map to move around."};
+    canvas_->setTool(tool);
+    tools_->button(int(tool))->setChecked(true);
+    toolLabel_->setText(QString::fromLatin1(name(tool)));
+    toolHint_->setText(QString::fromLatin1(hints[int(tool)]));
+    int page = 0;
+    switch (tool) {
+        case Tool::Biome: page = 1; break;
+        case Tool::Layer: page = 2; break;
+        case Tool::Flood: page = 3; break;
+        case Tool::Flatten: page = 4; break;
+        default: break;
+    }
+    paintPages_->setCurrentIndex(page);
+}
+
+void Editor::adopt(World world, QString path, QByteArray legacySource) {
+    projectPath_ = std::move(path);
+    legacySource_ = std::move(legacySource);
+    legacySave_->setEnabled(!legacySource_.isEmpty());
+    document_.replace(std::move(world));
+    canvas_->setFocus();
+}
+
+void Editor::updateDocumentLabels() {
+    const auto &world = document_.world();
+    const auto mark = document_.history().isClean() ? QString{} : QStringLiteral("  •");
+    worldName_->setText(world.name + mark);
+    worldSize_->setText(QStringLiteral("%1 × %2 blocks  ·  Overworld").arg(world.bounds.width()).arg(world.bounds.height()));
+    setWindowTitle(world.name + mark + QStringLiteral(" — WorldPainter Native"));
+}
+
+bool Editor::confirmDiscard() {
+    if (busy_) { return false; }
+    document_.endStroke();
+    if (document_.history().isClean()) { return true; }
+    const auto answer = QMessageBox::question(this, "Save changes?", "Save your edits before leaving this world?",
+        QMessageBox::Save | QMessageBox::Discard | QMessageBox::Cancel, QMessageBox::Save);
+    return answer == QMessageBox::Discard || (answer == QMessageBox::Save && save());
+}
+
+bool Editor::save(bool choosePath) {
+    document_.endStroke();
+    auto path = projectPath_;
+    if (path.isEmpty() || choosePath) {
+        const auto pathHint = QDir(QStandardPaths::writableLocation(QStandardPaths::DocumentsLocation))
+            .filePath(safeFolderName(document_.world().name) + ".wpnative");
+        path = QFileDialog::getSaveFileName(this, "Save WorldPainter project", pathHint, "Native project (*.wpnative)");
+        if (path.isEmpty()) { return false; }
+        if (!path.endsWith(".wpnative", Qt::CaseInsensitive)) { path += ".wpnative"; }
+    }
+    try {
+        writeProject(document_.world(), path);
+        projectPath_ = path;
+        document_.history().setClean();
+        return true;
+    } catch (const std::exception &error) {
+        showError(QString::fromUtf8(error.what()));
+        return false;
+    }
+}
+
+void Editor::saveLegacy() {
+    if (busy_ || legacySource_.isEmpty()) { return; }
+    document_.endStroke();
+    QFileDialog dialog(this, "Save Java WorldPainter copy");
+    dialog.setAcceptMode(QFileDialog::AcceptSave);
+    dialog.setNameFilter("Java WorldPainter project (*.world)");
+    dialog.setDefaultSuffix("world");
+    dialog.selectFile(safeFolderName(document_.world().name) + ".world");
+    if (dialog.exec() != QDialog::Accepted) { return; }
+    const auto path = dialog.selectedFiles().first();
+    const auto world = document_.world();
+    const auto original = legacySource_;
+    runTask("Writing Java WorldPainter project", [world, original, path](const Progress &) {
+        writeLegacyCopy(original, world, path);
+        return Result{std::nullopt, QStringLiteral("Java WorldPainter copy saved to\n%1").arg(path), true};
+    });
+}
+
+void Editor::chooseOpen() {
+    const auto path = QFileDialog::getOpenFileName(this, "Open WorldPainter project", {},
+        "WorldPainter projects (*.wpnative *.world);;All files (*)");
+    if (!path.isEmpty()) { open(path); }
+}
+
+bool Editor::open(const QString &path) {
+    if (!confirmDiscard()) { return false; }
+    if (path.endsWith(".world", Qt::CaseInsensitive)) {
+        runTask("Importing WorldPainter project", [path](const Progress &) {
+            auto result = readLegacyWorld(path);
+            QString message;
+            if (result.skippedDimensions || result.convertedLayers || result.convertedMaterials) {
+                message = "This import preserves Overworld elevation and water. Some source materials or layers "
+                          "were converted or omitted, and other dimensions were omitted.";
+            }
+            return Result{std::move(result.world), message, true, std::move(result.sourceBytes)};
+        });
+        return true;
+    }
+    try {
+        adopt(readProject(path), path);
+        return true;
+    } catch (const std::exception &error) {
+        showError(QString::fromUtf8(error.what()));
+        return false;
+    }
+}
+
+void Editor::newWorld() {
+    if (!confirmDiscard()) { return; }
+    QDialog dialog(this);
+    auto *layout = form(dialog, "New world");
+    auto *title = new QLineEdit("Untitled World", &dialog);
+    auto *shape = new QComboBox(&dialog);
+    shape->addItems({"WorldPainter noise", "WorldPainter flat", "Native archipelago", "Native mountains", "Native hills"});
+    auto *width = integer(128, MaxExtent, 512, &dialog);
+    auto *length = integer(128, MaxExtent, 512, &dialog);
+    auto *water = integer(MinY, MaxY, 62, &dialog);
+    auto *ground = integer(MinY, MaxY, 58, &dialog);
+    auto *range = new QDoubleSpinBox(&dialog);
+    range->setRange(0, 383);
+    range->setValue(20);
+    auto *scale = new QDoubleSpinBox(&dialog);
+    scale->setDecimals(3);
+    scale->setRange(0.001, 1024);
+    scale->setValue(1);
+    auto *beaches = new QCheckBox("Beach terrain at water level", &dialog);
+    beaches->setChecked(true);
+    auto *lava = new QCheckBox("Flood with lava", &dialog);
+    const auto updateFields = [=](int index) {
+        const bool compatible = index <= 1;
+        width->setMinimum(compatible ? 128 : MinExtent);
+        length->setMinimum(compatible ? 128 : MinExtent);
+        width->setSingleStep(compatible ? 128 : 16);
+        length->setSingleStep(compatible ? 128 : 16);
+        ground->setEnabled(compatible);
+        range->setEnabled(index == 0);
+        scale->setEnabled(index == 0);
+        beaches->setEnabled(compatible);
+        lava->setEnabled(compatible);
+    };
+    connect(shape, &QComboBox::currentIndexChanged, &dialog, updateFields);
+    updateFields(0);
+    auto *seed = new QLineEdit(QString::number(qint64(QRandomGenerator::global()->generate64())), &dialog);
+    layout->addRow("Name", title);
+    layout->addRow("Landscape", shape);
+    layout->addRow("Width (blocks)", width);
+    layout->addRow("Length (blocks)", length);
+    layout->addRow("Terrain level", ground);
+    layout->addRow("Water level", water);
+    layout->addRow("Noise range", range);
+    layout->addRow("Noise scale", scale);
+    layout->addRow("Seed", seed);
+    layout->addRow(beaches);
+    layout->addRow(lava);
+    title->selectAll();
+    if (!accept(dialog, layout, "Create world")) { return; }
+    bool numeric;
+    const auto value = seed->text().toLongLong(&numeric);
+    if (!numeric) { showError("Enter a seed within the signed 64-bit integer range."); return; }
+    const QString name = title->text().trimmed().isEmpty() ? "Untitled World" : title->text().trimmed();
+    const int w = width->value(), h = length->value();
+    const auto level = water->value();
+    const int preset = shape->currentIndex();
+    if (preset <= 1) {
+        if (w % 128 || h % 128) {
+            showError("WorldPainter tile factories require width and length in multiples of 128 blocks.");
+            return;
+        }
+        const TileFactorySettings options{
+            preset == 0 ? TileFactorySettings::Shape::Noise : TileFactorySettings::Shape::Flat,
+            ground->value(), level, float(range->value()), scale->value(), beaches->isChecked(), lava->isChecked()};
+        const QRect tiles(-w / 256, -h / 256, w / 128, h / 128);
+        runTask("Generating WorldPainter tiles", [=](const Progress &) {
+            return Result{generateUpstreamTerrain(name, tiles, value, options), {}};
+        });
+    } else {
+        const QRect bounds(-w / 2, -h / 2, w, h);
+        const auto landscape = Landscape(preset - 2);
+        runTask("Generating terrain", [=](const Progress &) {
+            return Result{generate(name, bounds, value, level, landscape), {}};
+        });
+    }
+}
+
+void Editor::importHeight() {
+    if (!confirmDiscard()) { return; }
+    const QString path = QFileDialog::getOpenFileName(this, "Import height map", {}, "Images (*.png *.tif *.tiff *.bmp *.jpg *.jpeg *.pgm)");
+    if (path.isEmpty()) { return; }
+    QDialog dialog(this);
+    auto *layout = form(dialog, "Height map elevations");
+    auto *low = integer(MinY, MaxY - 1, MinY, &dialog);
+    auto *high = integer(MinY + 1, MaxY, MaxY, &dialog);
+    auto *water = integer(MinY, MaxY, 62, &dialog);
+    layout->addRow("Black maps to Y", low);
+    layout->addRow("White maps to Y", high);
+    layout->addRow("Water level", water);
+    if (!accept(dialog, layout, "Import")) { return; }
+    const int minY = low->value(), maxY = high->value(), sea = water->value();
+    runTask("Importing height map", [=](const Progress &) {
+        return Result{readHeightMap(path, QFileInfo(path).completeBaseName(), minY, maxY, sea), {}};
+    });
+}
+
+void Editor::importMinecraft() {
+    if (!confirmDiscard()) { return; }
+    const QString path = QFileDialog::getExistingDirectory(this, "Choose a Minecraft save folder");
+    if (path.isEmpty()) { return; }
+    QDialog dialog(this);
+    auto *layout = form(dialog, "Import Minecraft Overworld");
+    auto *crop = new QCheckBox("Import a selected rectangle", &dialog);
+    auto *x = integer(-29995904, 29995904, -256, &dialog);
+    auto *z = integer(-29995904, 29995904, -256, &dialog);
+    auto *w = integer(MinExtent, MaxExtent, 512, &dialog);
+    auto *h = integer(MinExtent, MaxExtent, 512, &dialog);
+    for (auto *field : {x, z, w, h}) {
+        field->setEnabled(false);
+        connect(crop, &QCheckBox::toggled, field, &QWidget::setEnabled);
+    }
+    layout->addRow(crop);
+    layout->addRow("Start X", x);
+    layout->addRow("Start Z", z);
+    layout->addRow("Width", w);
+    layout->addRow("Length", h);
+    if (!accept(dialog, layout, "Import terrain")) { return; }
+    const QRect selection = crop->isChecked() ? QRect(x->value(), z->value(), w->value(), h->value()) : QRect{};
+    runTask("Reading Minecraft regions", [=](const Progress &progress) {
+        return Result{importAnvil(path, selection, progress), {}};
+    });
+}
+
+void Editor::exportMinecraft() {
+    if (busy_) { return; }
+    const auto folder = QFileDialog::getExistingDirectory(this, "Choose the parent folder for a new Minecraft save");
+    if (folder.isEmpty()) { return; }
+    QDialog dialog(this);
+    auto *layout = form(dialog, "Export Java Edition 1.21.11");
+    auto *title = new QLineEdit(safeFolderName(document_.world().name), &dialog);
+    auto *mode = new QComboBox(&dialog);
+    mode->addItems({"Survival", "Creative", "Adventure"});
+    mode->setCurrentIndex(1);
+    auto *commands = new QCheckBox("Enable commands", &dialog);
+    auto *structures = new QCheckBox("Generate structures beyond painted chunks", &dialog);
+    auto *starter = new QCheckBox("Place a starter chest near spawn", &dialog);
+    commands->setChecked(true);
+    layout->addRow("New folder name", title);
+    layout->addRow("Game mode", mode);
+    layout->addRow(commands);
+    layout->addRow(structures);
+    layout->addRow(starter);
+    if (!accept(dialog, layout, "Export world")) { return; }
+    const auto path = QDir(folder).filePath(safeFolderName(title->text()));
+    const ExportSettings options{.mode = ExportSettings::Mode(mode->currentIndex()), .structures = structures->isChecked(),
+                                 .allowCommands = commands->isChecked(), .starterChest = starter->isChecked()};
+    const World world = document_.world();
+    runTask("Exporting Minecraft regions", [world, path, options](const Progress &progress) {
+        exportAnvil(world, path, options, progress);
+        return Result{std::nullopt, QStringLiteral("Minecraft save exported to\n%1").arg(path), true};
+    });
+}
+
+void Editor::exportHeight() {
+    if (busy_) { return; }
+    auto path = QFileDialog::getSaveFileName(this, "Export 16-bit height map", {}, "PNG image (*.png)");
+    if (path.isEmpty()) { return; }
+    if (!path.endsWith(".png", Qt::CaseInsensitive)) { path += ".png"; }
+    const auto world = document_.world();
+    runTask("Exporting height map", [world, path](const Progress &) {
+        writeHeightMap(world, path);
+        return Result{std::nullopt, QStringLiteral("Height map exported to\n%1").arg(path), true};
+    });
+}
+
+void Editor::resizeWorld() {
+    QDialog dialog(this);
+    auto *layout = form(dialog, "Resize world");
+    const auto &bounds = document_.world().bounds;
+    auto *x = integer(-29995904, 29995904, bounds.x(), &dialog);
+    auto *z = integer(-29995904, 29995904, bounds.y(), &dialog);
+    auto *w = integer(MinExtent, MaxExtent, bounds.width(), &dialog);
+    auto *h = integer(MinExtent, MaxExtent, bounds.height(), &dialog);
+    layout->addRow("Start X", x);
+    layout->addRow("Start Z", z);
+    layout->addRow("Width", w);
+    layout->addRow("Length", h);
+    if (!accept(dialog, layout, "Resize")) { return; }
+    try {
+        document_.resizeWorld(QRect(x->value(), z->value(), w->value(), h->value()));
+    } catch (const std::exception &error) { showError(QString::fromUtf8(error.what())); }
+}
+
+void Editor::openRelief() {
+    if (!relief_) { relief_ = new ReliefWindow(document_, this); }
+    relief_->show();
+    relief_->raise();
+    relief_->activateWindow();
+}
+
+void Editor::openMcp() {
+    if (!mcp_) { mcp_ = new McpWindow(this); }
+    mcp_->show();
+    mcp_->raise();
+    mcp_->activateWindow();
+}
+
+void Editor::runTask(QString title, Task task) {
+    if (busy_) { return; }
+    busy_ = true;
+    auto *dialog = new QProgressDialog(std::move(title), "Cancel", 0, 100, this);
+    dialog->setMinimumDuration(350);
+    dialog->setWindowModality(Qt::WindowModal);
+    dialog->setAutoClose(false);
+    dialog->setAutoReset(false);
+    dialog->setValue(0);
+    struct State { std::atomic_int percent{0}; std::atomic_bool cancelled{false}; };
+    const auto state = std::make_shared<State>();
+    connect(dialog, &QProgressDialog::canceled, this, [state] { state->cancelled = true; });
+    auto *timer = new QTimer(dialog);
+    connect(timer, &QTimer::timeout, dialog, [dialog, state] { if (!state->cancelled) { dialog->setValue(state->percent); } });
+    timer->start(60);
+    struct Job { Result result; QString error; };
+    auto *watcher = new QFutureWatcher<Job>(dialog);
+    connect(watcher, &QFutureWatcher<Job>::finished, this, [this, state, dialog, watcher] {
+        auto job = watcher->result();
+        busy_ = false;
+        const bool cancelled = state->cancelled;
+        dialog->deleteLater();
+        if (cancelled) { return; }
+        if (!job.error.isEmpty()) { showError(job.error); return; }
+        if (job.result.world) { adopt(std::move(*job.result.world), {}, std::move(job.result.legacySource)); }
+        if (job.result.explain && !job.result.message.isEmpty()) {
+            QMessageBox::information(this, "WorldPainter Native", job.result.message);
+        }
+    });
+    watcher->setFuture(QtConcurrent::run([state, task = std::move(task)] {
+        try {
+            return Job{task([state](int percent) { state->percent = percent; return !state->cancelled; }), {}};
+        } catch (const std::exception &error) {
+            return Job{{}, QString::fromUtf8(error.what())};
+        }
+    }));
+}
+
+void Editor::showError(const QString &text) { QMessageBox::warning(this, "WorldPainter Native", text); }
+void Editor::closeEvent(QCloseEvent *event) { if (confirmDiscard()) { event->accept(); } else { event->ignore(); } }
+
+} // namespace wp

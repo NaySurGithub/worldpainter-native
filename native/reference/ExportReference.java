@@ -1,0 +1,108 @@
+import java.awt.Point;
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.FileInputStream;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.UUID;
+import java.util.Set;
+import java.util.zip.GZIPInputStream;
+import java.util.zip.GZIPOutputStream;
+import java.nio.ByteBuffer;
+import java.io.RandomAccessFile;
+import org.pepsoft.minecraft.JavaLevel;
+import org.pepsoft.worldpainter.Configuration;
+import org.pepsoft.worldpainter.DefaultPlugin;
+import org.pepsoft.worldpainter.Dimension;
+import org.pepsoft.worldpainter.Terrain;
+import org.pepsoft.worldpainter.TileFactoryFactory;
+import org.pepsoft.worldpainter.WPContext;
+import org.pepsoft.worldpainter.World2;
+import org.pepsoft.worldpainter.WorldIO;
+import org.pepsoft.worldpainter.exporting.JavaWorldExporter;
+import org.pepsoft.worldpainter.exporting.WorldExportSettings;
+import org.pepsoft.worldpainter.plugins.PlatformManager;
+import org.pepsoft.worldpainter.plugins.WPPluginManager;
+import org.pepsoft.worldpainter.themes.SimpleTheme;
+
+/** Export a fixed one-tile world with the upstream engine, or verify a native export with its Java reader. */
+public final class ExportReference {
+    private static final long FIXED_TIME = 1700000000000L;
+
+    private static void normalizeClock(Path world) throws Exception {
+        final Path path = world.resolve("level.dat");
+        final byte[] level;
+        try (var in = new GZIPInputStream(Files.newInputStream(path))) { level = in.readAllBytes(); }
+        final byte[] marker = {4, 0, 10, 'L', 'a', 's', 't', 'P', 'l', 'a', 'y', 'e', 'd'};
+        int found = -1;
+        for (int i = 0; i <= level.length - marker.length - 8; i++) {
+            if (java.util.Arrays.equals(level, i, i + marker.length, marker, 0, marker.length)) {
+                found = i + marker.length;
+                break;
+            }
+        }
+        if (found < 0) { throw new IllegalStateException("LastPlayed was not written"); }
+        ByteBuffer.wrap(level).putLong(found, FIXED_TIME);
+        try (var out = new GZIPOutputStream(Files.newOutputStream(path))) { out.write(level); }
+        Files.write(world.resolve("session.lock"), ByteBuffer.allocate(8).putLong(FIXED_TIME).array());
+        try (var file = new RandomAccessFile(world.resolve("region/r.0.0.mca").toFile(), "rw")) {
+            for (int slot = 0; slot < 1024; slot++) {
+                file.seek(4L * slot);
+                if (file.readInt() != 0) {
+                    file.seek(4096 + 4L * slot);
+                    file.writeInt((int) (FIXED_TIME / 1000));
+                }
+            }
+        }
+    }
+    public static void main(String[] args) throws Exception {
+        final var platform = DefaultPlugin.JAVA_ANVIL_1_21_11;
+        Configuration.setInstance(new Configuration());
+        WPPluginManager.initialise(UUID.fromString("315a64a1-1458-4b13-8a01-f4d95eae057c"), WPContext.INSTANCE);
+        if (args[0].equals("read-world")) {
+            final var io = new WorldIO();
+            io.load(new FileInputStream(args[1]));
+            final var world = io.getWorld();
+            final var spawn = world.getSpawnPoint();
+            final var surface = world.getDimension(Dimension.Anchor.NORMAL_DETAIL);
+            if (surface.getTerrainAt(spawn.x, spawn.y) != Terrain.SAND) {
+                throw new IllegalStateException("Expected the native edit to paint sand at the spawn point");
+            }
+            System.out.printf("Java read edited project '%s' and sand at %s.%n", world.getName(), spawn);
+            return;
+        }
+        if (args[0].equals("read")) {
+            final File folder = new File(args[1]);
+            final var level = JavaLevel.load(new File(folder, "level.dat"));
+            try (var chunks = PlatformManager.getInstance().getChunkStore(platform, folder, 0)) {
+                final var chunk = chunks.getChunk(1, 1);
+                if (chunk == null || !chunk.getMaterial(0, 66, 0).isNamed("minecraft:terracotta")) {
+                    throw new IllegalStateException("Expected terracotta at 16,66,16");
+                }
+                System.out.printf("Java read level '%s', seed %d, and terracotta in chunk 1,1.%n",
+                        level.getName(), level.getSeed());
+            }
+            return;
+        }
+        final boolean controlled = args[0].equals("controlled");
+        final File folder = Files.createDirectories(Path.of(args[1])).toFile();
+        final var factory = TileFactoryFactory.createFlatTileFactory(123L, Terrain.STONE,
+                -64, 320, 58, controlled ? -64 : 62, false, false);
+        if (controlled) { factory.setTheme(SimpleTheme.createSingleTerrain(Terrain.STONE, -64, 320, -64)); }
+        final var world = new World2(platform, 123L, factory);
+        world.setName(controlled ? "Controlled Flat" : "Reference Flat");
+        world.setSpawnPoint(new Point(64, 64));
+        world.setMapFeatures(false);
+        final var surface = world.getDimension(Dimension.Anchor.NORMAL_DETAIL);
+        surface.setSubsurfaceMaterial(Terrain.STONE);
+        surface.setTopLayerMinDepth(3);
+        surface.setTopLayerVariation(0);
+        surface.addTile(factory.createTile(0, 0));
+        new WorldIO(world).save(new FileOutputStream(new File(folder, world.getName() + ".world")));
+        final var flags = controlled ? new WorldExportSettings(null, null, Set.of(WorldExportSettings.Step.RESOURCES,
+                WorldExportSettings.Step.CAVES, WorldExportSettings.Step.LIGHTING, WorldExportSettings.Step.LEAVES))
+                : WorldExportSettings.EXPORT_EVERYTHING;
+        new JavaWorldExporter(world, flags).export(folder, world.getName(), null, null);
+        if (controlled) { normalizeClock(folder.toPath().resolve(world.getName())); }
+    }
+}

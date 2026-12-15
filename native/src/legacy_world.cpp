@@ -1,0 +1,329 @@
+#include "legacy_world.h"
+#include "java_serialization.h"
+#include "nbt.h"
+
+#include <QFile>
+#include <QSaveFile>
+#include <QtEndian>
+#include <algorithm>
+#include <array>
+#include <numeric>
+#include <set>
+#include <stdexcept>
+
+namespace wp {
+namespace {
+using java::Object;
+constexpr int TileSize = 128;
+constexpr int TileArea = TileSize * TileSize;
+
+void require(bool condition, const char *description) {
+    if (!condition) { throw std::runtime_error(description); }
+}
+
+const Object *findWorld(const java::Stream &stream) {
+    for (const auto *root : stream.roots) {
+        if (root && (root->is("org.pepsoft.worldpainter.World2") || root->is("org.pepsoft.worldpainter.World"))) {
+            return root;
+        }
+    }
+    throw std::runtime_error("The file contains no WorldPainter world.");
+}
+
+const Object *findSurface(const Object &root, int &skipped) {
+    if (root.is("org.pepsoft.worldpainter.World")) { return &root; }
+    const auto *dimensions = root.get("dimensionsByAnchor");
+    if (!dimensions || dimensions->children.empty()) { dimensions = root.get("dimensions"); }
+    if (!dimensions) { return nullptr; }
+    const Object *surface = nullptr;
+    for (const auto *dimension : dimensions->children) {
+        if (!dimension || !dimension->is("org.pepsoft.worldpainter.Dimension")) { continue; }
+        const auto *anchor = dimension->get("anchor");
+        const auto *role = anchor ? anchor->get("role") : nullptr;
+        if (anchor ? (anchor->number("dim") == 0 && !anchor->number("invert") && anchor->number("id") == 0 &&
+                      (!role || role->text == "DETAIL")) : dimension->number("dim") == 0) {
+            surface = dimension;
+        } else {
+            ++skipped;
+        }
+    }
+    return surface;
+}
+
+Terrain convertTerrain(int ordinal, bool &converted) {
+    switch (ordinal) {
+        case 0: return Terrain::Grass;
+        case 1: return Terrain::Dirt;
+        case 2: return Terrain::Sand;
+        case 4: return Terrain::Stone;
+        case 9: return Terrain::Snow;
+        case 10: return Terrain::Gravel;
+        case 21: return Terrain::Beach;
+        case 49: return Terrain::CoarseDirt;
+        case 52: return Terrain::Terracotta;
+        case 75: return Terrain::StoneMix;
+        case 150: return Terrain::Deepslate;
+        case 158: return Terrain::Mud;
+        default: break;
+    }
+    converted = true;
+    switch (ordinal) {
+        case 3: case 15: case 18: case 51: case 70: return Terrain::Sand;
+        case 5: case 12: case 13: case 14: case 16: case 17: case 19: case 20: case 28: return Terrain::Stone;
+        case 8: return Terrain::Snow;
+        case 48: case 50: return Terrain::Dirt;
+        default:
+            if (ordinal >= 53 && ordinal <= 69) { return Terrain::Terracotta; }
+            return Terrain::Grass;
+    }
+}
+
+Biome convertBiome(int value, bool &converted) {
+    switch (value) {
+        case 0: case 24: return Biome::Ocean;
+        case 1: case 255: return Biome::Plains;
+        case 2: return Biome::Desert;
+        case 4: return Biome::Forest;
+        case 5: return Biome::Taiga;
+        case 6: return Biome::Swamp;
+        case 12: return Biome::SnowyPlains;
+        case 21: return Biome::Jungle;
+        case 37: return Biome::Badlands;
+        default: converted = true; return Biome::Plains;
+    }
+}
+
+QByteArrayView array(const Object &tile, const QString &name) {
+    const auto *value = tile.get(name);
+    return value ? value->data : QByteArrayView{};
+}
+
+struct Masks {
+    QByteArrayView lava, frost, empty, absent, biomes;
+    std::vector<QByteArrayView> forests;
+};
+
+Masks layers(const Object &tile, bool &converted) {
+    Masks masks;
+    for (const char *name : {"bitLayerData", "layerData"}) {
+        const auto *map = tile.get(QString::fromLatin1(name));
+        if (!map) { continue; }
+        const auto &items = map->children;
+        for (std::size_t i = 1; i < items.size(); i += 2) {
+            const auto *key = items[i - 1];
+            const auto *value = items[i];
+            if (!key || !key->descriptor || !value) { continue; }
+            const auto layer = key->descriptor->text.section('.', -1);
+            if (layer == "FloodWithLava") { masks.lava = array(*value, "bits"); }
+            else if (layer == "Frost") { masks.frost = array(*value, "bits"); }
+            else if (layer == "Void") { masks.empty = array(*value, "bits"); }
+            else if (layer == "NotPresent") { masks.absent = array(*value, "bits"); }
+            else if (layer == "Biome") { masks.biomes = value->data; }
+            else if (layer == "DeciduousForest" || layer == "PineForest" || layer == "Jungle" || layer == "SwampLand") {
+                masks.forests.push_back(value->data);
+                converted = true;
+            } else {
+                converted = true;
+            }
+        }
+    }
+    return masks;
+}
+
+bool bit(QByteArrayView data, int index) {
+    const int word = index / 64;
+    return (word + 1) * 8 <= data.size() &&
+        (qFromBigEndian<quint64>(data.constData() + word * 8) & (1ULL << (index % 64)));
+}
+bool forest(const Masks &masks, int index) {
+    for (const auto bytes : masks.forests) {
+        if (index / 2 < bytes.size() && ((quint8(bytes[index / 2]) >> ((index % 2) * 4)) & 15)) { return true; }
+    }
+    return false;
+}
+
+} // namespace
+
+struct SurfaceTile { QPoint origin; const Object *tile; };
+struct Surface {
+    const Object *root = nullptr;
+    const Object *dimension = nullptr;
+    int skippedDimensions = 0;
+    QRect bounds;
+    std::vector<SurfaceTile> tiles;
+};
+
+static Surface surfaceOf(const java::Stream &stream) {
+    const auto *root = findWorld(stream);
+    Surface result{.root = root};
+    result.dimension = findSurface(*root, result.skippedDimensions);
+    require(result.dimension, "The WorldPainter file has no editable Overworld detail dimension.");
+    const auto *map = result.dimension->get("tiles");
+    require(map, "The WorldPainter surface has no tile map.");
+    std::set<std::pair<int, int>> used;
+    for (const auto *tile : map->children) {
+        if (!tile || !tile->is("org.pepsoft.worldpainter.Tile")) { continue; }
+        const auto x = tile->number("x");
+        const auto z = tile->number("y");
+        require(x >= -234375 && x < 234375 && z >= -234375 && z < 234375,
+                "A WorldPainter tile is beyond the Minecraft world border.");
+        if (!used.emplace(x, z).second) { continue; }
+        const QPoint origin(int(x * TileSize), int(z * TileSize));
+        result.tiles.push_back({origin, tile});
+        result.bounds |= QRect(origin, QSize(TileSize, TileSize));
+        require(result.bounds.width() <= MaxExtent && result.bounds.height() <= MaxExtent,
+                "This WorldPainter world exceeds the 4096-block import extent.");
+    }
+    require(!result.tiles.empty(), "The WorldPainter surface contains no readable tiles.");
+    return result;
+}
+
+static LegacyImport decode(const Surface &surface) {
+    LegacyImport result{.skippedDimensions = surface.skippedDimensions};
+    auto &world = result.world;
+    world.bounds = surface.bounds;
+    if (const auto *name = surface.root->get("name")) { world.name = name->text; }
+    world.seed = surface.dimension->number("minecraftSeed", surface.dimension->number("seed"));
+    const auto *factory = surface.dimension->get("tileFactory");
+    const auto *theme = factory ? factory->get("theme") : nullptr;
+    world.seaLevel = std::clamp<qint64>(theme ? theme->number("waterHeight", 62) : 62, MinY, MaxY);
+    world.cells.fill(Cell{.present = false}, qsizetype(world.bounds.width()) * world.bounds.height());
+    for (const auto &[origin, tile] : surface.tiles) {
+        const int offset = tile->number("minHeight");
+        const bool tall = tile->number("tall");
+        const auto heights = array(*tile, tall ? "tallHeightMap" : "heightMap");
+        const auto waters = array(*tile, tall ? "tallWaterLevel" : "waterLevel");
+        const auto materials = array(*tile, "terrain");
+        require(heights.size() == TileArea * (tall ? 4 : 2) && waters.size() == TileArea * (tall ? 2 : 1) &&
+                materials.size() == TileArea, "A WorldPainter tile has invalid terrain buffers.");
+        const auto masks = layers(*tile, result.convertedLayers);
+        for (int i = 0; i < TileArea; ++i) {
+            const QPoint point = origin + QPoint(i % TileSize, i / TileSize);
+            auto &cell = world.at(point);
+            if (bit(masks.absent, ((i / TileSize) / 16) * 8 + ((i % TileSize) / 16))) { continue; }
+            const int height = tall ? qFromBigEndian<qint32>(heights.constData() + i * 4)
+                                    : qFromBigEndian<quint16>(heights.constData() + i * 2);
+            const int water = tall ? qFromBigEndian<quint16>(waters.constData() + i * 2) : quint8(waters[i]);
+            cell.present = true;
+            cell.height = std::clamp(height / 256.0f + offset, float(MinY), float(MaxY));
+            cell.water = std::clamp(water + offset, MinY, MaxY);
+            const int material = quint8(materials[i]);
+            cell.terrain = convertTerrain(material, result.convertedMaterials);
+            if (material == 6 || material == 7) { cell.water = std::min(int(cell.height) + 1, MaxY); }
+            if (material == 7 || bit(masks.lava, i)) { cell.layers |= quint8(Layer::Lava); }
+            if (bit(masks.frost, i)) { cell.layers |= quint8(Layer::Frost); }
+            if (bit(masks.empty, i)) { cell.layers |= quint8(Layer::Void); }
+            if (forest(masks, i)) { cell.layers |= quint8(Layer::Trees); }
+            if (i < masks.biomes.size()) { cell.biome = convertBiome(quint8(masks.biomes[i]), result.convertedLayers); }
+            else { cell.biome = cell.height < cell.water ? Biome::Ocean : Biome::Plains; }
+        }
+    }
+    const auto *spawn = surface.root->get("spawnPoint");
+    const QPoint requested = spawn ? QPoint(spawn->number("x"), spawn->number("y")) : world.bounds.center();
+    world.spawn = world.contains(requested) ? requested : surface.tiles.front().origin + QPoint(64, 64);
+    return result;
+}
+
+
+LegacyImport readLegacyWorld(const QString &path) {
+    QFile file(path);
+    if (!file.open(QIODevice::ReadOnly)) { throw std::runtime_error(file.errorString().toStdString()); }
+    require(file.size() <= 256 * 1024 * 1024, "WorldPainter file exceeds the supported import size.");
+    auto bytes = file.readAll();
+    const auto stream = java::read(nbt::unzip(bytes, 512 * 1024 * 1024));
+    auto result = decode(surfaceOf(stream));
+    result.sourceBytes = std::move(bytes);
+    return result;
+}
+
+void writeLegacyCopy(QByteArrayView source, const World &world, const QString &path) {
+    const auto stream = java::read(nbt::unzip(source, 512 * 1024 * 1024));
+    const auto surface = surfaceOf(stream);
+    const auto initial = decode(surface).world;
+    require(world.bounds == initial.bounds && world.seed == initial.seed && world.seaLevel == initial.seaLevel &&
+            world.name == initial.name, "Changed world dimensions, generator settings or name cannot be written to this Java project yet.");
+    QSaveFile file(path);
+    if (!file.open(QIODevice::WriteOnly)) { throw std::runtime_error(file.errorString().toStdString()); }
+    if (world.cells == initial.cells && world.spawn == initial.spawn) {
+        if (file.write(source.data(), source.size()) != source.size() || !file.commit()) {
+            throw std::runtime_error(file.errorString().toStdString());
+        }
+        return;
+    }
+    auto data = stream.bytes;
+    auto *writable = data.data();
+    const auto offsetOf = [&](QByteArrayView array, const char *description, qsizetype offset, qsizetype size) {
+        require(offset >= 0 && offset + size <= array.size(), description);
+        return writable + (array.data() - stream.bytes.constData()) + offset;
+    };
+    const auto patchBit = [&](QByteArrayView bits, int index, bool enabled) {
+        auto *word = offsetOf(bits, "This edit adds a layer entry that the Java project cannot save yet.", (index / 64) * 8, 8);
+        const quint64 mask = 1ULL << (index % 64);
+        const auto previous = qFromBigEndian<quint64>(word);
+        qToBigEndian(enabled ? previous | mask : previous & ~mask, word);
+    };
+    if (world.spawn != initial.spawn) {
+        const auto *spawn = surface.root->get("spawnPoint");
+        require(spawn && spawn->is("java.awt.Point") && spawn->scalarOffsets.contains("x") &&
+                spawn->scalarOffsets.contains("y"), "The Java project has no writable spawn point.");
+        qToBigEndian<qint32>(world.spawn.x(), writable + spawn->scalarOffsets.at("x"));
+        qToBigEndian<qint32>(world.spawn.y(), writable + spawn->scalarOffsets.at("y"));
+    }
+    qsizetype changedColumns = 0;
+    for (const auto &[origin, tile] : surface.tiles) {
+        const int offset = tile->number("minHeight");
+        const int ceiling = tile->number("maxHeight", 128) > offset ? int(tile->number("maxHeight")) : 128;
+        const bool tall = tile->number("tall");
+        const auto heights = array(*tile, tall ? "tallHeightMap" : "heightMap");
+        const auto waters = array(*tile, tall ? "tallWaterLevel" : "waterLevel");
+        const auto materials = array(*tile, "terrain");
+        bool ignored = false;
+        const auto masks = layers(*tile, ignored);
+        for (int i = 0; i < TileArea; ++i) {
+            const QPoint point = origin + QPoint(i % TileSize, i / TileSize);
+            const auto &old = initial.at(point);
+            const auto &edited = world.at(point);
+            if (old == edited) { continue; }
+            ++changedColumns;
+            require(old.present && edited.present, "The Java project cannot save added or removed chunks yet.");
+            if (old.height != edited.height) {
+                require(edited.height >= offset && edited.height <= ceiling - 1,
+                        "An edited column is outside the Java project's build height.");
+                const int raw = int((edited.height - offset) * 256);
+                if (tall) { qToBigEndian<qint32>(raw, offsetOf(heights, "Missing Java height buffer.", i * 4, 4)); }
+                else { qToBigEndian<quint16>(raw, offsetOf(heights, "Missing Java height buffer.", i * 2, 2)); }
+            }
+            if (old.water != edited.water) {
+                require(edited.water >= offset && edited.water <= ceiling - 1,
+                        "An edited water level is outside the Java project's build height.");
+                const int raw = edited.water - offset;
+                if (tall) { qToBigEndian<quint16>(raw, offsetOf(waters, "Missing Java water buffer.", i * 2, 2)); }
+                else { *offsetOf(waters, "Missing Java water buffer.", i, 1) = char(raw); }
+            }
+            if (old.terrain != edited.terrain) {
+                static constexpr quint8 JavaTerrain[]{0, 2, 4, 1, 10, 9, 52, 150, 158, 21, 49, 75};
+                *offsetOf(materials, "Missing Java terrain buffer.", i, 1) = char(JavaTerrain[int(edited.terrain)]);
+            }
+            if (old.biome != edited.biome) {
+                static constexpr quint8 JavaBiome[]{1, 4, 2, 0, 12, 5, 37, 21, 6};
+                *offsetOf(masks.biomes, "The Java project has no writable biome array for an edited tile.", i, 1) =
+                    char(JavaBiome[int(edited.biome)]);
+            }
+            const auto changed = quint8(old.layers ^ edited.layers);
+            constexpr quint8 supported = quint8(Layer::Lava) | quint8(Layer::Frost) | quint8(Layer::Void);
+            require((changed & ~supported) == 0, "An edited layer cannot be written to the original Java project yet.");
+            if (changed & quint8(Layer::Lava)) { patchBit(masks.lava, i, hasLayer(edited, Layer::Lava)); }
+            if (changed & quint8(Layer::Frost)) { patchBit(masks.frost, i, hasLayer(edited, Layer::Frost)); }
+            if (changed & quint8(Layer::Void)) { patchBit(masks.empty, i, hasLayer(edited, Layer::Void)); }
+        }
+    }
+    const auto changedInWorld = std::inner_product(world.cells.begin(), world.cells.end(), initial.cells.begin(),
+        qsizetype(0), std::plus{}, [](const Cell &a, const Cell &b) { return a != b; });
+    require(changedColumns == changedInWorld, "The Java project cannot save edits outside existing tiles.");
+    const auto compressed = nbt::zip(data, true);
+    if (file.write(compressed) != compressed.size() || !file.commit()) {
+        throw std::runtime_error(file.errorString().toStdString());
+    }
+}
+
+} // namespace wp

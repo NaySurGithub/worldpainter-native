@@ -1,0 +1,76 @@
+#pragma once
+
+#include "terrain.h"
+#include <QTimer>
+#include <QWidget>
+
+namespace wp {
+
+class Canvas : public QWidget {
+    Q_OBJECT
+public:
+    enum class View { Relief, Elevation, Biomes };
+    explicit Canvas(Document &document, QWidget *parent = nullptr);
+    Brush &brush() { return brush_; }
+    void fitWorld();
+    void zoomBy(double factor);
+    void setGrid(bool visible);
+    void setContours(bool visible);
+    void setView(View view);
+    void setLayersVisible(bool visible);
+    void setTool(Tool tool);
+
+signals:
+    void cursorMoved(QPoint point);
+    void cursorLeft();
+    void zoomChanged(double scale);
+    void sampled(Cell cell);
+
+protected:
+    void paintEvent(QPaintEvent *event) override;
+    void resizeEvent(QResizeEvent *event) override;
+    void mousePressEvent(QMouseEvent *event) override;
+    void mouseMoveEvent(QMouseEvent *event) override;
+    void mouseReleaseEvent(QMouseEvent *event) override;
+    void wheelEvent(QWheelEvent *event) override;
+    void tabletEvent(QTabletEvent *event) override;
+    void leaveEvent(QEvent *event) override;
+    void keyPressEvent(QKeyEvent *event) override;
+    void keyReleaseEvent(QKeyEvent *event) override;
+    void focusOutEvent(QFocusEvent *event) override;
+
+private:
+    QPointF toWorld(QPointF point) const;
+    QPointF toScreen(QPointF point) const;
+    QRectF mapRect() const;
+    QRectF navigatorRect() const;
+    void drawNavigator(QPainter &painter);
+    void drawGrid(QPainter &painter);
+    void drawCursor(QPainter &painter);
+    void repositionFromNavigator(QPointF point);
+    void adjustZoom(double factor, QPointF anchor);
+    void rebuild(QRect area);
+    void updatePointer(QPointF point);
+    void updateCursorShape();
+
+    Document &document_;
+    Brush brush_;
+    View view_ = View::Relief;
+    QImage raster_;
+    QTimer brushTimer_;
+    QPointF origin_;
+    QPointF pointer_;
+    QPointF dragStart_;
+    double zoom_ = 1;
+    bool fit_ = true;
+    bool cursorInside_ = false;
+    bool spaceHeld_ = false;
+    bool panning_ = false;
+    bool navigating_ = false;
+    bool painting_ = false;
+    bool grid_ = false;
+    bool contours_ = true;
+    bool layersVisible_ = true;
+};
+
+} // namespace wp

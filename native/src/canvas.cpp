@@ -1,0 +1,379 @@
+#include "canvas.h"
+
+#include <QFocusEvent>
+#include <QKeyEvent>
+#include <QMouseEvent>
+#include <QPainter>
+#include <QResizeEvent>
+#include <QTabletEvent>
+#include <QWheelEvent>
+#include <algorithm>
+#include <cmath>
+
+namespace wp {
+namespace {
+
+QColor blend(QColor a, QColor b, float t) {
+    return QColor::fromRgbF(std::lerp(a.redF(), b.redF(), t), std::lerp(a.greenF(), b.greenF(), t),
+                            std::lerp(a.blueF(), b.blueF(), t));
+}
+QColor shade(QColor color, float light) {
+    return QColor::fromRgbF(std::clamp(color.redF() * light, 0.0f, 1.0f),
+                            std::clamp(color.greenF() * light, 0.0f, 1.0f),
+                            std::clamp(color.blueF() * light, 0.0f, 1.0f));
+}
+QFont mapFont(int pixels, QFont::Weight weight = QFont::Normal) {
+    QFont font(QStringLiteral("Menlo"));
+    font.setStyleHint(QFont::Monospace);
+    font.setPixelSize(pixels);
+    font.setWeight(weight);
+    return font;
+}
+
+} // namespace
+
+Canvas::Canvas(Document &document, QWidget *parent) : QWidget(parent), document_(document) {
+    setFocusPolicy(Qt::StrongFocus);
+    setMouseTracking(true);
+    setMinimumSize(420, 400);
+    setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
+    brushTimer_.setInterval(100);
+    connect(&brushTimer_, &QTimer::timeout, &document_, &Document::tickStroke);
+    connect(&document_, &Document::reset, this, [this] {
+        raster_ = QImage(document_.world().bounds.size(), QImage::Format_RGB32);
+        rebuild(document_.world().bounds);
+        fitWorld();
+    });
+    connect(&document_, &Document::changed, this, [this](QRect area) { rebuild(area.adjusted(-2, -2, 2, 2)); });
+    connect(&document_, &Document::spawnChanged, this, [this] { update(); });
+}
+
+QPointF Canvas::toWorld(QPointF point) const { return (point - origin_) / zoom_ + document_.world().bounds.topLeft(); }
+QPointF Canvas::toScreen(QPointF point) const { return origin_ + (point - document_.world().bounds.topLeft()) * zoom_; }
+QRectF Canvas::mapRect() const { return QRectF(origin_, QSizeF(raster_.size()) * zoom_); }
+
+void Canvas::fitWorld() {
+    if (raster_.isNull()) { return; }
+    fit_ = true;
+    const double x = std::max(width() - 115, 1) / double(raster_.width());
+    const double y = std::max(height() - 100, 1) / double(raster_.height());
+    zoom_ = std::min({x, y, 20.0});
+    origin_ = (QPointF(width(), height()) - QPointF(raster_.width(), raster_.height()) * zoom_) * 0.5;
+    emit zoomChanged(zoom_);
+    update();
+}
+
+void Canvas::zoomBy(double factor) { adjustZoom(factor, rect().center()); }
+void Canvas::setGrid(bool visible) { grid_ = visible; update(); }
+void Canvas::setContours(bool visible) { contours_ = visible; rebuild(document_.world().bounds); }
+void Canvas::setView(View view) { view_ = view; rebuild(document_.world().bounds); }
+void Canvas::setLayersVisible(bool visible) { layersVisible_ = visible; rebuild(document_.world().bounds); }
+void Canvas::setTool(Tool tool) { brush_.tool = tool; updateCursorShape(); update(); }
+
+void Canvas::rebuild(QRect area) {
+    if (raster_.isNull()) { return; }
+    const auto &world = document_.world();
+    area = area.intersected(world.bounds);
+    const auto surface = [&](int x, int z, float fallback) {
+        return world.contains({x, z}) ? world.at({x, z}).height : fallback;
+    };
+    for (int z = area.top(); z <= area.bottom(); ++z) {
+        auto *pixels = reinterpret_cast<QRgb *>(raster_.scanLine(z - world.bounds.top()));
+        for (int x = area.left(); x <= area.right(); ++x) {
+            const auto &cell = world.at({x, z});
+            QColor pixel;
+            if (!cell.present || (layersVisible_ && hasLayer(cell, Layer::Void))) {
+                pixel = ((x >> 3) ^ (z >> 3)) & 1 ? QColor("#20282c") : QColor("#1a2125");
+            } else if (view_ == View::Elevation) {
+                const float level = (cell.height - MinY) / float(MaxY - MinY);
+                pixel = blend(QColor("#183444"), QColor("#f4d0a0"), level);
+            } else if (view_ == View::Biomes) {
+                pixel = color(cell.biome);
+            } else if (cell.water > std::lround(cell.height)) {
+                const auto depth = std::clamp((cell.water - cell.height) / 58.0f, 0.0f, 1.0f);
+                if (layersVisible_ && hasLayer(cell, Layer::Lava)) {
+                    pixel = blend(QColor("#fda55e"), QColor("#9b3b22"), depth);
+                } else if (layersVisible_ && hasLayer(cell, Layer::Frost)) {
+                    pixel = blend(QColor("#afd8d8"), QColor("#4d869b"), depth);
+                } else {
+                    pixel = blend(QColor("#569d9d"), QColor("#1f4558"), depth);
+                }
+                const float wave = std::sin(x * 0.20f + std::cos(z * 0.065f) * 2.0f + z * 0.31f);
+                pixel = shade(pixel, 1 + wave * 0.025f);
+            } else {
+                pixel = color(cell.terrain);
+                if (layersVisible_) {
+                    if (hasLayer(cell, Layer::Trees)) { pixel = blend(pixel, color(Layer::Trees), 0.5f); }
+                    if (hasLayer(cell, Layer::Snow)) { pixel = blend(pixel, color(Layer::Snow), 0.92f); }
+                    if (hasLayer(cell, Layer::Frost)) { pixel = blend(pixel, color(Layer::Frost), 0.55f); }
+                    if (hasLayer(cell, Layer::Sand)) { pixel = blend(pixel, color(Layer::Sand), 0.9f); }
+                }
+                const float east = surface(x + 1, z, cell.height), west = surface(x - 1, z, cell.height);
+                const float south = surface(x, z + 1, cell.height), north = surface(x, z - 1, cell.height);
+                const float dx = (east - west) * 0.33f, dz = (south - north) * 0.33f;
+                const float sun = (0.66f + 0.47f * dx + 0.56f * dz) / std::sqrt(1 + dx * dx + dz * dz);
+                const float grain = (locationHash(x, z, world.seed) & 255) / 255.0f - 0.5f;
+                pixel = shade(pixel, std::clamp(0.65f + sun * 0.35f + grain * 0.10f, 0.38f, 1.4f));
+                if (contours_) {
+                    const float band = std::floor(cell.height / 12);
+                    if (std::floor(east / 12) != band || std::floor(south / 12) != band) {
+                        pixel = shade(pixel, 0.80f);
+                    }
+                }
+            }
+            pixels[x - world.bounds.left()] = pixel.rgb();
+        }
+    }
+    update();
+}
+
+void Canvas::paintEvent(QPaintEvent *) {
+    QPainter painter(this);
+    painter.fillRect(rect(), QColor("#14191c"));
+    painter.setPen(QColor("#262e32"));
+    for (int z = 12; z < height(); z += 22) {
+        for (int x = 12; x < width(); x += 22) { painter.drawPoint(x, z); }
+    }
+    if (raster_.isNull()) { return; }
+    painter.setPen(QPen(QColor("#334347"), 1));
+    const auto map = mapRect();
+    painter.drawRect(map.adjusted(-1, -1, 1, 1));
+    painter.setRenderHint(QPainter::SmoothPixmapTransform, zoom_ < 1.5);
+    painter.drawImage(map, raster_);
+    if (grid_) { drawGrid(painter); }
+
+    painter.setRenderHint(QPainter::Antialiasing);
+    const QPointF spawn = toScreen(QPointF(document_.world().spawn) + QPointF(0.5, 0.5));
+    if (rect().contains(spawn.toPoint())) {
+        QPolygonF pin{spawn + QPointF(0, -7), spawn + QPointF(7, 0), spawn + QPointF(0, 7), spawn + QPointF(-7, 0)};
+        painter.setBrush(QColor("#f3cc89"));
+        painter.setPen(QPen(QColor("#242b2a"), 2));
+        painter.drawPolygon(pin);
+        painter.setPen(QColor("#f8e3b9"));
+        painter.setFont(mapFont(10, QFont::DemiBold));
+        painter.drawText(spawn + QPointF(12, 4), "SPAWN");
+    }
+    drawCursor(painter);
+    drawNavigator(painter);
+}
+
+void Canvas::drawGrid(QPainter &painter) {
+    painter.save();
+    painter.setClipRect(mapRect());
+    const int spacing = zoom_ >= 2.2 ? 16 : 128;
+    const auto visible = QRectF(toWorld(QPointF(0, 0)), toWorld(QPointF(width(), height())))
+        .intersected(QRectF(document_.world().bounds));
+    painter.setFont(mapFont(10));
+    for (double x = std::ceil(visible.left() / spacing) * spacing; x <= visible.right(); x += spacing) {
+        const auto sx = toScreen({x, 0}).x();
+        painter.setPen(QColor(241, 238, 203, int(x) % 128 == 0 ? 120 : 50));
+        painter.drawLine(QPointF(sx, 0), QPointF(sx, height()));
+        if (int(x) % 128 == 0) { painter.drawText(QPointF(sx + 3, std::max(14.0, mapRect().top() + 14)), QString::number(x)); }
+    }
+    for (double z = std::ceil(visible.top() / spacing) * spacing; z <= visible.bottom(); z += spacing) {
+        const auto sy = toScreen({0, z}).y();
+        painter.setPen(QColor(241, 238, 203, int(z) % 128 == 0 ? 120 : 50));
+        painter.drawLine(QPointF(0, sy), QPointF(width(), sy));
+        if (int(z) % 128 == 0) { painter.drawText(QPointF(std::max(4.0, mapRect().left() + 4), sy + 11), QString::number(z)); }
+    }
+    painter.restore();
+}
+
+QRectF Canvas::navigatorRect() const {
+    const auto size = raster_.size().scaled(QSize(134, 108), Qt::KeepAspectRatio);
+    return QRectF(width() - size.width() - 21, height() - size.height() - 21, size.width(), size.height());
+}
+
+void Canvas::drawNavigator(QPainter &painter) {
+    const auto mini = navigatorRect();
+    painter.setPen(QColor("#475357"));
+    painter.setBrush(QColor("#191f22"));
+    painter.drawRoundedRect(mini.adjusted(-6, -23, 6, 6), 7, 7);
+    painter.setPen(QColor("#c7cecb"));
+    painter.setFont(mapFont(10, QFont::DemiBold));
+    painter.drawText(mini.adjusted(0, -19, 0, 0), Qt::AlignTop | Qt::AlignLeft, "OVERVIEW");
+    painter.drawText(mini.adjusted(0, -19, 0, 0), Qt::AlignTop | Qt::AlignRight, "N ↑");
+    painter.setRenderHint(QPainter::SmoothPixmapTransform);
+    painter.drawImage(mini, raster_);
+    const auto map = mapRect();
+    const auto visible = QRectF(rect()).intersected(map);
+    const QRectF frame(mini.left() + (visible.left() - map.left()) / map.width() * mini.width(),
+                       mini.top() + (visible.top() - map.top()) / map.height() * mini.height(),
+                       visible.width() / map.width() * mini.width(), visible.height() / map.height() * mini.height());
+    if (visible.isValid()) {
+        painter.setPen(QPen(QColor("#f3cc89"), 1));
+        painter.setBrush(Qt::NoBrush);
+        painter.drawRect(frame.adjusted(0.5, 0.5, -0.5, -0.5));
+    }
+}
+
+void Canvas::drawCursor(QPainter &painter) {
+    if (!cursorInside_ || !mapRect().contains(pointer_) || panning_ || navigating_ || spaceHeld_ ||
+        brush_.tool == Tool::Pan || navigatorRect().contains(pointer_)) { return; }
+    const auto world = toWorld(pointer_);
+    if (!document_.world().contains(world.toPoint())) { return; }
+    const double radius = brush_.tool == Tool::Pick || brush_.tool == Tool::Spawn ? 7 : brush_.radius * zoom_;
+    painter.setPen(QPen(QColor(19, 25, 30, 200), 3));
+    painter.setBrush(Qt::NoBrush);
+    const QRectF outline(pointer_ - QPointF(radius, radius), QSizeF(radius * 2, radius * 2));
+    auto ring = [&] {
+        if (brush_.shape == BrushShape::Square) { painter.drawRect(outline); }
+        else { painter.drawEllipse(outline); }
+    };
+    ring();
+    painter.setPen(QPen(QColor("#f6d697"), 1));
+    ring();
+    painter.drawLine(pointer_ - QPointF(4, 0), pointer_ + QPointF(4, 0));
+    painter.drawLine(pointer_ - QPointF(0, 4), pointer_ + QPointF(0, 4));
+}
+
+void Canvas::resizeEvent(QResizeEvent *event) {
+    if (fit_) { fitWorld(); }
+    else { origin_ += QPointF(event->size().width() - event->oldSize().width(),
+                             event->size().height() - event->oldSize().height()) * 0.5; }
+}
+
+void Canvas::updatePointer(QPointF point) {
+    pointer_ = point;
+    cursorInside_ = true;
+    const auto world = toWorld(point);
+    const QPoint cell(int(std::floor(world.x())), int(std::floor(world.y())));
+    if (document_.world().contains(cell)) { emit cursorMoved(cell); }
+    else { emit cursorLeft(); }
+    update();
+}
+
+void Canvas::updateCursorShape() {
+    if (panning_) { setCursor(Qt::ClosedHandCursor); }
+    else if (spaceHeld_ || brush_.tool == Tool::Pan) { setCursor(Qt::OpenHandCursor); }
+    else { setCursor(Qt::CrossCursor); }
+}
+
+void Canvas::repositionFromNavigator(QPointF point) {
+    const auto mini = navigatorRect();
+    const double x = std::clamp((point.x() - mini.left()) / mini.width(), 0.0, 1.0);
+    const double z = std::clamp((point.y() - mini.top()) / mini.height(), 0.0, 1.0);
+    origin_ = rect().center() - QPointF(x * raster_.width(), z * raster_.height()) * zoom_;
+    fit_ = false;
+    update();
+}
+
+void Canvas::mousePressEvent(QMouseEvent *event) {
+    setFocus(Qt::MouseFocusReason);
+    updatePointer(event->position());
+    if (event->button() == Qt::LeftButton && navigatorRect().contains(event->position())) {
+        navigating_ = true;
+        repositionFromNavigator(event->position());
+        return;
+    }
+    if (event->button() == Qt::MiddleButton || spaceHeld_ || brush_.tool == Tool::Pan) {
+        panning_ = true;
+        fit_ = false;
+        dragStart_ = event->position();
+        updateCursorShape();
+        return;
+    }
+    if (event->button() != Qt::LeftButton && event->button() != Qt::RightButton) { return; }
+    const auto position = toWorld(event->position());
+    const QPoint column(int(std::floor(position.x())), int(std::floor(position.y())));
+    if (!document_.world().contains(column)) { return; }
+    if (brush_.tool == Tool::Pick) {
+        emit sampled(document_.world().at(column));
+    } else {
+        painting_ = true;
+        document_.beginStroke(brush_, position - QPointF(0.5, 0.5), event->button() == Qt::RightButton);
+        if (usesTimedBrush(brush_.tool)) { brushTimer_.start(); }
+    }
+}
+
+void Canvas::mouseMoveEvent(QMouseEvent *event) {
+    if (panning_) {
+        origin_ += event->position() - dragStart_;
+        dragStart_ = event->position();
+    } else if (navigating_) {
+        repositionFromNavigator(event->position());
+    } else if (painting_) {
+        document_.moveStroke(toWorld(event->position()) - QPointF(0.5, 0.5));
+    }
+    updatePointer(event->position());
+}
+
+void Canvas::mouseReleaseEvent(QMouseEvent *event) {
+    brushTimer_.stop();
+    if (painting_) { document_.endStroke(); }
+    painting_ = panning_ = navigating_ = false;
+    updateCursorShape();
+    updatePointer(event->position());
+}
+
+void Canvas::adjustZoom(double factor, QPointF anchor) {
+    if (raster_.isNull()) { return; }
+    const auto point = toWorld(anchor);
+    zoom_ = std::clamp(zoom_ * factor, 0.025, 38.0);
+    origin_ = anchor - (point - document_.world().bounds.topLeft()) * zoom_;
+    fit_ = false;
+    emit zoomChanged(zoom_);
+    update();
+}
+
+void Canvas::wheelEvent(QWheelEvent *event) {
+    const auto ticks = event->angleDelta().y();
+    if (event->modifiers() & Qt::ShiftModifier) {
+        brush_.radius = std::clamp(brush_.radius + (ticks > 0 ? 2 : -2), 1, 256);
+    } else {
+        adjustZoom(std::pow(1.20, ticks / 120.0), event->position());
+    }
+    updatePointer(event->position());
+    event->accept();
+}
+
+void Canvas::tabletEvent(QTabletEvent *event) {
+    if (!usesTimedBrush(brush_.tool)) { event->ignore(); return; }
+    event->accept();
+    const auto location = toWorld(event->position()) - QPointF(0.5, 0.5);
+    updatePointer(event->position());
+    if (event->type() == QEvent::TabletPress) {
+        setFocus(Qt::MouseFocusReason);
+        if (!document_.world().contains(location.toPoint())) { return; }
+        painting_ = true;
+        document_.beginStroke(brush_, location, event->pointerType() == QPointingDevice::PointerType::Eraser ||
+            event->buttons().testFlag(Qt::RightButton), event->pressure());
+        brushTimer_.start();
+    } else if (event->type() == QEvent::TabletMove && painting_) {
+        document_.moveStroke(location, event->pressure());
+    } else if (event->type() == QEvent::TabletRelease) {
+        brushTimer_.stop();
+        document_.endStroke();
+        painting_ = false;
+    }
+}
+
+void Canvas::leaveEvent(QEvent *) { cursorInside_ = false; emit cursorLeft(); update(); }
+
+void Canvas::keyPressEvent(QKeyEvent *event) {
+    if (event->key() == Qt::Key_Space && !event->isAutoRepeat()) {
+        spaceHeld_ = true;
+        updateCursorShape();
+        update();
+        return;
+    }
+    QWidget::keyPressEvent(event);
+}
+void Canvas::keyReleaseEvent(QKeyEvent *event) {
+    if (event->key() == Qt::Key_Space && !event->isAutoRepeat()) {
+        spaceHeld_ = false;
+        updateCursorShape();
+        update();
+        return;
+    }
+    QWidget::keyReleaseEvent(event);
+}
+void Canvas::focusOutEvent(QFocusEvent *event) {
+    brushTimer_.stop();
+    document_.endStroke();
+    spaceHeld_ = painting_ = panning_ = navigating_ = false;
+    updateCursorShape();
+    QWidget::focusOutEvent(event);
+}
+
+} // namespace wp
