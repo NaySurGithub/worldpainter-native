@@ -161,7 +161,7 @@ void ReliefView::paintEvent(QPaintEvent *) {
         painter.setPen(QPen(face.color, 0));
         painter.drawPolygon(face.corners.data(), face.corners.size());
     }
-    if (world.contains(world.spawn)) {
+    if (document_.activeDimension() == Overworld && world.contains(world.spawn)) {
         const QPointF center = QRectF(world.bounds).center();
         const auto &cell = world.at(world.spawn);
         const auto marker = project(QVector3D(world.spawn.x() - center.x(),

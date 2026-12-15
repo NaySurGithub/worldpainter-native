@@ -144,7 +144,7 @@ void Canvas::paintEvent(QPaintEvent *) {
 
     painter.setRenderHint(QPainter::Antialiasing);
     const QPointF spawn = toScreen(QPointF(document_.world().spawn) + QPointF(0.5, 0.5));
-    if (rect().contains(spawn.toPoint())) {
+    if (document_.activeDimension() == Overworld && rect().contains(spawn.toPoint())) {
         QPolygonF pin{spawn + QPointF(0, -7), spawn + QPointF(7, 0), spawn + QPointF(0, 7), spawn + QPointF(-7, 0)};
         painter.setBrush(QColor("#f3cc89"));
         painter.setPen(QPen(QColor("#242b2a"), 2));

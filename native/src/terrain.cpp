@@ -32,10 +32,10 @@ void require(bool condition, QString message) {
 }
 
 void validateBounds(QRect bounds) {
-    require(bounds.width() >= MinExtent && bounds.height() >= MinExtent &&
-            bounds.width() <= MaxExtent && bounds.height() <= MaxExtent &&
-            bounds.left() >= -30000000 && bounds.top() >= -30000000 &&
-            bounds.right() < 30000000 && bounds.bottom() < 30000000,
+    const auto validCoordinate = [](int coordinate) { return coordinate >= -30000000 && coordinate < 30000000; };
+    require(validCoordinate(bounds.left()) && validCoordinate(bounds.right()) && validCoordinate(bounds.top()) &&
+            validCoordinate(bounds.bottom()) && bounds.width() >= MinExtent && bounds.height() >= MinExtent &&
+            bounds.width() <= MaxExtent && bounds.height() <= MaxExtent,
             "World bounds must be 16 to 4096 blocks per side and inside Minecraft's world border.");
 }
 
@@ -107,6 +107,7 @@ private:
 };
 
 constexpr char Magic[] = "WPNATIVE";
+constexpr char WorkspaceMagic[] = "WPWORLDS";
 constexpr auto FirstCellBytes = 10;
 constexpr auto CellBytes = 14;
 constexpr auto StreamVersion = QDataStream::Qt_6_5;
@@ -125,12 +126,12 @@ const char *name(Tool tool) {
 }
 const char *name(Terrain terrain) {
     static constexpr const char *labels[]{"Grass", "Sand", "Stone", "Dirt", "Gravel", "Snow", "Terracotta",
-        "Deepslate", "Mud", "Beach", "Coarse dirt", "Stone mix"};
+        "Deepslate", "Mud", "Beach", "Coarse dirt", "Stone mix", "Netherrack", "End stone"};
     return label(terrain, labels);
 }
 const char *name(Biome biome) {
     static constexpr const char *labels[]{"Plains", "Forest", "Desert", "Ocean", "Snowy plains", "Taiga",
-        "Badlands", "Jungle", "Swamp"};
+        "Badlands", "Jungle", "Swamp", "Nether wastes", "The End"};
     return label(biome, labels);
 }
 const char *name(Layer layer) {
@@ -146,12 +147,12 @@ const char *name(Layer layer) {
 }
 QColor color(Terrain terrain) {
     static constexpr QRgb colors[]{0x6b8c5c, 0xd5be87, 0x92908a, 0x957052, 0x8e8576, 0xe7eeed,
-                                  0xbc7657, 0x5a5a64, 0x61514b, 0xc2b285, 0x91674f, 0x8c8a83};
+                                  0xbc7657, 0x5a5a64, 0x61514b, 0xc2b285, 0x91674f, 0x8c8a83, 0x874946, 0xd1c797};
     return QColor::fromRgb(colors[static_cast<int>(terrain)]);
 }
 QColor color(Biome biome) {
     static constexpr QRgb colors[]{0xa7be6d, 0x4d975d, 0xf0cd86, 0x5a87ca, 0xc3e6ee, 0x63968a,
-                                  0xda8464, 0x54a955, 0x829748};
+                                  0xda8464, 0x54a955, 0x829748, 0x9e5e56, 0xb9ae8b};
     return QColor::fromRgb(colors[static_cast<int>(biome)]);
 }
 QColor color(Layer layer) {
@@ -254,10 +255,28 @@ World generate(QString name, QRect bounds, qint64 seed, int seaLevel, Landscape 
     return world;
 }
 
+QString dimensionName(DimensionKey key) {
+    QString name;
+    switch (key.id) {
+        case Overworld.id: name = "Overworld"; break;
+        case Nether.id: name = "Nether"; break;
+        case End.id: name = "End"; break;
+        default: name = QStringLiteral("Dimension %1").arg(key.id); break;
+    }
+    switch (key.role) {
+        case DimensionKey::Role::Detail: break;
+        case DimensionKey::Role::Master: name += " · Master"; break;
+        case DimensionKey::Role::CaveFloor: name += QStringLiteral(" · Cave floor %1").arg(key.layer); break;
+        case DimensionKey::Role::FloatingFloor: name += QStringLiteral(" · Floating floor %1").arg(key.layer); break;
+    }
+    if (key.inverted) { name += " · Ceiling"; }
+    return name;
+}
+
 class StrokeCommand : public QUndoCommand {
 public:
     StrokeCommand(Document &document, QRect bounds, std::unordered_map<qsizetype, Cell> original, QString label)
-        : QUndoCommand(label), document_(document), bounds_(bounds), alternate_(std::move(original)) {}
+        : QUndoCommand(label), document_(document), bounds_(bounds), alternate_(std::move(original)), dimension_(document.active_) {}
     void undo() override { swap(); }
     void redo() override {
         if (std::exchange(first_, false)) { return; }
@@ -265,13 +284,14 @@ public:
     }
 private:
     void swap() {
-        auto *cells = document_.world_.cells.data();
+        auto *cells = document_.worldFor(dimension_).cells.data();
         for (auto &[index, cell] : alternate_) { std::swap(cell, cells[index]); }
-        emit document_.changed(bounds_);
+        if (document_.active_ == dimension_) { emit document_.changed(bounds_); }
     }
     Document &document_;
     QRect bounds_;
     std::unordered_map<qsizetype, Cell> alternate_;
+    DimensionKey dimension_;
     bool first_ = true;
 };
 
@@ -283,8 +303,8 @@ public:
     void redo() override { swap(); }
 private:
     void swap() {
-        std::swap(document_.world_.spawn, alternate_);
-        emit document_.spawnChanged();
+        std::swap(document_.worldFor(Overworld).spawn, alternate_);
+        if (document_.active_ == Overworld) { emit document_.spawnChanged(); }
     }
     Document &document_;
     QPoint alternate_;
@@ -293,26 +313,92 @@ private:
 class ResizeCommand : public QUndoCommand {
 public:
     ResizeCommand(Document &document, World world)
-        : QUndoCommand("Resize world"), document_(document), alternate_(std::move(world)) {}
+        : QUndoCommand("Resize world"), document_(document), alternate_(std::move(world)), dimension_(document.active_) {}
     void undo() override { swap(); }
     void redo() override { swap(); }
 private:
     void swap() {
-        std::swap(document_.world_, alternate_);
-        emit document_.reset();
+        std::swap(document_.worldFor(dimension_), alternate_);
+        if (document_.active_ == dimension_) { emit document_.reset(); }
     }
     Document &document_;
     World alternate_;
+    DimensionKey dimension_;
+};
+
+class AddDimensionCommand : public QUndoCommand {
+public:
+    AddDimensionCommand(Document &document, DimensionKey key, World world)
+        : QUndoCommand("Add dimension"), document_(document), key_(key), world_(std::move(world)) {}
+    void undo() override {
+        if (document_.active_ == key_) { document_.setActiveDimension(Overworld); }
+        world_ = document_.inactive_.take(key_);
+        emit document_.dimensionsChanged();
+    }
+    void redo() override {
+        document_.inactive_.insert(key_, std::move(world_));
+        emit document_.dimensionsChanged();
+        document_.setActiveDimension(key_);
+    }
+private:
+    Document &document_;
+    DimensionKey key_;
+    World world_;
 };
 
 Document::Document(QObject *parent) : QObject(parent) { history_.setUndoLimit(80); }
 
 void Document::replace(World world) {
+    Project project;
+    project.dimensions.insert(Overworld, std::move(world));
+    replace(std::move(project));
+}
+
+void Document::replace(Project project) {
+    require(project.dimensions.contains(Overworld), "A project must contain an Overworld detail dimension.");
     endStroke();
-    world_ = std::move(world);
-    erosionRandom_ = JavaRandom(world_.seed);
     history_.clear();
+    world_ = project.dimensions.take(Overworld);
+    active_ = Overworld;
+    inactive_ = std::move(project.dimensions);
+    erosionRandom_ = JavaRandom(world_.seed);
+    emit dimensionsChanged();
     emit reset();
+}
+
+Project Document::project() const {
+    Project project{inactive_};
+    project.dimensions.insert(active_, world_);
+    return project;
+}
+
+QList<DimensionKey> Document::dimensions() const {
+    auto keys = inactive_.keys();
+    keys.push_back(active_);
+    std::sort(keys.begin(), keys.end());
+    return keys;
+}
+
+World &Document::worldFor(DimensionKey key) {
+    return key == active_ ? world_ : inactive_.find(key).value();
+}
+
+void Document::setActiveDimension(DimensionKey key) {
+    if (key == active_ || !inactive_.contains(key)) { return; }
+    endStroke();
+    auto next = inactive_.take(key);
+    inactive_.insert(active_, std::move(world_));
+    world_ = std::move(next);
+    active_ = key;
+    erosionRandom_ = JavaRandom(world_.seed);
+    emit reset();
+}
+
+void Document::addDimension(DimensionKey key, World world) {
+    endStroke();
+    if (key != active_ && !inactive_.contains(key)) {
+        history_.push(new AddDimensionCommand(*this, key, std::move(world)));
+    }
 }
 
 void Document::beginStroke(const Brush &brush, QPointF point, bool inverted, float pressure) {
@@ -368,7 +454,9 @@ void Document::endStroke() {
 }
 
 void Document::setSpawn(QPoint point) {
-    if (world_.contains(point) && point != world_.spawn) { history_.push(new SpawnCommand(*this, point)); }
+    if (active_ == Overworld && world_.contains(point) && point != world_.spawn) {
+        history_.push(new SpawnCommand(*this, point));
+    }
 }
 
 void Document::applyBrush(const Brush &brush, QPointF point, bool inverted, float pressure) {
@@ -637,7 +725,7 @@ void writeHeightMap(const World &world, const QString &path) {
     require(file.commit(), file.errorString());
 }
 
-void writeProject(const World &world, const QString &path) {
+static void writeWorld(const World &world, QIODevice &file) {
     validateBounds(world.bounds);
     const auto title = world.name.toUtf8();
     require(title.size() <= 4096, "Project name is too long.");
@@ -651,8 +739,6 @@ void writeProject(const World &world, const QString &path) {
               << quint8(cell.present) << cell.rawHeightOverride;
     }
     const auto payload = qCompress(data, 5);
-    QSaveFile file(path);
-    require(file.open(QIODevice::WriteOnly), file.errorString());
     QDataStream stream(&file);
     stream.setVersion(StreamVersion);
     stream.writeRawData(Magic, 8);
@@ -660,12 +746,10 @@ void writeProject(const World &world, const QString &path) {
     stream << quint16(2) << world.seed << qint16(world.seaLevel) << world.bounds << world.spawn << quint16(title.size());
     require(stream.writeRawData(title.constData(), title.size()) == title.size(), file.errorString());
     require(file.write(payload) == payload.size() && stream.status() == QDataStream::Ok, file.errorString());
-    require(file.commit(), file.errorString());
 }
 
-World readProject(const QString &path) {
-    QFile file(path);
-    require(file.open(QIODevice::ReadOnly), file.errorString());
+static World readWorld(QIODevice &file, qint64 length) {
+    const auto end = file.pos() + length;
     require(file.read(8) == QByteArrayView(Magic, 8), "This file is not a WorldPainter Native project.");
     QDataStream stream(&file);
     stream.setVersion(StreamVersion);
@@ -683,8 +767,11 @@ World readProject(const QString &path) {
     world.name = QString::fromUtf8(title);
     const auto count = qsizetype(world.bounds.width()) * world.bounds.height();
     const int cellBytes = version == 1 ? FirstCellBytes : CellBytes;
-    require(file.size() - file.pos() <= count * cellBytes + count / 500 + 1024, "Project payload exceeds its declared bounds.");
-    const auto payload = file.readAll();
+    const auto remaining = end - file.pos();
+    require(remaining > 0 && remaining <= count * cellBytes + count / 500 + 1024,
+            "Project payload exceeds its declared bounds.");
+    const auto payload = file.read(remaining);
+    require(payload.size() == remaining, "The project file ended before its terrain data.");
     require(payload.size() > 4 && qFromBigEndian<quint32>(payload.constData()) == count * cellBytes,
             "Project payload size is invalid.");
     const auto data = nbt::unzip(QByteArrayView(payload).sliced(4), count * cellBytes);
@@ -706,6 +793,77 @@ World readProject(const QString &path) {
         cell.present = present;
     }
     return world;
+}
+
+
+World readProject(const QString &path) {
+    return readWorkspace(path).dimensions.take(Overworld);
+}
+
+void writeProject(const World &world, const QString &path) {
+    QSaveFile file(path);
+    require(file.open(QIODevice::WriteOnly), file.errorString());
+    writeWorld(world, file);
+    require(file.commit(), file.errorString());
+}
+
+Project readWorkspace(const QString &path) {
+    QFile file(path);
+    require(file.open(QIODevice::ReadOnly), file.errorString());
+    Project project;
+    if (file.peek(8) != QByteArrayView(WorkspaceMagic, 8)) {
+        project.dimensions.insert(Overworld, readWorld(file, file.size()));
+        return project;
+    }
+    file.seek(8);
+    QDataStream stream(&file);
+    stream.setVersion(StreamVersion);
+    quint16 version, count;
+    stream >> version >> count;
+    require(stream.status() == QDataStream::Ok && version == 1 && count > 0 && count <= 254,
+            "Unsupported WorldPainter workspace format.");
+    for (int i = 0; i < count; ++i) {
+        qint32 dimension, layer;
+        quint8 role, inverse;
+        qint64 length;
+        stream >> dimension >> role >> inverse >> layer >> length;
+        require(stream.status() == QDataStream::Ok && length >= 8 && length <= file.size() - file.pos() &&
+                role <= quint8(DimensionKey::Role::FloatingFloor) && inverse <= 1,
+                "A workspace dimension has invalid metadata or length.");
+        const DimensionKey key{dimension, DimensionKey::Role(role), bool(inverse), layer};
+        require(!project.dimensions.contains(key), "The workspace contains a duplicate dimension.");
+        project.dimensions.insert(key, readWorld(file, length));
+    }
+    require(file.atEnd() && project.dimensions.contains(Overworld), "The workspace has an invalid dimension list.");
+    return project;
+}
+
+void writeWorkspace(const Project &project, const QString &path) {
+    require(project.dimensions.contains(Overworld) && project.dimensions.size() <= 254,
+            "A workspace needs an Overworld and supports up to 254 dimensions.");
+    if (project.dimensions.size() == 1) {
+        writeProject(project.dimensions.constFind(Overworld).value(), path);
+        return;
+    }
+    QSaveFile file(path);
+    require(file.open(QIODevice::WriteOnly), file.errorString());
+    QDataStream stream(&file);
+    stream.setVersion(StreamVersion);
+    stream.writeRawData(WorkspaceMagic, 8);
+    stream << quint16(1) << quint16(project.dimensions.size());
+    for (auto it = project.dimensions.cbegin(); it != project.dimensions.cend(); ++it) {
+        const auto key = it.key();
+        stream << qint32(key.id) << quint8(key.role) << quint8(key.inverted) << qint32(key.layer);
+        const auto offset = file.pos();
+        stream << qint64(0);
+        const auto began = file.pos();
+        writeWorld(it.value(), file);
+        const auto end = file.pos();
+        require(file.seek(offset), file.errorString());
+        stream << qint64(end - began);
+        require(file.seek(end) && stream.status() == QDataStream::Ok, file.errorString());
+    }
+    require(file.commit(), file.errorString());
 }
 
 } // namespace wp

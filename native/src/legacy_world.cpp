@@ -30,24 +30,30 @@ const Object *findWorld(const java::Stream &stream) {
     throw std::runtime_error("The file contains no WorldPainter world.");
 }
 
-const Object *findSurface(const Object &root, int &skipped) {
-    if (root.is("org.pepsoft.worldpainter.World")) { return &root; }
+QMap<DimensionKey, const Object *> findDimensions(const Object &root) {
+    if (root.is("org.pepsoft.worldpainter.World")) { return {{Overworld, &root}}; }
     const auto *dimensions = root.get("dimensionsByAnchor");
     if (!dimensions || dimensions->children.empty()) { dimensions = root.get("dimensions"); }
-    if (!dimensions) { return nullptr; }
-    const Object *surface = nullptr;
+    QMap<DimensionKey, const Object *> found;
+    if (!dimensions) { return found; }
     for (const auto *dimension : dimensions->children) {
         if (!dimension || !dimension->is("org.pepsoft.worldpainter.Dimension")) { continue; }
         const auto *anchor = dimension->get("anchor");
-        const auto *role = anchor ? anchor->get("role") : nullptr;
-        if (anchor ? (anchor->number("dim") == 0 && !anchor->number("invert") && anchor->number("id") == 0 &&
-                      (!role || role->text == "DETAIL")) : dimension->number("dim") == 0) {
-            surface = dimension;
-        } else {
-            ++skipped;
+        DimensionKey key;
+        key.id = anchor ? anchor->number("dim") : dimension->number("dim");
+        if (anchor) {
+            key.inverted = anchor->number("invert");
+            key.layer = anchor->number("id");
+            if (const auto *role = anchor->get("role")) {
+                if (role->text == "MASTER") { key.role = DimensionKey::Role::Master; }
+                else if (role->text == "CAVE_FLOOR") { key.role = DimensionKey::Role::CaveFloor; }
+                else if (role->text == "FLOATING_FLOOR") { key.role = DimensionKey::Role::FloatingFloor; }
+                else if (role->text != "DETAIL") { continue; }
+            }
         }
+        found.insert(key, dimension);
     }
-    return surface;
+    return found;
 }
 
 Terrain convertTerrain(int ordinal, bool &converted) {
@@ -58,6 +64,8 @@ Terrain convertTerrain(int ordinal, bool &converted) {
         case 4: return Terrain::Stone;
         case 9: return Terrain::Snow;
         case 10: return Terrain::Gravel;
+        case 14: return Terrain::Netherrack;
+        case 28: return Terrain::EndStone;
         case 21: return Terrain::Beach;
         case 49: return Terrain::CoarseDirt;
         case 52: return Terrain::Terracotta;
@@ -69,7 +77,7 @@ Terrain convertTerrain(int ordinal, bool &converted) {
     converted = true;
     switch (ordinal) {
         case 3: case 15: case 18: case 51: case 70: return Terrain::Sand;
-        case 5: case 12: case 13: case 14: case 16: case 17: case 19: case 20: case 28: return Terrain::Stone;
+        case 5: case 12: case 13: case 16: case 17: case 19: case 20: return Terrain::Stone;
         case 8: return Terrain::Snow;
         case 48: case 50: return Terrain::Dirt;
         default:
@@ -86,6 +94,8 @@ Biome convertBiome(int value, bool &converted) {
         case 4: return Biome::Forest;
         case 5: return Biome::Taiga;
         case 6: return Biome::Swamp;
+        case 8: return Biome::NetherWastes;
+        case 9: return Biome::TheEnd;
         case 12: return Biome::SnowyPlains;
         case 21: return Biome::Jungle;
         case 37: return Biome::Badlands;
@@ -148,15 +158,13 @@ struct SurfaceTile { QPoint origin; const Object *tile; };
 struct Surface {
     const Object *root = nullptr;
     const Object *dimension = nullptr;
-    int skippedDimensions = 0;
+    DimensionKey key;
     QRect bounds;
     std::vector<SurfaceTile> tiles;
 };
 
-static Surface surfaceOf(const java::Stream &stream) {
-    const auto *root = findWorld(stream);
-    Surface result{.root = root};
-    result.dimension = findSurface(*root, result.skippedDimensions);
+static Surface surfaceOf(const Object &root, DimensionKey key, const Object *dimension) {
+    Surface result{.root = &root, .dimension = dimension, .key = key};
     require(result.dimension, "The WorldPainter file has no editable Overworld detail dimension.");
     const auto *map = result.dimension->get("tiles");
     require(map, "The WorldPainter surface has no tile map.");
@@ -179,7 +187,7 @@ static Surface surfaceOf(const java::Stream &stream) {
 }
 
 static LegacyImport decode(const Surface &surface) {
-    LegacyImport result{.skippedDimensions = surface.skippedDimensions};
+    LegacyImport result;
     auto &world = result.world;
     world.bounds = surface.bounds;
     if (const auto *name = surface.root->get("name")) { world.name = name->text; }
@@ -217,10 +225,12 @@ static LegacyImport decode(const Surface &surface) {
             if (bit(masks.empty, i)) { cell.layers |= quint8(Layer::Void); }
             if (forest(masks, i)) { cell.layers |= quint8(Layer::Trees); }
             if (i < masks.biomes.size()) { cell.biome = convertBiome(quint8(masks.biomes[i]), result.convertedLayers); }
+            else if (surface.key.id == Nether.id) { cell.biome = Biome::NetherWastes; }
+            else if (surface.key.id == End.id) { cell.biome = Biome::TheEnd; }
             else { cell.biome = cell.height < cell.water ? Biome::Ocean : Biome::Plains; }
         }
     }
-    const auto *spawn = surface.root->get("spawnPoint");
+    const auto *spawn = surface.key == Overworld ? surface.root->get("spawnPoint") : nullptr;
     const QPoint requested = spawn ? QPoint(spawn->number("x"), spawn->number("y")) : world.bounds.center();
     world.spawn = world.contains(requested) ? requested : surface.tiles.front().origin + QPoint(64, 64);
     return result;
@@ -233,25 +243,42 @@ LegacyImport readLegacyWorld(const QString &path) {
     require(file.size() <= 256 * 1024 * 1024, "WorldPainter file exceeds the supported import size.");
     auto bytes = file.readAll();
     const auto stream = java::read(nbt::unzip(bytes, 512 * 1024 * 1024));
-    auto result = decode(surfaceOf(stream));
+    const auto *root = findWorld(stream);
+    const auto dimensions = findDimensions(*root);
+    auto result = decode(surfaceOf(*root, Overworld, dimensions.value(Overworld)));
+    for (auto it = dimensions.cbegin(); it != dimensions.cend(); ++it) {
+        if (it.key() == Overworld) { continue; }
+        try {
+            auto extra = decode(surfaceOf(*root, it.key(), it.value()));
+            result.otherDimensions.insert(it.key(), std::move(extra.world));
+            result.convertedMaterials |= extra.convertedMaterials;
+            result.convertedLayers |= extra.convertedLayers;
+        } catch (const std::runtime_error &) {
+            ++result.skippedDimensions;
+        }
+    }
     result.sourceBytes = std::move(bytes);
     return result;
 }
 
+Project LegacyImport::project() const {
+    Project project{otherDimensions};
+    project.dimensions.insert(Overworld, world);
+    return project;
+}
+
 void writeLegacyCopy(QByteArrayView source, const World &world, const QString &path) {
+    writeLegacyCopy(source, Project{{{Overworld, world}}}, path);
+}
+
+void writeLegacyCopy(QByteArrayView source, const Project &project, const QString &path) {
     const auto stream = java::read(nbt::unzip(source, 512 * 1024 * 1024));
-    const auto surface = surfaceOf(stream);
-    const auto initial = decode(surface).world;
-    require(world.bounds == initial.bounds && world.seed == initial.seed && world.seaLevel == initial.seaLevel &&
-            world.name == initial.name, "Changed world dimensions, generator settings or name cannot be written to this Java project yet.");
+    const auto *root = findWorld(stream);
+    const auto dimensions = findDimensions(*root);
+    require(project.dimensions.contains(Overworld), "The Java project needs an Overworld detail dimension.");
     QSaveFile file(path);
     if (!file.open(QIODevice::WriteOnly)) { throw std::runtime_error(file.errorString().toStdString()); }
-    if (world.cells == initial.cells && world.spawn == initial.spawn) {
-        if (file.write(source.data(), source.size()) != source.size() || !file.commit()) {
-            throw std::runtime_error(file.errorString().toStdString());
-        }
-        return;
-    }
+    bool altered = false;
     auto data = stream.bytes;
     auto *writable = data.data();
     const auto offsetOf = [&](QByteArrayView array, const char *description, qsizetype offset, qsizetype size) {
@@ -264,67 +291,79 @@ void writeLegacyCopy(QByteArrayView source, const World &world, const QString &p
         const auto previous = qFromBigEndian<quint64>(word);
         qToBigEndian(enabled ? previous | mask : previous & ~mask, word);
     };
-    if (world.spawn != initial.spawn) {
-        const auto *spawn = surface.root->get("spawnPoint");
-        require(spawn && spawn->is("java.awt.Point") && spawn->scalarOffsets.contains("x") &&
-                spawn->scalarOffsets.contains("y"), "The Java project has no writable spawn point.");
-        qToBigEndian<qint32>(world.spawn.x(), writable + spawn->scalarOffsets.at("x"));
-        qToBigEndian<qint32>(world.spawn.y(), writable + spawn->scalarOffsets.at("y"));
-    }
-    qsizetype changedColumns = 0;
-    for (const auto &[origin, tile] : surface.tiles) {
-        const int offset = tile->number("minHeight");
-        const int ceiling = tile->number("maxHeight", 128) > offset ? int(tile->number("maxHeight")) : 128;
-        const bool tall = tile->number("tall");
-        const auto heights = array(*tile, tall ? "tallHeightMap" : "heightMap");
-        const auto waters = array(*tile, tall ? "tallWaterLevel" : "waterLevel");
-        const auto materials = array(*tile, "terrain");
-        bool ignored = false;
-        const auto masks = layers(*tile, ignored);
-        for (int i = 0; i < TileArea; ++i) {
-            const QPoint point = origin + QPoint(i % TileSize, i / TileSize);
-            const auto &old = initial.at(point);
-            const auto &edited = world.at(point);
-            if (old == edited) { continue; }
-            ++changedColumns;
-            require(old.present && edited.present, "The Java project cannot save added or removed chunks yet.");
-            if (old.rawHeight() != edited.rawHeight()) {
-                const qint64 raw = qint64(edited.rawHeight()) + qint64(MinY - offset) * 256;
-                require(tall ? raw >= std::numeric_limits<qint32>::min() && raw <= std::numeric_limits<qint32>::max()
-                             : (edited.height >= offset && edited.height <= ceiling - 1 && raw >= 0 && raw <= 65535),
-                        "An edited column is outside the Java project's raw height range.");
-                if (tall) { qToBigEndian<qint32>(raw, offsetOf(heights, "Missing Java height buffer.", i * 4, 4)); }
-                else { qToBigEndian<quint16>(raw, offsetOf(heights, "Missing Java height buffer.", i * 2, 2)); }
-            }
-            if (old.water != edited.water) {
-                require(edited.water >= offset && edited.water <= ceiling - 1,
-                        "An edited water level is outside the Java project's build height.");
-                const int raw = edited.water - offset;
-                if (tall) { qToBigEndian<quint16>(raw, offsetOf(waters, "Missing Java water buffer.", i * 2, 2)); }
-                else { *offsetOf(waters, "Missing Java water buffer.", i, 1) = char(raw); }
-            }
-            if (old.terrain != edited.terrain) {
-                static constexpr quint8 JavaTerrain[]{0, 2, 4, 1, 10, 9, 52, 150, 158, 21, 49, 75};
-                *offsetOf(materials, "Missing Java terrain buffer.", i, 1) = char(JavaTerrain[int(edited.terrain)]);
-            }
-            if (old.biome != edited.biome) {
-                static constexpr quint8 JavaBiome[]{1, 4, 2, 0, 12, 5, 37, 21, 6};
-                *offsetOf(masks.biomes, "The Java project has no writable biome array for an edited tile.", i, 1) =
-                    char(JavaBiome[int(edited.biome)]);
-            }
-            const auto changed = quint8(old.layers ^ edited.layers);
-            constexpr quint8 supported = quint8(Layer::Lava) | quint8(Layer::Frost) | quint8(Layer::Void);
-            require((changed & ~supported) == 0, "An edited layer cannot be written to the original Java project yet.");
-            if (changed & quint8(Layer::Lava)) { patchBit(masks.lava, i, hasLayer(edited, Layer::Lava)); }
-            if (changed & quint8(Layer::Frost)) { patchBit(masks.frost, i, hasLayer(edited, Layer::Frost)); }
-            if (changed & quint8(Layer::Void)) { patchBit(masks.empty, i, hasLayer(edited, Layer::Void)); }
+    for (auto it = project.dimensions.cbegin(); it != project.dimensions.cend(); ++it) {
+        const auto key = it.key();
+        require(dimensions.contains(key), "The Java project cannot save an added dimension yet.");
+        const auto surface = surfaceOf(*root, key, dimensions.value(key));
+        const auto initial = decode(surface).world;
+        const auto &world = it.value();
+        require(world.bounds == initial.bounds && world.seed == initial.seed && world.seaLevel == initial.seaLevel &&
+                world.name == initial.name, "Changed bounds, generator settings or name cannot be written to this Java dimension yet.");
+        if (world.cells == initial.cells && world.spawn == initial.spawn) { continue; }
+        altered = true;
+        if (surface.key == Overworld && world.spawn != initial.spawn) {
+            const auto *spawn = surface.root->get("spawnPoint");
+            require(spawn && spawn->is("java.awt.Point") && spawn->scalarOffsets.contains("x") &&
+                    spawn->scalarOffsets.contains("y"), "The Java project has no writable spawn point.");
+            qToBigEndian<qint32>(world.spawn.x(), writable + spawn->scalarOffsets.at("x"));
+            qToBigEndian<qint32>(world.spawn.y(), writable + spawn->scalarOffsets.at("y"));
         }
+        qsizetype changedColumns = 0;
+        for (const auto &[origin, tile] : surface.tiles) {
+            const int offset = tile->number("minHeight");
+            const int ceiling = tile->number("maxHeight", 128) > offset ? int(tile->number("maxHeight")) : 128;
+            const bool tall = tile->number("tall");
+            const auto heights = array(*tile, tall ? "tallHeightMap" : "heightMap");
+            const auto waters = array(*tile, tall ? "tallWaterLevel" : "waterLevel");
+            const auto materials = array(*tile, "terrain");
+            bool ignored = false;
+            const auto masks = layers(*tile, ignored);
+            for (int i = 0; i < TileArea; ++i) {
+                const QPoint point = origin + QPoint(i % TileSize, i / TileSize);
+                const auto &old = initial.at(point);
+                const auto &edited = world.at(point);
+                if (old == edited) { continue; }
+                ++changedColumns;
+                require(old.present && edited.present, "The Java project cannot save added or removed chunks yet.");
+                if (old.rawHeight() != edited.rawHeight()) {
+                    const qint64 raw = qint64(edited.rawHeight()) + qint64(MinY - offset) * 256;
+                    require(tall ? raw >= std::numeric_limits<qint32>::min() && raw <= std::numeric_limits<qint32>::max()
+                                 : (edited.height >= offset && edited.height <= ceiling - 1 && raw >= 0 && raw <= 65535),
+                            "An edited column is outside the Java project's raw height range.");
+                    if (tall) { qToBigEndian<qint32>(raw, offsetOf(heights, "Missing Java height buffer.", i * 4, 4)); }
+                    else { qToBigEndian<quint16>(raw, offsetOf(heights, "Missing Java height buffer.", i * 2, 2)); }
+                }
+                if (old.water != edited.water) {
+                    require(edited.water >= offset && edited.water <= ceiling - 1,
+                            "An edited water level is outside the Java project's build height.");
+                    const int raw = edited.water - offset;
+                    if (tall) { qToBigEndian<quint16>(raw, offsetOf(waters, "Missing Java water buffer.", i * 2, 2)); }
+                    else { *offsetOf(waters, "Missing Java water buffer.", i, 1) = char(raw); }
+                }
+                if (old.terrain != edited.terrain) {
+                    static constexpr quint8 JavaTerrain[]{0, 2, 4, 1, 10, 9, 52, 150, 158, 21, 49, 75, 14, 28};
+                    *offsetOf(materials, "Missing Java terrain buffer.", i, 1) = char(JavaTerrain[int(edited.terrain)]);
+                }
+                if (old.biome != edited.biome) {
+                    static constexpr quint8 JavaBiome[]{1, 4, 2, 0, 12, 5, 37, 21, 6, 8, 9};
+                    *offsetOf(masks.biomes, "The Java project has no writable biome array for an edited tile.", i, 1) =
+                        char(JavaBiome[int(edited.biome)]);
+                }
+                const auto changed = quint8(old.layers ^ edited.layers);
+                constexpr quint8 supported = quint8(Layer::Lava) | quint8(Layer::Frost) | quint8(Layer::Void);
+                require((changed & ~supported) == 0, "An edited layer cannot be written to the original Java project yet.");
+                if (changed & quint8(Layer::Lava)) { patchBit(masks.lava, i, hasLayer(edited, Layer::Lava)); }
+                if (changed & quint8(Layer::Frost)) { patchBit(masks.frost, i, hasLayer(edited, Layer::Frost)); }
+                if (changed & quint8(Layer::Void)) { patchBit(masks.empty, i, hasLayer(edited, Layer::Void)); }
+            }
+        }
+        const auto changedInWorld = std::inner_product(world.cells.begin(), world.cells.end(), initial.cells.begin(),
+            qsizetype(0), std::plus{}, [](const Cell &a, const Cell &b) { return a != b; });
+        require(changedColumns == changedInWorld, "The Java project cannot save edits outside existing tiles.");
     }
-    const auto changedInWorld = std::inner_product(world.cells.begin(), world.cells.end(), initial.cells.begin(),
-        qsizetype(0), std::plus{}, [](const Cell &a, const Cell &b) { return a != b; });
-    require(changedColumns == changedInWorld, "The Java project cannot save edits outside existing tiles.");
-    const auto compressed = nbt::zip(data, true);
-    if (file.write(compressed) != compressed.size() || !file.commit()) {
+    const auto compressed = altered ? nbt::zip(data, true) : QByteArray{};
+    const auto output = altered ? QByteArrayView(compressed) : source;
+    if (file.write(output.constData(), output.size()) != output.size() || !file.commit()) {
         throw std::runtime_error(file.errorString().toStdString());
     }
 }

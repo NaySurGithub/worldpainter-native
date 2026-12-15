@@ -3,11 +3,13 @@
 #include "java_random.h"
 
 #include <QImage>
+#include <QMap>
 #include <QPoint>
 #include <QRect>
 #include <QString>
 #include <QUndoStack>
 #include <QVector>
+#include <compare>
 #include <limits>
 #include <unordered_map>
 
@@ -18,8 +20,8 @@ inline constexpr int MaxY = 319;
 inline constexpr int MinExtent = 16;
 inline constexpr int MaxExtent = 4096;
 
-enum class Terrain : quint8 { Grass, Sand, Stone, Dirt, Gravel, Snow, Terracotta, Deepslate, Mud, Beach, CoarseDirt, StoneMix, Count };
-enum class Biome : quint8 { Plains, Forest, Desert, Ocean, SnowyPlains, Taiga, Badlands, Jungle, Swamp, Count };
+enum class Terrain : quint8 { Grass, Sand, Stone, Dirt, Gravel, Snow, Terracotta, Deepslate, Mud, Beach, CoarseDirt, StoneMix, Netherrack, EndStone, Count };
+enum class Biome : quint8 { Plains, Forest, Desert, Ocean, SnowyPlains, Taiga, Badlands, Jungle, Swamp, NetherWastes, TheEnd, Count };
 enum class Layer : quint8 { Trees = 1, Snow = 2, Frost = 4, Sand = 8, Void = 16, Lava = 32 };
 enum class Tool { Raise, Lower, Smooth, Flatten, Ridge, Erode, Paint, Biome, Layer, Flood, Drain, Pick, Spawn, Pan };
 enum class BrushShape { Soft, Hard, Square };
@@ -69,6 +71,25 @@ struct World {
     bool contains(QPoint point) const;
 };
 
+struct DimensionKey {
+    enum class Role : quint8 { Detail, Master, CaveFloor, FloatingFloor };
+    int id = 0;
+    Role role = Role::Detail;
+    bool inverted = false;
+    int layer = 0;
+    auto operator<=>(const DimensionKey &) const = default;
+};
+
+inline constexpr DimensionKey Overworld{};
+inline constexpr DimensionKey Nether{.id = 1};
+inline constexpr DimensionKey End{.id = 2};
+
+struct Project {
+    QMap<DimensionKey, World> dimensions;
+};
+
+QString dimensionName(DimensionKey key);
+
 class Document : public QObject {
     Q_OBJECT
 public:
@@ -77,6 +98,12 @@ public:
     const World &world() const { return world_; }
     QUndoStack &history() { return history_; }
     void replace(World world);
+    void replace(Project project);
+    Project project() const;
+    QList<DimensionKey> dimensions() const;
+    DimensionKey activeDimension() const { return active_; }
+    void setActiveDimension(DimensionKey key);
+    void addDimension(DimensionKey key, World world);
     void beginStroke(const Brush &brush, QPointF point, bool inverted, float pressure = 1);
     void moveStroke(QPointF point, float pressure = 1);
     void tickStroke();
@@ -89,17 +116,22 @@ signals:
     void reset();
     void changed(QRect area);
     void spawnChanged();
+    void dimensionsChanged();
 
 private:
     friend class StrokeCommand;
     friend class SpawnCommand;
     friend class ResizeCommand;
+    friend class AddDimensionCommand;
     void applyStamp(QPointF point);
     void flood(QPoint point);
     void erode(QPoint point);
     void changeCell(QPoint point, const Cell &next, QRect &dirty);
+    World &worldFor(DimensionKey key);
 
     World world_;
+    QMap<DimensionKey, World> inactive_;
+    DimensionKey active_;
     QUndoStack history_;
     Brush brush_;
     std::unordered_map<qsizetype, Cell> original_;
@@ -126,6 +158,8 @@ World readHeightMap(const QString &path, QString name, int minY, int maxY, int s
 void writeHeightMap(const World &world, const QString &path);
 World readProject(const QString &path);
 void writeProject(const World &world, const QString &path);
+Project readWorkspace(const QString &path);
+void writeWorkspace(const Project &project, const QString &path);
 quint32 locationHash(int x, int z, quint64 seed);
 
 } // namespace wp

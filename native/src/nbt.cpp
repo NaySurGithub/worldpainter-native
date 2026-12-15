@@ -96,7 +96,12 @@ private:
                 if (value.keyOrder.isEmpty()) {
                     for (const auto &[name, child] : value.fields) { tag(name, child); }
                 } else {
-                    for (const auto &name : value.keyOrder) { tag(name, value.fields.at(name)); }
+                    for (const auto &name : value.keyOrder) {
+                        if (const auto child = value.fields.find(name); child != value.fields.end()) { tag(name, child->second); }
+                    }
+                    for (const auto &[name, child] : value.fields) {
+                        if (!value.keyOrder.contains(name)) { tag(name, child); }
+                    }
                 }
                 scalar(quint8(0));
                 break;
@@ -168,6 +173,7 @@ private:
             case Type::Compound:
                 for (auto child = this->type(); child != Type::End; child = this->type()) {
                     auto name = text();
+                    if (!result.fields.contains(name)) { result.keyOrder.push_back(name); }
                     result.fields.insert_or_assign(std::move(name), payload(child, depth + 1));
                 }
                 break;

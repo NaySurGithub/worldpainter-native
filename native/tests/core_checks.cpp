@@ -20,6 +20,24 @@ int main(int argc, char **argv) {
     QCoreApplication app(argc, argv);
     try {
         using namespace wp;
+        const auto arguments = app.arguments();
+        if (arguments.size() >= 3 && arguments[1] == "--check-reference-imports") {
+            for (const auto &path : arguments.mid(2)) {
+                if (path.endsWith(".world")) {
+                    const auto file = readLegacyWorld(path);
+                    require(file.otherDimensions.contains(Nether) &&
+                            file.otherDimensions.constFind(Nether)->at({-64, 64}).terrain == Terrain::Netherrack,
+                            "upstream Nether world import");
+                } else {
+                    const auto imported = importAnvil(path);
+                    require(imported.name == "Controlled Flat" && imported.seed == 123 && imported.spawn == QPoint(64, 64) &&
+                            imported.at({12, 12}).height == 58 && imported.at({12, 12}).terrain == Terrain::Stone,
+                            "upstream legacy Minecraft export import");
+                }
+                std::cout << "Read reference " << path.toStdString() << '\n';
+            }
+            return 0;
+        }
         QTemporaryDir temporary;
         require(temporary.isValid(), "temporary directory");
         QDir dir(temporary.path());
@@ -82,6 +100,48 @@ int main(int argc, char **argv) {
         require(imported26.name == world.name && imported26.seed == world.seed && imported26.bounds == world.bounds &&
                 imported26.spawn == world.spawn && imported26.at({16, 16}).terrain == Terrain::Terracotta,
                 "Java Edition 26.1 metadata and terrain round trip");
+        Document dimensional;
+        dimensional.replace(world);
+        auto nether = generate(world.name, QRect(-16, -16, 32, 32), world.seed, 31, Landscape::Flat);
+        for (auto &cell : nether.cells) { cell.terrain = Terrain::Netherrack; cell.biome = Biome::NetherWastes; }
+        dimensional.addDimension(Nether, nether);
+        require(dimensional.activeDimension() == Nether, "new dimension is selected");
+        dimensional.applyBrush(brush, {0, 0});
+        const auto raisedNether = dimensional.world().at({0, 0});
+        dimensional.setActiveDimension(Overworld);
+        dimensional.history().undo();
+        require(dimensional.project().dimensions.value(Nether).at({0, 0}) == nether.at({0, 0}),
+                "undo edits in a background dimension");
+        dimensional.history().redo();
+        require(dimensional.project().dimensions.value(Nether).at({0, 0}) == raisedNether,
+                "redo edits in a background dimension");
+        const auto workspace = dir.filePath("dimensions.wpnative");
+        writeWorkspace(dimensional.project(), workspace);
+        const auto loadedWorkspace = readWorkspace(workspace);
+        require(loadedWorkspace.dimensions.size() == 2 && loadedWorkspace.dimensions.value(Nether).at({0, 0}) == raisedNether,
+                "native workspace dimension round trip");
+        const auto multidimensional = dir.filePath("minecraft-dimensions");
+        exportAnvil(loadedWorkspace, multidimensional, {.edition = ExportSettings::Edition::Java261});
+        const auto minecraftDimensions = importAnvilProject(multidimensional);
+        require(minecraftDimensions.dimensions.size() == 2 &&
+                minecraftDimensions.dimensions.value(Nether).at({0, 0}).terrain == Terrain::Netherrack &&
+                minecraftDimensions.dimensions.value(Nether).at({0, 0}).biome == Biome::NetherWastes,
+                "Minecraft Nether terrain and biome round trip");
+        auto mergedTerrain = importAnvilProject(minecraft);
+        auto &changedCell = mergedTerrain.dimensions[Overworld].at({18, 20});
+        changedCell.height = 72;
+        changedCell.terrain = Terrain::Sand;
+        const auto mergeTarget = dir.filePath("merged");
+        const auto edits = mergeAnvil(mergedTerrain, minecraft, mergeTarget);
+        require(edits.changedChunks == 1 && edits.changedRegions == 1, "merge edits only a single chunk");
+        const auto afterMerge = importAnvil(mergeTarget);
+        require(afterMerge.at({18, 20}).height == 72 && afterMerge.at({18, 20}).terrain == Terrain::Sand,
+                "merged terrain round trip");
+        require(importAnvil(minecraft).at({18, 20}).height != 72, "merge preserves source world");
+        QFile oldRegion(QDir(minecraft).filePath("region/r.-1.-1.mca"));
+        QFile newRegion(QDir(mergeTarget).filePath("region/r.-1.-1.mca"));
+        require(oldRegion.open(QIODevice::ReadOnly) && newRegion.open(QIODevice::ReadOnly) &&
+                oldRegion.readAll() == newRegion.readAll(), "merge preserves untouched region bytes");
         bool cancelled = false;
         const auto cancelPath = dir.filePath("cancelled");
         try { exportAnvil(world, cancelPath, {}, [](int) { return false; }); }

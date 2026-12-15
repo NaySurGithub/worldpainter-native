@@ -32,6 +32,7 @@
 #include <QRandomGenerator>
 #include <QScrollArea>
 #include <QShortcut>
+#include <QSignalBlocker>
 #include <QSlider>
 #include <QSpinBox>
 #include <QStackedWidget>
@@ -149,6 +150,14 @@ QString safeFolderName(QString name) {
 
 } // namespace
 
+Editor::Result::Result(World world, QString title, bool notice)
+    : Result(Project{{{Overworld, std::move(world)}}}, std::move(title), notice) {}
+
+Editor::Result::Result(Project workspace, QString title, bool notice, QByteArray source)
+    : project(std::move(workspace)), message(std::move(title)), explain(notice), legacySource(std::move(source)) {}
+
+Editor::Result::Result(std::nullopt_t, QString title, bool notice) : message(std::move(title)), explain(notice) {}
+
 Editor::Editor(QWidget *parent) : QMainWindow(parent), document_(this), canvas_(new Canvas(document_)) {
     setObjectName("Editor");
     setMinimumSize(1010, 620);
@@ -157,6 +166,7 @@ Editor::Editor(QWidget *parent) : QMainWindow(parent), document_(this), canvas_(
     buildMenus();
     connect(&document_.history(), &QUndoStack::cleanChanged, this, &Editor::updateDocumentLabels);
     connect(&document_, &Document::reset, this, &Editor::updateDocumentLabels);
+    connect(&document_, &Document::dimensionsChanged, this, &Editor::updateDimensionChoices);
     adopt(generate("Alder Coast", QRect(-256, -256, 512, 512), 4242, 62, Landscape::Archipelago));
     selectTool(Tool::Raise);
 }
@@ -216,6 +226,14 @@ QWidget *Editor::buildHeader() {
     file->addWidget(worldName_);
     file->addWidget(worldSize_);
     layout->addLayout(file);
+    layout->addSpacing(14);
+    dimensions_ = new QComboBox;
+    dimensions_->setMinimumWidth(118);
+    dimensions_->setToolTip("Switch the dimension shown in the editor");
+    layout->addWidget(dimensions_);
+    connect(dimensions_, &QComboBox::activated, this, [this](int index) {
+        if (index >= 0 && index < dimensionKeys_.size()) { document_.setActiveDimension(dimensionKeys_[index]); }
+    });
     layout->addStretch();
     auto *undo = new QPushButton("↶");
     undo->setFixedWidth(35);
@@ -461,8 +479,9 @@ void Editor::buildMenus() {
     legacySave_->setEnabled(false);
     file->addSeparator();
     file->addAction("Import height map…", this, &Editor::importHeight);
-    file->addAction("Import Minecraft Overworld…", this, &Editor::importMinecraft);
+    file->addAction("Import Minecraft world…", this, &Editor::importMinecraft);
     file->addAction("Export to Minecraft…", QKeySequence(QStringLiteral("Ctrl+E")), this, &Editor::exportMinecraft);
+    file->addAction("Merge terrain into a Minecraft copy…", this, &Editor::mergeMinecraft);
     file->addAction("Export 16-bit height map…", this, &Editor::exportHeight);
     file->addSeparator();
     file->addAction("Close", QKeySequence::Close, this, &QWidget::close);
@@ -474,7 +493,8 @@ void Editor::buildMenus() {
     edit->addAction(undo);
     edit->addAction(redo);
     edit->addSeparator();
-    edit->addAction("Resize world…", this, &Editor::resizeWorld);
+    edit->addAction("Resize dimension…", this, &Editor::resizeWorld);
+    edit->addAction("Add dimension…", this, &Editor::newDimension);
     auto *view = menuBar()->addMenu("&View");
     view->addAction("3D terrain preview", this, &Editor::openRelief);
     view->addAction("Fit world", QKeySequence(QStringLiteral("Ctrl+0")), canvas_, &Canvas::fitWorld);
@@ -508,20 +528,90 @@ void Editor::selectTool(Tool tool) {
     paintPages_->setCurrentIndex(page);
 }
 
-void Editor::adopt(World world, QString path, QByteArray legacySource) {
+void Editor::adopt(World world, QString path) {
+    adopt(Project{{{Overworld, std::move(world)}}}, std::move(path));
+}
+
+void Editor::adopt(Project project, QString path, QByteArray legacySource) {
     projectPath_ = std::move(path);
     legacySource_ = std::move(legacySource);
     legacySave_->setEnabled(!legacySource_.isEmpty());
-    document_.replace(std::move(world));
+    document_.replace(std::move(project));
     canvas_->setFocus();
+}
+
+void Editor::updateDimensionChoices() {
+    const QSignalBlocker blocker(dimensions_);
+    dimensionKeys_ = document_.dimensions();
+    dimensions_->clear();
+    for (const auto key : dimensionKeys_) { dimensions_->addItem(dimensionName(key)); }
+    dimensions_->setCurrentIndex(int(dimensionKeys_.indexOf(document_.activeDimension())));
 }
 
 void Editor::updateDocumentLabels() {
     const auto &world = document_.world();
     const auto mark = document_.history().isClean() ? QString{} : QStringLiteral("  •");
     worldName_->setText(world.name + mark);
-    worldSize_->setText(QStringLiteral("%1 × %2 blocks  ·  Overworld").arg(world.bounds.width()).arg(world.bounds.height()));
+    worldSize_->setText(QStringLiteral("%1 × %2 blocks").arg(world.bounds.width()).arg(world.bounds.height()));
     setWindowTitle(world.name + mark + QStringLiteral(" — WorldPainter Native"));
+    {
+        const QSignalBlocker blocker(dimensions_);
+        dimensions_->setCurrentIndex(int(dimensionKeys_.indexOf(document_.activeDimension())));
+    }
+    const bool spawnEditable = document_.activeDimension() == Overworld;
+    tools_->button(int(Tool::Spawn))->setEnabled(spawnEditable);
+    if (!spawnEditable && canvas_->brush().tool == Tool::Spawn) { selectTool(Tool::Pan); }
+}
+
+void Editor::newDimension() {
+    const auto existing = document_.dimensions();
+    QList<DimensionKey> choices;
+    for (auto key : {Nether, End, DimensionKey{.inverted = true}, DimensionKey{.id = Nether.id, .inverted = true},
+                    DimensionKey{.id = End.id, .inverted = true}}) {
+        if (!existing.contains(key)) { choices.push_back(key); }
+    }
+    if (choices.isEmpty()) { showError("All supported detail dimensions and ceilings already exist."); return; }
+    QDialog dialog(this);
+    auto *layout = form(dialog, "Add dimension");
+    auto *select = new QComboBox(&dialog);
+    for (const auto key : choices) { select->addItem(dimensionName(key)); }
+    layout->addRow("Dimension", select);
+    if (!accept(dialog, layout, "Add dimension")) { return; }
+    const auto key = choices.at(select->currentIndex());
+    const auto &current = document_.world();
+    try {
+        World world;
+        if (key.id == Nether.id) {
+            world = generate(current.name, current.bounds, current.seed, 31, Landscape::Hills);
+            for (auto &cell : world.cells) {
+                cell.terrain = Terrain::Netherrack;
+                cell.biome = Biome::NetherWastes;
+                if (cell.water > cell.height) { cell.layers = quint8(Layer::Lava); }
+            }
+        } else if (key.id == End.id) {
+            world = generate(current.name, current.bounds, current.seed, 58, Landscape::Archipelago);
+            for (auto &cell : world.cells) {
+                cell.present = cell.height > 54;
+                cell.terrain = Terrain::EndStone;
+                cell.water = MinY;
+                cell.layers = 0;
+                cell.biome = Biome::TheEnd;
+            }
+        } else {
+            world = generate(current.name, current.bounds, current.seed, 62, Landscape::Flat);
+        }
+        if (key.inverted) {
+            const int highest = key.id == Overworld.id ? MaxY : 255;
+            world.seaLevel = MinY;
+            for (auto &cell : world.cells) {
+                cell.height = std::max(MinY, highest - 8);
+                cell.layers = 0;
+                cell.water = MinY;
+                cell.present = true;
+            }
+        }
+        document_.addDimension(key, std::move(world));
+    } catch (const std::exception &error) { showError(QString::fromUtf8(error.what())); }
 }
 
 bool Editor::confirmDiscard() {
@@ -544,7 +634,7 @@ bool Editor::save(bool choosePath) {
         if (!path.endsWith(".wpnative", Qt::CaseInsensitive)) { path += ".wpnative"; }
     }
     try {
-        writeProject(document_.world(), path);
+        writeWorkspace(document_.project(), path);
         projectPath_ = path;
         document_.history().setClean();
         return true;
@@ -564,12 +654,12 @@ void Editor::saveLegacy() {
     dialog.selectFile(safeFolderName(document_.world().name) + ".world");
     if (dialog.exec() != QDialog::Accepted) { return; }
     const auto path = dialog.selectedFiles().first();
-    const auto world = document_.world();
+    const auto project = document_.project();
     const auto original = legacySource_;
-    runTask("Writing Java WorldPainter project", [world, original, path](const Progress &) {
-        writeLegacyCopy(original, world, path);
+    runTask("Writing Java WorldPainter project", [project, original, path](const Progress &) {
+        writeLegacyCopy(original, project, path);
         return Result{std::nullopt, QStringLiteral("Java WorldPainter copy saved to\n%1").arg(path), true};
-    });
+    }, false);
 }
 
 void Editor::chooseOpen() {
@@ -585,15 +675,17 @@ bool Editor::open(const QString &path) {
             auto result = readLegacyWorld(path);
             QString message;
             if (result.skippedDimensions || result.convertedLayers || result.convertedMaterials) {
-                message = "This import preserves Overworld elevation and water. Some source materials or layers "
-                          "were converted or omitted, and other dimensions were omitted.";
+                message = "Supported dimensions are editable. Some source materials or layers were converted or omitted.";
+                if (result.skippedDimensions) {
+                    message += QStringLiteral(" %1 dimension(s) could not be opened.").arg(result.skippedDimensions);
+                }
             }
-            return Result{std::move(result.world), message, true, std::move(result.sourceBytes)};
+            return Result{result.project(), message, true, std::move(result.sourceBytes)};
         });
         return true;
     }
     try {
-        adopt(readProject(path), path);
+        adopt(readWorkspace(path), path);
         return true;
     } catch (const std::exception &error) {
         showError(QString::fromUtf8(error.what()));
@@ -702,8 +794,8 @@ void Editor::importMinecraft() {
     const QString path = QFileDialog::getExistingDirectory(this, "Choose a Minecraft save folder");
     if (path.isEmpty()) { return; }
     QDialog dialog(this);
-    auto *layout = form(dialog, "Import Minecraft Overworld");
-    auto *crop = new QCheckBox("Import a selected rectangle", &dialog);
+    auto *layout = form(dialog, "Import Minecraft world");
+    auto *crop = new QCheckBox("Import the same selected rectangle in each dimension", &dialog);
     auto *x = integer(-29995904, 29995904, -256, &dialog);
     auto *z = integer(-29995904, 29995904, -256, &dialog);
     auto *w = integer(MinExtent, MaxExtent, 512, &dialog);
@@ -720,7 +812,7 @@ void Editor::importMinecraft() {
     if (!accept(dialog, layout, "Import terrain")) { return; }
     const QRect selection = crop->isChecked() ? QRect(x->value(), z->value(), w->value(), h->value()) : QRect{};
     runTask("Reading Minecraft regions", [=](const Progress &progress) {
-        return Result{importAnvil(path, selection, progress), {}};
+        return Result{importAnvilProject(path, selection, progress), {}, false};
     });
 }
 
@@ -739,6 +831,12 @@ void Editor::exportMinecraft() {
     auto *commands = new QCheckBox("Enable commands", &dialog);
     auto *structures = new QCheckBox("Generate structures beyond painted chunks", &dialog);
     auto *starter = new QCheckBox("Place a starter chest near spawn", &dialog);
+    auto *compatible = new QCheckBox("Use WorldPainter terrain-only encoding", &dialog);
+    auto *subsurface = new QComboBox(&dialog);
+    subsurface->addItems({"Stone and deepslate", "Stone"});
+    connect(compatible, &QCheckBox::toggled, &dialog, [=](bool enabled) {
+        if (enabled) { subsurface->setCurrentIndex(1); }
+    });
     commands->setChecked(true);
     layout->addRow("New folder name", title);
     layout->addRow("Minecraft version", edition);
@@ -746,15 +844,40 @@ void Editor::exportMinecraft() {
     layout->addRow(commands);
     layout->addRow(structures);
     layout->addRow(starter);
+    layout->addRow("Subsurface", subsurface);
+    layout->addRow(compatible);
     if (!accept(dialog, layout, "Export world")) { return; }
     const auto path = QDir(folder).filePath(safeFolderName(title->text()));
     const ExportSettings options{.mode = ExportSettings::Mode(mode->currentIndex()), .structures = structures->isChecked(),
                                  .allowCommands = commands->isChecked(), .edition = ExportSettings::Edition(edition->currentIndex()),
+                                 .layout = compatible->isChecked() ? ExportSettings::Layout::WorldPainter
+                                                                   : ExportSettings::Layout::ModernAnvil,
+                                 .subsurface = ExportSettings::Subsurface(subsurface->currentIndex()),
                                  .starterChest = starter->isChecked()};
-    const World world = document_.world();
-    runTask("Exporting Minecraft regions", [world, path, options](const Progress &progress) {
-        exportAnvil(world, path, options, progress);
+    const auto project = document_.project();
+    runTask("Exporting Minecraft regions", [project, path, options](const Progress &progress) {
+        exportAnvil(project, path, options, progress);
         return Result{std::nullopt, QStringLiteral("Minecraft save exported to\n%1").arg(path), true};
+    });
+}
+
+void Editor::mergeMinecraft() {
+    if (busy_) { return; }
+    const auto source = QFileDialog::getExistingDirectory(this, "Choose the existing Minecraft save");
+    if (source.isEmpty()) { return; }
+    const auto parent = QFileDialog::getExistingDirectory(this, "Choose where to place the merged copy", QFileInfo(source).dir().path());
+    if (parent.isEmpty()) { return; }
+    QDialog dialog(this);
+    auto *layout = form(dialog, "Merge terrain");
+    auto *name = new QLineEdit(safeFolderName(QFileInfo(source).fileName() + " (Merged)"), &dialog);
+    layout->addRow("New folder name", name);
+    if (!accept(dialog, layout, "Make merged copy")) { return; }
+    const auto target = QDir(parent).filePath(safeFolderName(name->text()));
+    const auto project = document_.project();
+    runTask("Merging edited terrain", [project, source, target](const Progress &progress) {
+        const auto result = mergeAnvil(project, source, target, progress);
+        return Result{std::nullopt, QStringLiteral("Merged %1 chunk(s) across %2 region file(s).\n%3")
+            .arg(result.changedChunks).arg(result.changedRegions).arg(target), true};
     });
 }
 
@@ -767,7 +890,7 @@ void Editor::exportHeight() {
     runTask("Exporting height map", [world, path](const Progress &) {
         writeHeightMap(world, path);
         return Result{std::nullopt, QStringLiteral("Height map exported to\n%1").arg(path), true};
-    });
+    }, false);
 }
 
 void Editor::resizeWorld() {
@@ -802,10 +925,12 @@ void Editor::openMcp() {
     mcp_->activateWindow();
 }
 
-void Editor::runTask(QString title, Task task) {
+void Editor::runTask(QString title, Task task, bool cancellable) {
     if (busy_) { return; }
     busy_ = true;
-    auto *dialog = new QProgressDialog(std::move(title), "Cancel", 0, 100, this);
+    auto *dialog = new QProgressDialog(std::move(title), cancellable ? QStringLiteral("Cancel") : QString{},
+                                       0, cancellable ? 100 : 0, this);
+    if (!cancellable) { dialog->setCancelButton(nullptr); }
     dialog->setMinimumDuration(350);
     dialog->setWindowModality(Qt::WindowModal);
     dialog->setAutoClose(false);
@@ -815,7 +940,9 @@ void Editor::runTask(QString title, Task task) {
     const auto state = std::make_shared<State>();
     connect(dialog, &QProgressDialog::canceled, this, [state] { state->cancelled = true; });
     auto *timer = new QTimer(dialog);
-    connect(timer, &QTimer::timeout, dialog, [dialog, state] { if (!state->cancelled) { dialog->setValue(state->percent); } });
+    connect(timer, &QTimer::timeout, dialog, [dialog, state, cancellable] {
+        if (cancellable && !state->cancelled) { dialog->setValue(state->percent); }
+    });
     timer->start(60);
     struct Job { Result result; QString error; };
     auto *watcher = new QFutureWatcher<Job>(dialog);
@@ -826,7 +953,7 @@ void Editor::runTask(QString title, Task task) {
         dialog->deleteLater();
         if (cancelled) { return; }
         if (!job.error.isEmpty()) { showError(job.error); return; }
-        if (job.result.world) { adopt(std::move(*job.result.world), {}, std::move(job.result.legacySource)); }
+        if (job.result.project) { adopt(std::move(*job.result.project), {}, std::move(job.result.legacySource)); }
         if (job.result.explain && !job.result.message.isEmpty()) {
             QMessageBox::information(this, "WorldPainter Native", job.result.message);
         }

@@ -46,7 +46,8 @@ public final class ExportReference {
         try (var out = new GZIPOutputStream(Files.newOutputStream(path))) { out.write(level); }
         Files.write(world.resolve("session.lock"), ByteBuffer.allocate(8).putLong(FIXED_TIME).array());
         final Path modern = world.resolve("dimensions/minecraft/overworld/region/r.0.0.mca");
-        final Path region = Files.isRegularFile(modern) ? modern : world.resolve("region/r.0.0.mca");
+        final Path anvil = world.resolve("region/r.0.0.mca");
+        final Path region = Files.isRegularFile(modern) ? modern : Files.isRegularFile(anvil) ? anvil : world.resolve("region/r.0.0.mcr");
         try (var file = new RandomAccessFile(region.toFile(), "rw")) {
             for (int slot = 0; slot < 1024; slot++) {
                 file.seek(4L * slot);
@@ -58,7 +59,14 @@ public final class ExportReference {
         }
     }
     public static void main(String[] args) throws Exception {
-        final var platform = args[0].equals("controlled26") ? DefaultPlugin.JAVA_ANVIL_26_1 : DefaultPlugin.JAVA_ANVIL_1_21_11;
+        final var platform = switch (args[0]) {
+            case "controlled26" -> DefaultPlugin.JAVA_ANVIL_26_1;
+            case "controlledRegion" -> DefaultPlugin.JAVA_MCREGION;
+            case "controlled12" -> DefaultPlugin.JAVA_ANVIL;
+            case "controlled15" -> DefaultPlugin.JAVA_ANVIL_1_15;
+            case "controlled17" -> DefaultPlugin.JAVA_ANVIL_1_17;
+            default -> DefaultPlugin.JAVA_ANVIL_1_21_11;
+        };
         Configuration.setInstance(new Configuration());
         WPPluginManager.initialise(UUID.fromString("315a64a1-1458-4b13-8a01-f4d95eae057c"), WPContext.INSTANCE);
         if (args[0].equals("read-world")) {
@@ -88,9 +96,13 @@ public final class ExportReference {
         }
         final boolean controlled = args[0].startsWith("controlled");
         final File folder = Files.createDirectories(Path.of(args[1])).toFile();
+        final boolean legacy = platform == DefaultPlugin.JAVA_MCREGION || platform == DefaultPlugin.JAVA_ANVIL
+                || platform == DefaultPlugin.JAVA_ANVIL_1_15 || platform == DefaultPlugin.JAVA_ANVIL_1_17;
+        final int minHeight = legacy ? 0 : -64;
+        final int maxHeight = platform == DefaultPlugin.JAVA_MCREGION ? 128 : legacy ? 256 : 320;
         final var factory = TileFactoryFactory.createFlatTileFactory(123L, Terrain.STONE,
-                -64, 320, 58, controlled ? -64 : 62, false, false);
-        if (controlled) { factory.setTheme(SimpleTheme.createSingleTerrain(Terrain.STONE, -64, 320, -64)); }
+                minHeight, maxHeight, 58, controlled ? minHeight : 62, false, false);
+        if (controlled) { factory.setTheme(SimpleTheme.createSingleTerrain(Terrain.STONE, minHeight, maxHeight, minHeight)); }
         final var world = new World2(platform, 123L, factory);
         world.setName(controlled ? "Controlled Flat" : "Reference Flat");
         world.setSpawnPoint(new Point(64, 64));
@@ -100,7 +112,15 @@ public final class ExportReference {
         surface.setTopLayerMinDepth(3);
         surface.setTopLayerVariation(0);
         surface.addTile(factory.createTile(0, 0));
+        if (args[0].equals("dimensions")) {
+            final var netherFactory = TileFactoryFactory.createFlatTileFactory(123L, Terrain.NETHERRACK,
+                    0, 256, 45, 31, true, false);
+            final var nether = new Dimension(world, "Nether", 123L, netherFactory, Dimension.Anchor.NETHER_DETAIL);
+            nether.addTile(netherFactory.createTile(-1, 0));
+            world.addDimension(nether);
+        }
         new WorldIO(world).save(new FileOutputStream(new File(folder, world.getName() + ".world")));
+        if (args[0].equals("dimensions")) { return; }
         final var flags = controlled ? new WorldExportSettings(null, null, Set.of(WorldExportSettings.Step.RESOURCES,
                 WorldExportSettings.Step.CAVES, WorldExportSettings.Step.LIGHTING, WorldExportSettings.Step.LEAVES))
                 : WorldExportSettings.EXPORT_EVERYTHING;

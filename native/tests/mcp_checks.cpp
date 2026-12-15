@@ -177,7 +177,7 @@ void McpChecks::nativeServer() {
     QSignalSpy errors(&client, &wp::McpClient::error);
     client.connectLocal(paths.at(1), {"--mcp", "--project", project, "--export", destination});
     QTRY_VERIFY_WITH_TIMEOUT(tools.size() >= 2, 4000);
-    QCOMPARE(tools.last().first().toJsonArray().size(), 7);
+    QCOMPARE(tools.last().first().toJsonArray().size(), 8);
     client.callTool("terrain_sample", {{"x", 0}, {"z", 0}});
     QTRY_COMPARE_WITH_TIMEOUT(result.size(), 1, 4000);
     const auto getLast = [&] { return result.last().first().toJsonObject(); };

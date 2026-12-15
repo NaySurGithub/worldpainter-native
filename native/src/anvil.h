@@ -25,6 +25,15 @@ struct ExportSettings {
 using Progress = std::function<bool(int percent)>;
 void exportAnvil(const World &world, const QString &destination, const ExportSettings &settings = {},
                  const Progress &progress = {});
+void exportAnvil(const Project &project, const QString &destination, const ExportSettings &settings = {},
+                 const Progress &progress = {});
+struct MergeResult {
+    int changedChunks = 0;
+    int changedRegions = 0;
+};
+MergeResult mergeAnvil(const Project &project, const QString &source, const QString &destination,
+                       const Progress &progress = {});
+Project importAnvilProject(const QString &directory, QRect selection = {}, const Progress &progress = {});
 World importAnvil(const QString &directory, QRect selection = {}, const Progress &progress = {});
 
 } // namespace wp

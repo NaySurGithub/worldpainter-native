@@ -73,8 +73,8 @@ public:
         if (!target_.isEmpty()) {
             version_ = fingerprint(target_);
             if (!version_.isEmpty()) {
-                document_.replace(target_.endsWith(".world", Qt::CaseInsensitive) ? readLegacyWorld(target_).world
-                                                                                 : readProject(target_));
+                document_.replace(target_.endsWith(".world", Qt::CaseInsensitive) ? readLegacyWorld(target_).project()
+                                                                                 : readWorkspace(target_));
                 return;
             }
         }
@@ -148,6 +148,9 @@ private:
                         {"strength", integerSchema(1, 100)}, {"tool", QJsonObject{{"type", "string"}, {"enum", QJsonArray{
                              "raise", "lower", "smooth", "flatten", "erode", "flood", "lava", "sponge"}}}},
                         {"invert", QJsonObject{{"type", "boolean"}}}}, {"x", "z", "tool"}), false),
+            tool("dimension_select", "Switch to a playable dimension in the open project.",
+                schema({{"dimension", QJsonObject{{"type", "string"}, {"enum", QJsonArray{"overworld", "nether", "end"}}}}},
+                       {"dimension"}), false),
             tool("terrain_undo", "Undo the most recent terrain edit in this MCP session.", schema(), false),
             tool("terrain_redo", "Redo the most recently undone terrain edit in this MCP session.", schema(), false)
         };
@@ -159,11 +162,23 @@ private:
     QJsonObject call(const QString &tool, const QJsonObject &arguments) {
         const auto &world = document_.world();
         if (tool == "world_info") {
+            QJsonArray dimensions;
+            for (const auto key : document_.dimensions()) { dimensions.append(dimensionName(key)); }
             return {{"name", world.name}, {"seed", QString::number(world.seed)}, {"seaLevel", world.seaLevel},
+                {"dimension", dimensionName(document_.activeDimension())}, {"dimensions", dimensions},
                 {"bounds", QJsonObject{{"x", world.bounds.x()}, {"z", world.bounds.y()},
                                        {"width", world.bounds.width()}, {"length", world.bounds.height()}}},
                 {"spawn", QJsonObject{{"x", world.spawn.x()}, {"z", world.spawn.y()}}},
                 {"modified", !document_.history().isClean()}};
+        }
+        if (tool == "dimension_select") {
+            static const QHash<QString, DimensionKey> keys{{"overworld", Overworld}, {"nether", Nether}, {"end", End}};
+            const auto dimension = arguments.value("dimension").toString();
+            if (!keys.contains(dimension) || !document_.dimensions().contains(keys.value(dimension))) {
+                throw std::invalid_argument("This project does not contain the requested playable dimension.");
+            }
+            document_.setActiveDimension(keys.value(dimension));
+            return {{"dimension", dimensionName(document_.activeDimension())}};
         }
         if (tool == "terrain_sample") {
             const auto point = location(arguments);
@@ -200,13 +215,13 @@ private:
             QLockFile lock(target_ + ".mcp.lock");
             if (!lock.tryLock(0)) { throw std::runtime_error("Another MCP process is saving this project."); }
             if (fingerprint(target_) != version_) { throw std::runtime_error("The project file changed after it was opened. Restart this MCP session to load it."); }
-            writeProject(world, target_);
+            writeWorkspace(document_.project(), target_);
             version_ = fingerprint(target_);
             document_.history().setClean();
             return {{"path", target_}};
         }
         if (tool == "minecraft_export" && !exportTarget_.isEmpty()) {
-            exportAnvil(world, exportTarget_);
+            exportAnvil(document_.project(), exportTarget_);
             return {{"path", exportTarget_}};
         }
         throw std::invalid_argument("Unknown or unavailable tool.");

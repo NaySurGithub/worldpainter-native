@@ -30,7 +30,11 @@ protected:
 
 private:
     struct Result {
-        std::optional<World> world;
+        Result() = default;
+        Result(World world, QString message, bool explain = false);
+        Result(Project project, QString message, bool explain, QByteArray source = {});
+        Result(std::nullopt_t, QString message, bool explain);
+        std::optional<Project> project;
         QString message;
         bool explain = false;
         QByteArray legacySource;
@@ -44,8 +48,11 @@ private:
     QWidget *buildInspector();
     QWidget *buildFooter();
     void selectTool(Tool tool);
-    void adopt(World world, QString path = {}, QByteArray legacySource = {});
+    void adopt(World world, QString path = {});
+    void adopt(Project project, QString path, QByteArray legacySource = {});
     void updateDocumentLabels();
+    void updateDimensionChoices();
+    void newDimension();
     bool confirmDiscard();
     bool save(bool choosePath = false);
     void saveLegacy();
@@ -54,17 +61,20 @@ private:
     void importHeight();
     void importMinecraft();
     void exportMinecraft();
+    void mergeMinecraft();
     void exportHeight();
     void resizeWorld();
     void openMcp();
     void openRelief();
-    void runTask(QString title, Task task);
+    void runTask(QString title, Task task, bool cancellable = true);
     void showError(const QString &text);
 
     Document document_;
     Canvas *canvas_;
     QButtonGroup *tools_ = nullptr;
     QComboBox *materials_ = nullptr;
+    QComboBox *dimensions_ = nullptr;
+    QList<DimensionKey> dimensionKeys_;
     QStackedWidget *paintPages_ = nullptr;
     QLabel *worldName_ = nullptr;
     QLabel *worldSize_ = nullptr;

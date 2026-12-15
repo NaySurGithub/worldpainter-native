@@ -20,9 +20,11 @@ On Linux or Windows, use the same CMake configure and build steps with `CMAKE_PR
 
 - **File → New world** offers the ported WorldPainter noise and flat factories and three native landscape presets. WorldPainter tile factories use 128-block tiles.
 - Sculpt height, smooth slopes, flatten terrain, paint materials and biomes, place layers, control water or lava, and set spawn. Each stroke is one undo operation. Space plus drag pans, and the wheel zooms around the pointer. The 3D preview supports orbiting and PNG snapshots.
-- Open native `.wpnative` projects and import gzip `.world` projects. Java project import displays the Overworld and converts materials and layers outside the current editor palette. **Save Java WorldPainter copy** preserves untouched serialized data and writes edits that fit existing Java tile arrays. Some newly painted layers and added or removed tiles still require a native save.
+- Open native `.wpnative` projects and import gzip `.world` projects. Java project import opens supported dimensions and converts materials and layers outside the current editor palette. **Save Java WorldPainter copy** preserves untouched serialized data and writes edits that fit existing Java tile arrays. Some newly painted layers and added or removed tiles still require a native save.
 - Import grayscale height maps or export 16-bit PNG. The exported PNG uses the full Overworld elevation range of −64 to 319.
-- Import the generated terrain of a Minecraft Java Overworld from 1.18 or later. Export a fresh Minecraft Java 1.21.11 or 26.1 save. Imports sample the surface, fluid levels, and biomes. The native exporter writes directly to a new folder under the chosen parent.
+- Switch dimensions in the header. **Edit → Add dimension** creates a Nether, End, or ceiling. Save the whole project in one `.wpnative` file.
+- Import Minecraft Java terrain from McRegion and Anvil saves. Anvil imports cover the numeric, flattened, and modern chunk layouts. Imports sample terrain, water and lava levels, and biomes. Export the Overworld, Nether, and End to a new Java 1.21.11 or 26.1 save.
+- **File → Merge terrain into a Minecraft copy** edits existing chunks in a separate Java 1.18 or later save. It transfers elevation, terrain, fluids, and biomes where they differ. Unedited region files are copied byte for byte. The original save stays available.
 
 ## MCP connections
 
@@ -54,4 +56,4 @@ Six terrain fixtures compare every column's fixed-point elevation, water level, 
 
 ## Remaining parity work
 
-General export still needs upstream ore and cave passes, lighting, detailed terrain and object placement, fluid ticks, and other Minecraft format versions. Java projects still need editable dimensions, arbitrary layer and custom material data, and general-purpose `.world` creation. Other gaps include Minecraft merging, all upstream brush and paint modes, WorldPainter scripting and plugin migration, and native coverage for the full import and export settings. The controlled exports are the current byte-for-byte export baselines.
+General export still needs upstream ore and cave passes, lighting, detailed terrain and object placement, fluid ticks, and other Minecraft format versions. Java projects still need arbitrary layer and custom material data and general-purpose `.world` creation. Export for master, ceiling, and cave dimensions still needs porting. Other gaps include full Minecraft merge behavior, all upstream brush and paint modes, WorldPainter scripting and plugin migration, and native coverage for the full import and export settings. The controlled exports are the current byte-for-byte export baselines. Select **Use WorldPainter terrain-only encoding** in the export dialog to use that codec.
