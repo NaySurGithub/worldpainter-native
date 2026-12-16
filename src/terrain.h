@@ -52,7 +52,7 @@ enum class FlattenMode { Both, RaiseOnly, LowerOnly };
 enum class SelectionFilter { Anywhere, Inside, Outside };
 enum class Landscape { Archipelago, Mountains, Hills, Flat };
 struct CustomLayerTarget {
-    enum class Type { GroundCover, UndergroundPockets, Combined };
+    enum class Type { GroundCover, UndergroundPockets, Combined, Plants };
     Type type;
     QString id;
     bool operator==(const CustomLayerTarget &) const = default;
@@ -206,6 +206,35 @@ struct GroundCoverLayer {
     GroundCoverSettings settings;
     QBitArray painted;
     bool operator==(const GroundCoverLayer &) const = default;
+};
+
+// WorldPainter's Plants layer. Index i of plants matches Java's Plants.ALL_PLANTS order.
+struct PlantSetting {
+    int occurrence = 0;
+    int growthFrom = 1;
+    int growthTo = 1;
+    bool operator==(const PlantSetting &) const = default;
+};
+
+struct PlantLayer {
+    QString name;
+    QString description;
+    QString palette = "Custom Layers";
+    std::optional<int> exportIndex;
+    std::optional<int> paletteIndex;
+    QRgb color = 0xff00ff00;
+    float opacity = 1;
+    int biome = -1;
+    bool hidden = false;
+    bool exportLayer = true;
+    bool discrete = false;
+    QByteArray icon;
+    QByteArray pattern;
+    bool generateFarmland = true;
+    bool onlyOnValidBlocks = true;
+    QVector<std::optional<PlantSetting>> plants;
+    QBitArray painted;
+    bool operator==(const PlantLayer &) const = default;
 };
 
 struct AnnotationSettings {
@@ -380,6 +409,7 @@ struct World {
     QMap<QString, GroundCoverLayer> groundCover;
     QMap<QString, UndergroundPockets> undergroundPockets;
     QMap<QString, CombinedLayer> combinedLayers;
+    QMap<QString, PlantLayer> plantLayers;
     QVector<QPoint> combinedTileOrder;
     std::optional<AnnotationSettings> annotationSettings;
 
@@ -390,6 +420,11 @@ struct World {
     QString terrainName(Terrain terrain) const;
     QColor terrainColor(Terrain terrain) const;
     bool hasGroundCover(const GroundCoverLayer &layer, QPoint point) const;
+    // Paint of a one-bit custom layer (Ground Cover or Plants), or null.
+    QBitArray *bitLayerPaint(const QString &id);
+    const QBitArray *bitLayerPaint(const QString &id) const;
+    bool hasBitLayer(const QString &id, QPoint point) const;
+    bool hasCustomLayer(const QString &id) const;
     quint8 pocketIntensity(const UndergroundPockets &pockets, QPoint point) const;
     void setPocketIntensity(UndergroundPockets &pockets, QPoint point, quint8 value) const;
 };

@@ -473,7 +473,8 @@ QWidget *Editor::buildInspector() {
         brush.combinedLayer.clear();
         if (item.metaType().id() == QMetaType::QString) {
             switch (CustomLayerTarget::Type(layers_->itemData(i, Qt::UserRole + 1).toInt())) {
-                case CustomLayerTarget::Type::GroundCover: brush.groundCover = item.toString(); break;
+                case CustomLayerTarget::Type::GroundCover:
+                case CustomLayerTarget::Type::Plants: brush.groundCover = item.toString(); break;
                 case CustomLayerTarget::Type::UndergroundPockets: brush.undergroundPockets = item.toString(); break;
                 case CustomLayerTarget::Type::Combined: brush.combinedLayer = item.toString(); break;
             }
@@ -746,6 +747,10 @@ void Editor::updateDocumentLabels() {
         for (auto it = world.groundCover.cbegin(); it != world.groundCover.cend(); ++it) {
             layers_->addItem(swatch(QColor::fromRgb(it->settings.color)), it->settings.name, it.key());
         }
+        for (auto it = world.plantLayers.cbegin(); it != world.plantLayers.cend(); ++it) {
+            layers_->addItem(swatch(QColor::fromRgb(it->color)), it->name, it.key());
+            layers_->setItemData(layers_->count() - 1, int(CustomLayerTarget::Type::Plants), Qt::UserRole + 1);
+        }
         for (auto it = world.undergroundPockets.cbegin(); it != world.undergroundPockets.cend(); ++it) {
             layers_->addItem(swatch(QColor::fromRgb(it->color)), it->name, it.key());
             layers_->setItemData(layers_->count() - 1, int(CustomLayerTarget::Type::UndergroundPockets), Qt::UserRole + 1);
@@ -764,6 +769,7 @@ void Editor::updateDocumentLabels() {
             return -1;
         };
         const int custom = std::max({findCustom(brush.groundCover, CustomLayerTarget::Type::GroundCover),
+            findCustom(brush.groundCover, CustomLayerTarget::Type::Plants),
             findCustom(brush.undergroundPockets, CustomLayerTarget::Type::UndergroundPockets),
             findCustom(brush.combinedLayer, CustomLayerTarget::Type::Combined)});
         if (custom < 0) { brush.groundCover.clear(); brush.undergroundPockets.clear(); brush.combinedLayer.clear(); }

@@ -25,6 +25,8 @@ struct ExportSettings {
     bool scheduleFluids = false;
     std::optional<QRect> selectedOverworldTiles;
     std::optional<qint64> clockMillis;
+    // Seed for the shared random generator that picks plant facings and variations; random when absent.
+    std::optional<qint64> plantSeed;
 };
 
 // Return false from the progress callback to cancel before committing the destination.

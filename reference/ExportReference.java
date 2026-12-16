@@ -137,7 +137,7 @@ public final class ExportReference {
             case "controlledEndlessWater15" -> DefaultPlugin.JAVA_ANVIL_1_15;
             case "controlledEndlessVoid12" -> DefaultPlugin.JAVA_ANVIL;
             case "controlledEndlessVoidRegion" -> DefaultPlugin.JAVA_MCREGION;
-            case "controlledStoneMix12", "controlledCustom12", "controlledGroundCover12", "controlledPockets12", "controlledAnnotations12" -> DefaultPlugin.JAVA_ANVIL;
+            case "controlledStoneMix12", "controlledCustom12", "controlledGroundCover12", "controlledPockets12", "controlledAnnotations12", "controlledPlants12" -> DefaultPlugin.JAVA_ANVIL;
             default -> DefaultPlugin.JAVA_ANVIL_1_21_11;
         };
         Configuration.setInstance(new Configuration());
@@ -620,6 +620,83 @@ public final class ExportReference {
             roof.addTile(roofFactory.createTile(0, 0));
             world.addDimension(roof);
         }
+        if (args[0].startsWith("controlledPlants")) {
+            final boolean modern = !legacy;
+            surface.setLayerSettings(Resources.INSTANCE, null);
+            world.setCreateGoodiesChest(false);
+            final var meadow = new org.pepsoft.worldpainter.layers.plants.PlantLayer("Meadow", "Grass and flowers", Color.GREEN);
+            final var shore = new org.pepsoft.worldpainter.layers.plants.PlantLayer("Shore", "Desert and water plants", Color.YELLOW);
+            final var farm = new org.pepsoft.worldpainter.layers.plants.PlantLayer("Farm", "Crops", Color.ORANGE);
+            final var wild = new org.pepsoft.worldpainter.layers.plants.PlantLayer("Anywhere", "Ignores block rules", Color.MAGENTA);
+            final var id = org.pepsoft.worldpainter.layers.Layer.class.getDeclaredField("id");
+            id.setAccessible(true);
+            id.set(meadow, "Reference plants meadow");
+            id.set(shore, "Reference plants shore");
+            id.set(farm, "Reference plants farm");
+            id.set(wild, "Reference plants anywhere");
+            shore.setExportIndex(1);
+            wild.setOnlyOnValidBlocks(false);
+            farm.setGenerateFarmland(true);
+            plant(meadow, 0, 40, 1, 1);
+            plant(meadow, 1, 10, 1, 1);
+            plant(meadow, 5, 5, 1, 1);
+            plant(meadow, 6, 5, 1, 1);
+            plant(meadow, 15, 3, 1, 1);
+            plant(meadow, 19, 3, 1, 1);
+            plant(shore, 32, 6, 1, 3);
+            plant(shore, 33, 8, 2, 4);
+            plant(shore, 4, 4, 1, 1);
+            plant(shore, 34, 5, 1, 1);
+            plant(farm, 27, 6, 1, 8);
+            plant(farm, 28, 4, 3, 8);
+            plant(wild, 25, 3, 1, 1);
+            plant(wild, 0, 5, 1, 1);
+            if (modern) {
+                plant(meadow, 55, 2, 1, 4);
+                plant(meadow, 80, 2, 1, 4);
+                plant(meadow, 89, 1, 1, 4);
+                plant(shore, 48, 6, 3, 12);
+                plant(shore, 49, 6, 1, 1);
+                plant(shore, 50, 3, 1, 1);
+                plant(shore, 51, 3, 1, 4);
+                plant(shore, 67, 2, 2, 5);
+                plant(farm, 30, 2, 1, 8);
+                plant(farm, 35, 3, 1, 4);
+                plant(wild, 56, 2, 3, 9);
+                plant(wild, 70, 2, 1, 1);
+                plant(wild, 72, 2, 2, 5);
+                plant(wild, 76, 2, 2, 6);
+                plant(wild, 36, 2, 1, 4);
+            }
+            surface.setCustomLayers(new java.util.ArrayList<>(List.of(meadow, shore, farm, wild)));
+            for (int z = 0; z < 128; z++) {
+                for (int x = 0; x < 128; x++) {
+                    if (z < 64 && x < 40) {
+                        tile.setTerrain(x, z, Terrain.DIRT);
+                        tile.setHeight(x, z, 58 + (x * 3 + z) % 5 * 0.25f);
+                        if ((x + z) % 3 != 0) { tile.setBitLayerValue(meadow, x, z, true); }
+                    } else if (z < 64 && x < 84) {
+                        final boolean wet = (x >= 44 && x < 48 || x >= 72 && x < 83) && z >= 1 && z < 63;
+                        tile.setTerrain(x, z, wet && x >= 72 ? Terrain.GRAVEL : Terrain.SAND);
+                        tile.setHeight(x, z, wet ? (x >= 72 ? 49 + z % 4 : 55) : 58);
+                        tile.setWaterLevel(x, z, wet ? 58 : minHeight);
+                        tile.setBitLayerValue(shore, x, z, (x * 7 + z * 5) % 4 != 0);
+                    } else if (z >= 64 && x < 64) {
+                        tile.setTerrain(x, z, x < 8 ? Terrain.PERMADIRT : Terrain.DIRT);
+                        tile.setHeight(x, z, 60);
+                        if ((x / 2 + z) % 2 == 0) { tile.setBitLayerValue(farm, x, z, true); }
+                    } else if (z >= 64) {
+                        tile.setTerrain(x, z, (x + z) % 2 == 0 ? Terrain.STONE : Terrain.DIRT);
+                        tile.setHeight(x, z, 62);
+                        if ((x + 2 * z) % 3 == 0) { tile.setBitLayerValue(wild, x, z, true); }
+                        if (x % 9 == 0) { tile.setBitLayerValue(meadow, x, z, true); }
+                    }
+                }
+            }
+            final var plantRandom = org.pepsoft.worldpainter.layers.plants.Plants.class.getDeclaredField("RANDOM");
+            plantRandom.setAccessible(true);
+            ((java.util.Random) plantRandom.get(null)).setSeed(surface.getSeed());
+        }
         if (args[0].equals("controlledFrost")) {
             for (int z = 22; z < 104; z++) {
                 for (int x = 20; x < 97; x++) {
@@ -683,7 +760,7 @@ public final class ExportReference {
         if (!mineral && !combined && !args[0].startsWith("controlledPockets")) { skip.add(WorldExportSettings.Step.RESOURCES); }
         if (cavern || chasm || tunnels || lightCave) { skip.remove(WorldExportSettings.Step.CAVES); }
         if (lighting) { skip.remove(WorldExportSettings.Step.LIGHTING); }
-        if (lightCave) {
+        if (lightCave || args[0].startsWith("controlledPlants")) {
             final var fluidRandom = MC118AnvilChunk.class.getDeclaredField("RANDOM");
             fluidRandom.setAccessible(true);
             ((java.util.Random) fluidRandom.get(null)).setSeed(FIXED_TIME);
@@ -693,6 +770,19 @@ public final class ExportReference {
                 : controlled ? new WorldExportSettings(null, null, skip) : WorldExportSettings.EXPORT_EVERYTHING;
         new JavaWorldExporter(world, flags).export(folder, world.getName(), null, null);
         if (controlled) { normalizeClock(folder.toPath().resolve(world.getName())); }
+    }
+
+    private static void plant(org.pepsoft.worldpainter.layers.plants.PlantLayer layer, int index, int occurrence, int from, int to) throws Exception {
+        final var setting = new org.pepsoft.worldpainter.layers.plants.PlantLayer.PlantSettings();
+        final var occurrenceField = setting.getClass().getDeclaredField("occurrence");
+        occurrenceField.setAccessible(true);
+        occurrenceField.setShort(setting, (short) occurrence);
+        for (final var entry : Map.of("growthFrom", from, "growthTo", to).entrySet()) {
+            final var field = setting.getClass().getDeclaredField(entry.getKey());
+            field.setAccessible(true);
+            field.setInt(setting, entry.getValue());
+        }
+        layer.setSettings(index, setting);
     }
 
     private static void exportGroundCoverCopy(World2 world, File folder) throws Exception {

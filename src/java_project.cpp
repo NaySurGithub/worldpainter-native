@@ -28,6 +28,7 @@ constexpr int TileArea = TileSize * TileSize;
 constexpr auto GroundCoverClass = "org.pepsoft.worldpainter.layers.groundcover.GroundCoverLayer";
 constexpr auto UndergroundPocketsClass = "org.pepsoft.worldpainter.layers.pockets.UndergroundPocketsLayer";
 constexpr auto CombinedLayerClass = "org.pepsoft.worldpainter.layers.CombinedLayer";
+constexpr auto PlantLayerClass = "org.pepsoft.worldpainter.layers.plants.PlantLayer";
 
 const Object &field(const Object &object, const QString &name) {
     if (const auto *value = object.get(name)) { return *value; }
@@ -35,7 +36,7 @@ const Object &field(const Object &object, const QString &name) {
 }
 
 bool isCustomLayer(const Object *layer, QStringView id, bool bitLayer) {
-    if (!layer || !(bitLayer ? layer->is(GroundCoverClass) : layer->is(UndergroundPocketsClass) || layer->is(CombinedLayerClass))) {
+    if (!layer || !(bitLayer ? layer->is(GroundCoverClass) || layer->is(PlantLayerClass) : layer->is(UndergroundPocketsClass) || layer->is(CombinedLayerClass))) {
         return false;
     }
     const auto *identity = layer->get("id");
@@ -173,6 +174,11 @@ public:
         return java::write(schema_);
     }
 
+    QByteArray writePlantLayerPreset(const QString &id, const PlantLayer &settings) {
+        schema_.roots = {&plantLayer(id, settings)};
+        return java::write(schema_);
+    }
+
     QByteArray writeUndergroundPocketsPreset(const QString &id, const UndergroundPockets &settings) {
         schema_.roots = {&undergroundPockets(id, settings, {})};
         return java::write(schema_);
@@ -189,6 +195,8 @@ public:
             for (const auto &component : layer->components) {
                 if (world.combinedLayers.contains(component.id)) {
                     if (!order.contains(component.id)) { order.append(component.id); }
+                } else if (const auto plants = world.plantLayers.constFind(component.id); plants != world.plantLayers.cend()) {
+                    if (!covers.contains(component.id)) { covers.insert(component.id, &plantLayer(component.id, plants.value())); }
                 } else if (const auto cover = world.groundCover.constFind(component.id); cover != world.groundCover.cend()) {
                     if (!covers.contains(component.id)) { covers.insert(component.id, &groundCover(component.id, cover->settings, world.customTerrain)); }
                 } else if (const auto deposit = world.undergroundPockets.constFind(component.id); deposit != world.undergroundPockets.cend()) {
@@ -322,6 +330,48 @@ private:
     Object &floating(float number) {
         auto &value = clone(type("float"));
         value.scalars["value"] = std::bit_cast<qint32>(number);
+        return value;
+    }
+
+    Object &plantLayer(const QString &id, const PlantLayer &settings) {
+        if (id.isEmpty() || settings.name.isEmpty()) { throw std::runtime_error("Invalid Plants layer definition."); }
+        const auto &prototype = type("plantLayer");
+        auto &value = clone(prototype);
+        value.fields["id"] = &string(id);
+        value.fields["name"] = &string(settings.name);
+        value.fields["description"] = settings.description.isNull() ? nullptr : &string(settings.description);
+        value.fields["palette"] = layerPalette(settings.palette);
+        value.fields["index"] = settings.exportIndex ? &integer(*settings.exportIndex) : nullptr;
+        value.fields["paletteIndex"] = settings.paletteIndex ? &integer(*settings.paletteIndex) : nullptr;
+        const auto &bytes = field(*tallTile_, "terrain");
+        value.fields["storedIcon"] = settings.icon.isEmpty() ? nullptr : &array(bytes, settings.icon);
+        value.fields["storedPattern"] = settings.pattern.isEmpty() ? nullptr : &array(bytes, settings.pattern);
+        value.scalars["colour"] = qint32(settings.color);
+        value.scalars["biome"] = settings.biome;
+        value.scalars["discrete"] = settings.discrete;
+        value.scalars["hide"] = settings.hidden;
+        value.scalars["export"] = settings.exportLayer;
+        value.scalars["opacity"] = std::bit_cast<quint32>(settings.opacity);
+        value.scalars["generateTilledDirt"] = settings.generateFarmland;
+        value.scalars["onlyOnValidBlocks"] = settings.onlyOnValidBlocks;
+        const auto &plantsPrototype = field(prototype, "settings");
+        const Object *settingPrototype = nullptr;
+        for (const auto *child : plantsPrototype.children) { if (child) { settingPrototype = child; break; } }
+        if (!settingPrototype) { throw std::runtime_error("The Java project schema has no plant settings."); }
+        auto &plants = clone(plantsPrototype);
+        plants.children.assign(settings.plants.size(), nullptr);
+        for (std::size_t i = 0; i < std::size_t(settings.plants.size()); ++i) {
+            const auto &plant = settings.plants[qsizetype(i)];
+            if (!plant) { continue; }
+            auto &entry = clone(*settingPrototype);
+            entry.scalars["occurrence"] = qint16(plant->occurrence);
+            entry.scalars["growthFrom"] = plant->growthFrom;
+            entry.scalars["growthTo"] = plant->growthTo;
+            entry.scalars["dataValueFrom"] = -1;
+            entry.scalars["dataValueTo"] = -1;
+            plants.children[i] = &entry;
+        }
+        value.fields["settings"] = &plants;
         return value;
     }
 
@@ -642,11 +692,11 @@ private:
             if (mask->used) { bitLayers.emplace_back(&layer(QLatin1String(name)), &bitset(*mask)); }
         }
         for (auto it = covers.cbegin(); it != covers.cend(); ++it) {
-            const auto &cover = *world.groundCover.constFind(it.key());
-            if (cover.painted.isEmpty()) { continue; }
+            const auto *paint = world.bitLayerPaint(it.key());
+            if (!paint || paint->isEmpty()) { continue; }
             TileMask mask(TileArea);
             for (int i = 0; i < TileArea; ++i) {
-                if (world.hasGroundCover(cover, origin + QPoint(i % TileSize, i / TileSize))) { mask.set(i); }
+                if (world.hasBitLayer(it.key(), origin + QPoint(i % TileSize, i / TileSize))) { mask.set(i); }
             }
             if (mask.used) { bitLayers.emplace_back(it.value(), &bitset(mask)); }
         }
@@ -1001,6 +1051,11 @@ private:
             covers.insert(it.key(), definition);
             customLayers.push_back(definition);
         }
+        for (auto it = world.plantLayers.cbegin(); it != world.plantLayers.cend(); ++it) {
+            const auto *definition = &plantLayer(it.key(), it.value());
+            covers.insert(it.key(), definition);
+            customLayers.push_back(definition);
+        }
         QMap<QString, const Object *> pockets;
         for (auto it = world.undergroundPockets.cbegin(); it != world.undergroundPockets.cend(); ++it) {
             const auto *definition = &undergroundPockets(it.key(), it.value(), world.customTerrain);
@@ -1152,10 +1207,14 @@ public:
     void updateCustomLayer(const JavaCustomLayerEdit &update) {
         auto &dimension = edit(*update.dimension);
         const auto *cover = std::get_if<std::optional<GroundCoverSettings>>(&update.original);
-        const bool bitLayer = cover != nullptr;
+        const auto *plants = std::get_if<std::optional<PlantLayer>>(&update.original);
+        const bool bitLayer = cover != nullptr || plants != nullptr;
         const auto *original = findCustomLayer(&dimension, update.id, bitLayer);
         const Object *replacement = nullptr;
-        if (cover) {
+        if (plants) {
+            const auto edited = update.world->plantLayers.constFind(update.id);
+            if (edited != update.world->plantLayers.cend()) { replacement = transplant(&builder_.plantLayer(update.id, edited.value())); }
+        } else if (cover) {
             const auto edited = update.world->groundCover.constFind(update.id);
             if (edited != update.world->groundCover.cend()) {
                 const auto &source = builder_.groundCover(update.id, edited->settings, update.world->customTerrain);
@@ -1620,7 +1679,7 @@ private:
             if (entry != existingEnums_.end()) { return entry->second; }
         } else if (value->kind == Object::Kind::Instance &&
                    value->descriptor->text.startsWith("org.pepsoft.worldpainter.layers.") &&
-                   !value->is(GroundCoverClass) && !value->is(UndergroundPocketsClass) && !value->is(CombinedLayerClass) &&
+                   !value->is(GroundCoverClass) && !value->is(UndergroundPocketsClass) && !value->is(CombinedLayerClass) && !value->is(PlantLayerClass) &&
                    value->get("id") && value->get("id")->kind == Object::Kind::String) {
             layerName = value->descriptor->text.section('.', -1);
             const auto entry = existingLayers_.find(layerName);
@@ -1710,6 +1769,10 @@ void writeJavaProject(const Project &project, const QString &path, std::optional
 
 void writeJavaTerrainPreset(const CustomTerrain &terrain, const QString &path) {
     writeJavaFile(ProjectWriter(projectSchema(), 0).writeTerrainPreset(terrain), path);
+}
+
+void writeJavaPlantLayerPreset(const QString &id, const PlantLayer &settings, const QString &path) {
+    writeJavaFile(ProjectWriter(projectSchema(), 0).writePlantLayerPreset(id, settings), path);
 }
 
 void writeJavaCombinedLayerPreset(const QString &id, const World &world, const QString &path) {

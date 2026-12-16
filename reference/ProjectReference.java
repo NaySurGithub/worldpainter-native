@@ -609,6 +609,19 @@ public final class ProjectReference {
         types.put("undergroundPockets", new UndergroundPocketsLayer("Schema deposit", (MixedMaterial) types.get("customMaterial"),
                 null, 100, -32, 24, 100, Color.ORANGE));
         types.put("combinedLayer", new CombinedLayer("Schema combined layer", "A combined layer", Color.ORANGE));
+        try {
+            final var plants = new org.pepsoft.worldpainter.layers.plants.PlantLayer("Schema plants", "A plant layer", Color.GREEN);
+            final var setting = new org.pepsoft.worldpainter.layers.plants.PlantLayer.PlantSettings();
+            for (final var name : new String[]{"occurrence", "growthFrom", "growthTo"}) {
+                final var field = setting.getClass().getDeclaredField(name);
+                field.setAccessible(true);
+                if (name.equals("occurrence")) { field.setShort(setting, (short) 1); } else { field.setInt(setting, 1); }
+            }
+            plants.setSettings(0, setting);
+            types.put("plantLayer", plants);
+        } catch (ReflectiveOperationException e) {
+            throw new RuntimeException(e);
+        }
         types.put("generators", Generator.values());
         types.put("netherGenerator", new SeededGenerator(Generator.NETHER, SEED));
         types.put("endGenerator", new SeededGenerator(Generator.END, SEED));
@@ -642,6 +655,19 @@ public final class ProjectReference {
             case "authored-underground-pockets" -> authorUndergroundPockets(args[1], args[2]);
             case "paint-combined-layers" -> paintCombinedLayers(args[1], args[2]);
             case "check-combined-layer-paint" -> checkCombinedLayerPaint(args[1], args[2]);
+            case "check-plants-edit" -> {
+                final var surface = load(args[1]).getDimension(Dimension.Anchor.NORMAL_DETAIL);
+                final var meadow = (org.pepsoft.worldpainter.layers.plants.PlantLayer) surface.getCustomLayers().stream()
+                        .filter(layer -> layer.getId().equals("Reference plants meadow")).findFirst().orElseThrow();
+                final var fern = meadow.getSettings(2);
+                final var occurrence = fern.getClass().getDeclaredField("occurrence");
+                occurrence.setAccessible(true);
+                if (!surface.getBitLayerValueAt(meadow, 100, 20) || !surface.getBitLayerValueAt(meadow, 99, 19)
+                        || occurrence.getShort(fern) != 7 || meadow.getConfiguredPlants().size() != 10) {
+                    throw new IllegalStateException("Java did not read the native Plants edits");
+                }
+                System.out.println("Java read the native Plants edits");
+            }
             case "combined-preset" -> {
                 final var surface = load(args[1]).getDimension(Dimension.Anchor.NORMAL_DETAIL);
                 try (var out = new ObjectOutputStream(new GZIPOutputStream(Files.newOutputStream(Path.of(args[3]))))) {

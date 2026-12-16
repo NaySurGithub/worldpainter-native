@@ -111,11 +111,10 @@ public:
             });
             return applied;
         }
-        const auto cover = world_.groundCover.find(id);
-        if (cover != world_.groundCover.end()) {
+        if (auto *paint = world_.bitLayerPaint(id)) {
             return paintBit(component.factor, [&](QPoint point) {
-                if (cover->painted.isEmpty()) { cover->painted.resize(world_.cells.size()); }
-                cover->painted.setBit(world_.index(point));
+                if (paint->isEmpty()) { paint->resize(world_.cells.size()); }
+                paint->setBit(world_.index(point));
             });
         }
         for (const auto &[name, member] : NibbleLayers) {
@@ -258,6 +257,9 @@ QList<std::pair<QString, CombinedLayer::Component>> combinedLayerComponents(cons
     };
     for (auto it = world.groundCover.cbegin(); it != world.groundCover.cend(); ++it) {
         result.append({it->settings.name, {it.key(), 1, Size::Bit}});
+    }
+    for (auto it = world.plantLayers.cbegin(); it != world.plantLayers.cend(); ++it) {
+        result.append({it->name, {it.key(), 1, Size::Bit}});
     }
     for (auto it = world.undergroundPockets.cbegin(); it != world.undergroundPockets.cend(); ++it) {
         result.append({it->name, {it.key()}});

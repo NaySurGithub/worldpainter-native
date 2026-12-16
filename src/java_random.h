@@ -8,6 +8,10 @@ namespace wp {
 class JavaRandom {
 public:
     explicit JavaRandom(qint64 seed) : state_(quint64(seed) ^ Multiplier) {}
+    void setSeed(qint64 seed) {
+        state_ = (quint64(seed) ^ Multiplier) & ((1ULL << 48) - 1);
+        hasGaussian_ = false;
+    }
 
     qint64 nextLong() {
         const qint64 high = qint32(next(32));

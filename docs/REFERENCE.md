@@ -302,6 +302,24 @@ java -Djava.awt.headless=true -Duser.home="$ref" -cp '/path/to/worldpainter/lib/
   reference/ProjectReference.java compare-tiles "$ref/applied-java.world" "$ref/applied-native.world"
 ```
 
+### Plants layers
+
+Imported Java Plants layers open in the editor, paint with the **Layer** brush and through MCP `terrain_stamp` with a `layerId`, and survive `.wpnative` saves and Java `.world` copies. Minecraft export places them like WorldPainter's plant exporter: the same plant picks per tile, growth stages, foundation rules, farmland, floating lily pads and water-height trimming, followed by the plant rules of Java's post processor. `src/object_render.cpp` holds the shared object placement rules. `src/data/plants.inc` is generated from `reference/PlantsReference.java`.
+
+The `plants_export_1_21_11` and `plants_export_1_12` tests export `tests/fixtures/plants-*.world` and compare the region file with the digest of Java's output. Java's shared plant and fluid random generators are seeded the same way in both exporters. Plants that pick a random facing only match when that seed is fixed. To regenerate the Java side, run the following, then compare `r.0.0.mca` with the native export:
+
+```sh
+java -Djava.awt.headless=true -Duser.home="$ref" -cp '/path/to/worldpainter/lib/*' \
+  reference/ExportReference.java controlledPlants "$ref/plants"
+build/worldpainter_checks --plants-export "$ref/plants/Controlled Flat.world" 12111 "$ref/plants-native" \
+  "$ref/plants/Controlled Flat/region/r.0.0.mca"
+build/worldpainter_checks --plants-edit tests/fixtures/plants-1.21.11.world "$ref/plants-edited.world"
+java -Djava.awt.headless=true -Duser.home="$ref" -cp '/path/to/worldpainter/lib/*' \
+  reference/ProjectReference.java check-plants-edit "$ref/plants-edited.world"
+```
+
+Java's Grass terrain adds random tall grass and flowers on export, which the native exporter does not do yet, so the fixture uses dirt.
+
 The `combined_layer_preset` test exports the outer Combined Layer as a `.layer` preset and compares it byte for byte with the file Java WorldPainter writes. The preset carries its nested Combined Layer, Ground Cover, Underground Pockets and custom terrain. The test then imports it into a new project and checks undo. Java reads the native preset with `reference/ProjectReference.java check-combined-preset <preset> <fixture>`.
 
 The `combined_layer_authoring` test creates and edits nested Combined Layers, including a custom terrain, and checks all resulting Minecraft save files against Java WorldPainter.

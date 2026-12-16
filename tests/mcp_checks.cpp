@@ -64,6 +64,7 @@ private slots:
     void nativeServer();
     void nativeCustomLayers();
     void editCombinedLayerInJavaProject();
+    void paintPlantsInJavaProject();
 };
 
 void McpChecks::stdio() {
@@ -360,6 +361,39 @@ void McpChecks::editCombinedLayerInJavaProject() {
     client.callTool("terrain_undo", {});
     QTRY_COMPARE_WITH_TIMEOUT(results.size(), 5, 4000);
     QVERIFY(response()["structuredContent"].toObject()["changed"].toBool());
+}
+
+void McpChecks::paintPlantsInJavaProject() {
+    using namespace wp;
+    const auto fixturePath = QFINDTESTDATA("fixtures/plants-1.21.11.world");
+    const auto paths = QCoreApplication::arguments();
+    QVERIFY(!fixturePath.isEmpty() && paths.size() >= 2);
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    const auto project = directory.filePath("Plants.world");
+    QVERIFY(QFile::copy(fixturePath, project));
+    QFile::setPermissions(project, QFileDevice::ReadOwner | QFileDevice::WriteOwner);
+    McpClient client;
+    QSignalSpy tools(&client, &McpClient::toolsChanged);
+    QSignalSpy results(&client, &McpClient::toolResult);
+    client.connectLocal(paths.at(1), {"--mcp", "--project", project});
+    QTRY_VERIFY_WITH_TIMEOUT(tools.size() >= 2, 4000);
+    const auto response = [&] { return results.last().first().toJsonObject(); };
+    const QString id = "Reference plants shore";
+    client.callTool("world_info", {});
+    QTRY_COMPARE_WITH_TIMEOUT(results.size(), 1, 4000);
+    const auto layers = response()["structuredContent"].toObject()["customLayers"].toArray();
+    QVERIFY(std::any_of(layers.cbegin(), layers.cend(), [&](const QJsonValue &layer) {
+        return layer["id"].toString() == id && layer["type"].toString() == "Plants" && !layer["plants"].toArray().isEmpty();
+    }));
+    client.callTool("terrain_stamp", {{"x", 100}, {"z", 100}, {"tool", "layer"}, {"layerId", id},
+                                      {"shape", "Constant square"}, {"radius", 2}, {"strength", 100}});
+    QTRY_COMPARE_WITH_TIMEOUT(results.size(), 2, 4000);
+    QVERIFY(response()["structuredContent"].toObject()["changed"].toBool());
+    client.callTool("project_save", {});
+    QTRY_COMPARE_WITH_TIMEOUT(results.size(), 3, 4000);
+    QVERIFY(!response()["isError"].toBool());
+    QVERIFY(readLegacyWorld(project).world.hasBitLayer(id, {100, 100}));
 }
 
 int main(int argc, char **argv) {

@@ -7,7 +7,8 @@ find_package(TIFF 4.5 REQUIRED)
 qt_standard_project_setup()
 
 add_library(worldpainter_core STATIC src/terrain.cpp src/upstream_terrain.cpp src/nbt.cpp src/anvil.cpp src/java_serialization.cpp
-    src/java_project.cpp src/java_terrain.cpp src/legacy_world.cpp src/height_map.cpp src/custom_terrain.cpp src/combined_layers.cpp)
+    src/java_project.cpp src/java_terrain.cpp src/legacy_world.cpp src/height_map.cpp src/custom_terrain.cpp src/combined_layers.cpp
+    src/object_render.cpp src/plants.cpp)
 qt_add_resources(worldpainter_core "java_project" PREFIX "/worldpainter" BASE resources FILES resources/java-project-schema.gz)
 set(MINECRAFT_DATA "${CMAKE_CURRENT_SOURCE_DIR}/resources/minecraft")
 qt_add_resources(worldpainter_core "minecraft_materials" PREFIX "/worldpainter" BASE "${MINECRAFT_DATA}"
@@ -98,5 +99,11 @@ if(BUILD_TESTING)
     add_test(NAME combined_layer_preset COMMAND worldpainter_checks --combined-layer-preset
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/combined-layers.world" "Reference combined outer"
         "${CMAKE_CURRENT_BINARY_DIR}/combined-outer.layer" "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/combined-layer-outer.layer")
+    add_test(NAME plants_export_1_21_11 COMMAND worldpainter_checks --plants-export
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/plants-1.21.11.world" 12111 "${CMAKE_CURRENT_BINARY_DIR}/plants-1.21.11"
+        f55880d6283dc283bf4147bfcdf30ffc609d4d517f6454e7e3c2ff2cc7979c77)
+    add_test(NAME plants_export_1_12 COMMAND worldpainter_checks --plants-export
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/plants-1.12.world" 112 "${CMAKE_CURRENT_BINARY_DIR}/plants-1.12"
+        251ad817813853c6f2f8a07a9fb58cce7e74fcd703d2dae6a125513f0e4fc974)
     add_test(NAME worldpainter_core COMMAND worldpainter_checks "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/upstream")
 endif()

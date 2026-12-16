@@ -1,4 +1,5 @@
 #include "anvil.h"
+#include "plants.h"
 #include "combined_layers.h"
 #include "custom_terrain.h"
 #include "java_project.h"
@@ -1399,6 +1400,81 @@ Block *blockForEditing(RenderCache &chunks, int x, int z, int y) {
 Block blockAt(RenderCache &chunks, int x, int z, int y) {
     const auto *block = blockForEditing(chunks, x, z, y);
     return block ? *block : Block::Air;
+}
+
+// The exporter's region cache as seen by the shared object renderer (x and y horizontal, z up).
+class CacheObjectWorld : public ObjectWorld {
+public:
+    CacheObjectWorld(RenderCache &chunks, BlockCatalog &catalog, int minHeight, int maxHeight, bool nameBased)
+        : chunks_(chunks), catalog_(catalog), minHeight_(minHeight), maxHeight_(maxHeight), nameBased_(nameBased) {}
+
+    ObjectBlock blockAt(int x, int y, int z) override { return describe(wp::blockAt(chunks_, x, y, z)); }
+
+    void setBlock(int x, int y, int z, const TerrainMaterial &material) override {
+        if (auto *block = blockForEditing(chunks_, x, y, z)) { *block = catalog_.add(material); }
+    }
+
+    int highestNonAirBlock(int x, int y) override {
+        const auto found = chunks_.find({floorDiv(x, ChunkSize), floorDiv(y, ChunkSize)});
+        if (found == chunks_.end() || found->second.blocks.empty()) { return std::numeric_limits<int>::min(); }
+        const auto &chunk = found->second;
+        const int column = (y & 15) * ChunkSize + (x & 15);
+        for (int section = int(chunk.blocks.size()) - 1; section >= 0; --section) {
+            for (int level = ChunkSize - 1; level >= 0; --level) {
+                if (!catalog_.empty(chunk.blocks[section][level * ChunkColumns + column])) {
+                    return (chunk.firstSection + section) * ChunkSize + level;
+                }
+            }
+        }
+        return std::numeric_limits<int>::min();
+    }
+
+    int minHeight() const override { return minHeight_; }
+    int maxHeight() const override { return maxHeight_; }
+    bool nameBased() const override { return nameBased_; }
+
+private:
+    const ObjectBlock &describe(Block block) {
+        auto found = described_.find(block);
+        if (found != described_.end()) { return found->second; }
+        TerrainMaterial material;
+        if (block >= Block::Count) {
+            material = catalog_.material(block);
+        } else {
+            const auto state = blockState(block, false);
+            QMap<QString, QString> values;
+            QStringList order;
+            if (state.fields.contains("Properties")) {
+                const auto &properties = state.get("Properties");
+                for (const auto &[name, value] : properties.fields) { values.insert(name, value.text); }
+                order = properties.keyOrder;
+            }
+            material = resolveTerrainMaterial(state.get("Name").text, std::move(values));
+            material.propertyOrder = std::move(order);
+            if (material.blockType < 0) {
+                const auto legacy = numericBlock(block, false, catalog_);
+                material.blockType = legacy.id;
+                material.blockData = legacy.data;
+            }
+        }
+        return described_.emplace(block, describeBlock(material)).first->second;
+    }
+
+    RenderCache &chunks_;
+    BlockCatalog &catalog_;
+    int minHeight_, maxHeight_;
+    bool nameBased_;
+    std::map<Block, ObjectBlock> described_;
+};
+
+bool plantLayerOrder(const PlantLayer &a, const QString &aId, const PlantLayer &b, const QString &bId) {
+    if (a.exportIndex || b.exportIndex) {
+        if (a.exportIndex && b.exportIndex) { return *a.exportIndex < *b.exportIndex; }
+        return a.exportIndex.has_value();
+    }
+    if (!a.palette.isNull() && !b.palette.isNull() && a.palette != b.palette) { return a.palette < b.palette; }
+    if (a.palette.isNull() != b.palette.isNull()) { return !a.palette.isNull(); }
+    return a.name < b.name || (a.name == b.name && aId < bId);
 }
 
 bool solidForFluids(Block block) {
@@ -3203,7 +3279,15 @@ static void exportDimension(const World &world, const World *ceiling, const QDir
     const auto *lushBlocks = lush ? &*lush : nullptr;
     JavaRandom plantVariants(world.surfaceSettings ? world.surfaceSettings->terrainSeed : world.seed);
     const bool fluids = settings.scheduleFluids && !usesOldBuildHeight(settings.edition);
-    const bool cacheRegion = fluids || tunnels || decorateCaverns || decorateChasms;
+    std::vector<std::pair<QString, const PlantLayer *>> plantLayers;
+    for (auto it = world.plantLayers.cbegin(); it != world.plantLayers.cend(); ++it) {
+        if (it->exportLayer && !it->painted.isEmpty() && it->painted.count(true)) { plantLayers.emplace_back(it.key(), &it.value()); }
+    }
+    std::stable_sort(plantLayers.begin(), plantLayers.end(), [](const auto &a, const auto &b) {
+        return plantLayerOrder(*a.second, a.first, *b.second, b.first);
+    });
+    JavaRandom plantsRandom(settings.plantSeed.value_or(now ^ 0x5deece66dLL));
+    const bool cacheRegion = fluids || tunnels || decorateCaverns || decorateChasms || !plantLayers.empty();
     for (const auto [rz, rx] : regions) {
         const auto extension = settings.edition == Edition::McRegion ? "mcr" : "mca";
         RegionWriter region(output.filePath(QStringLiteral("%1/r.%2.%3.%4").arg(regionDirectory).arg(rx).arg(rz).arg(extension)), now / 1000);
@@ -3244,7 +3328,19 @@ static void exportDimension(const World &world, const World *ceiling, const QDir
                 const CaveDecoration decoration(world, pattern, caves, settings.edition, minY, maxY, dripstoneBlocks, lushBlocks, plantVariants);
                 for (const auto &[y, z, x] : cuts) { decorateCaveBlock(cache, x, z, y, decoration, random); }
             }
+            if (!plantLayers.empty()) {
+                const int maxHeight = (key == Overworld || oldHeight ? lastBuildHeight(settings.edition) : 255) + 1;
+                CacheObjectWorld target(cache, catalog, minY, maxHeight, settings.edition != Edition::Java112 && settings.edition != Edition::McRegion);
+                const PlantExportArea tiles{rx * 4, rx * 4 + 3, rz * 4, rz * 4 + 3};
+                const auto seed = world.surfaceSettings ? world.surfaceSettings->terrainSeed : world.seed;
+                for (const auto &[id, layer] : plantLayers) { exportPlants(world, *layer, target, tiles, seed, plantsRandom, pattern.bottomless()); }
+            }
             for (auto &[position, chunk] : cache) { addFeatures(chunk, position.first, position.second); }
+            if (!plantLayers.empty()) {
+                const int maxHeight = (key == Overworld || oldHeight ? lastBuildHeight(settings.edition) : 255) + 1;
+                CacheObjectWorld target(cache, catalog, minY, maxHeight, settings.edition != Edition::Java112 && settings.edition != Edition::McRegion);
+                removeUnsupportedPlants(target, minX * ChunkSize, maxX * ChunkSize + 15, minZ * ChunkSize, maxZ * ChunkSize + 15);
+            }
             if (lush) { validateCavePlants(cache, core, *lush, catalog); }
             if (fluids) { scheduleFluidUpdates(cache, QRect(QPoint(minX, minZ), QPoint(maxX, maxZ)), fluidRandom); }
         }

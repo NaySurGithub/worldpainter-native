@@ -811,6 +811,74 @@ int main(int argc, char **argv) {
             paintCombinedLayers(arguments[2], arguments[3], arguments[4], arguments.value(5));
             return 0;
         }
+        if (arguments.size() == 4 && arguments[1] == "--plants-edit") {
+            // Paints a Plants layer, changes its settings and saves a Java copy for Java WorldPainter to check.
+            const auto imported = readLegacyWorld(arguments[2]);
+            Document document;
+            document.replace(imported.project());
+            const QString meadow = "Reference plants meadow";
+            document.applyBrush(Brush{.tool = Tool::Layer, .shape = BrushShape::Square, .radius = 1, .strength = 100, .groundCover = meadow}, {100, 20});
+            auto edited = document.project();
+            edited.dimensions[Overworld].plantLayers[meadow].plants[2] = PlantSetting{7, 1, 1};
+            writeLegacyCopy(imported.sourceBytes, edited, arguments[3]);
+            return 0;
+        }
+        if ((arguments.size() == 5 || arguments.size() == 6) && arguments[1] == "--plants-export") {
+            // --plants-export <project.world> <12111|112> <output> [Java region or SHA-256 digest]
+            const auto imported = readLegacyWorld(arguments[2]);
+            require(imported.world.plantLayers.size() == 4, "The Plants fixture has four Plants layers");
+            {
+                QTemporaryDir directory;
+                require(directory.isValid(), "Could not create a Plants test directory");
+                const QString meadow = "Reference plants meadow";
+                const auto &layers = imported.world.plantLayers;
+                require(layers.value(meadow).plants.value(0) == PlantSetting{40, 1, 1} && !layers.value("Reference plants anywhere").onlyOnValidBlocks &&
+                        layers.value("Reference plants shore").exportIndex == 1, "The Plants settings import from Java");
+                Document document;
+                document.replace(imported.project());
+                const QPoint spot(100, 20);
+                require(!document.world().hasBitLayer(meadow, spot), "The test column starts without plants");
+                document.applyBrush(Brush{.tool = Tool::Layer, .shape = BrushShape::Square, .radius = 1, .strength = 100, .groundCover = meadow}, spot);
+                require(document.world().hasBitLayer(meadow, spot), "The layer brush paints a Plants layer");
+                const auto painted = document.world().plantLayers;
+                document.history().undo();
+                require(document.world().plantLayers == imported.world.plantLayers, "Undo restores the Plants paint");
+                document.history().redo();
+                require(document.world().plantLayers == painted, "Redo repaints the Plants layer");
+                const auto workspace = directory.filePath("plants.wpnative");
+                writeWorkspace(document.project(), workspace);
+                require(readWorkspace(workspace).dimensions.constFind(Overworld)->plantLayers == painted, "Native projects keep Plants layers");
+                const auto unchanged = directory.filePath("unchanged.world");
+                writeLegacyCopy(imported.sourceBytes, imported.project(), unchanged);
+                QFile copy(unchanged);
+                require(copy.open(QIODevice::ReadOnly) && copy.readAll() == imported.sourceBytes, "An unedited Java copy keeps its bytes");
+                auto edited = document.project();
+                edited.dimensions[Overworld].plantLayers[meadow].plants[2] = PlantSetting{7, 1, 1};
+                const auto saved = directory.filePath("edited.world");
+                writeLegacyCopy(imported.sourceBytes, edited, saved);
+                require(readLegacyWorld(saved).world.plantLayers == edited.dimensions[Overworld].plantLayers, "Java copies keep edited Plants layers");
+            }
+            const auto edition = arguments[3] == "112" ? ExportSettings::Edition::Java112 : ExportSettings::Edition::Java12111;
+            const ExportSettings options{.mode = ExportSettings::Mode::Survival, .allowCommands = false, .edition = edition,
+                .layout = ExportSettings::Layout::WorldPainter, .subsurface = ExportSettings::Subsurface::Project,
+                .scheduleFluids = true, .clockMillis = 1700000000000LL, .plantSeed = imported.world.seed};
+            QDir(arguments[4]).removeRecursively();
+            exportAnvil(imported.project(), arguments[4], options);
+            QFile region(QDir(arguments[4]).filePath("region/r.0.0.mca"));
+            require(region.open(QIODevice::ReadOnly), "The Plants export wrote its region");
+            const auto bytes = region.readAll();
+            const auto digest = QCryptographicHash::hash(bytes, QCryptographicHash::Sha256).toHex();
+            if (arguments.size() == 6) {
+                QFile expected(arguments[5]);
+                if (expected.exists()) {
+                    require(expected.open(QIODevice::ReadOnly) && expected.readAll() == bytes, "The Plants region differs from the Java reference");
+                } else {
+                    require(digest == arguments[5].toLatin1(), "The Plants region digest differs from the Java reference");
+                }
+            }
+            std::cout << digest.constData() << '\n';
+            return 0;
+        }
         if (arguments.size() == 6 && arguments[1] == "--apply-combined-layer") {
             using namespace wp;
             const auto imported = readLegacyWorld(arguments[2]);
