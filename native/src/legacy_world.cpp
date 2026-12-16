@@ -107,6 +107,7 @@ Biome convertBiome(int value, bool &converted) {
         case 24: return Biome::DeepOcean;
         case 30: return Biome::SnowyTaiga;
         case 37: return Biome::Badlands;
+        case 127: return Biome::TheVoid;
         default: converted = true; return Biome::Plains;
     }
 }
@@ -281,6 +282,22 @@ static LegacyImport decode(const Surface &surface) {
         world.ceilingHeight = int(surface.dimension->number("ceilingHeight", surface.dimension->number("maxHeight", MaxY + 1)));
     }
     world.heightMapBase = surface.dimension->number("minHeight", surface.tiles.front().tile->number("minHeight"));
+    if (const auto *border = surface.dimension->get("border")) {
+        static constexpr const char *names[]{"", "VOID", "WATER", "LAVA", "BARRIER", "ENDLESS_VOID", "ENDLESS_WATER",
+                                             "ENDLESS_LAVA", "ENDLESS_BARRIER"};
+        for (int i = 1; i < int(std::size(names)); ++i) {
+            if (border->text == QLatin1String(names[i])) { world.edges.border = DimensionEdges::Border(i); }
+        }
+    }
+    const auto boundary = [&](const char *name) {
+        const auto *value = surface.dimension->get(QLatin1String(name));
+        if (!value) { return DimensionEdges::Boundary::None; }
+        return value->text == "BEDROCK" ? DimensionEdges::Boundary::Bedrock : DimensionEdges::Boundary::Barrier;
+    };
+    world.edges.width = std::clamp<qint64>(surface.dimension->number("borderSize", 2), 0, std::numeric_limits<int>::max());
+    world.edges.level = std::clamp<qint64>(surface.dimension->number("borderLevel", 62), MinY, MaxY);
+    world.edges.wall = boundary("wallType");
+    world.edges.roof = boundary("roofType");
     world.showOverlays = surface.dimension->number("overlayEnabled", 1);
     if (const auto *overlays = surface.dimension->get("overlays")) {
         for (const auto *entry : overlays->children) {
@@ -419,8 +436,9 @@ void writeLegacyCopy(QByteArrayView source, const Project &project, const QStrin
                 world.heightMapBase == initial.heightMapBase && world.cavernSettings == initial.cavernSettings &&
                 world.chasmSettings == initial.chasmSettings && world.caveSettings == initial.caveSettings &&
                 world.ceilingHeight == initial.ceilingHeight && world.flatFactoryHeight == initial.flatFactoryHeight &&
-                world.frostSettings == initial.frostSettings && world.overlays == initial.overlays && world.showOverlays == initial.showOverlays,
-                "Changed bounds, generator settings, reference images or name cannot be written to this Java dimension yet.");
+                world.frostSettings == initial.frostSettings && world.overlays == initial.overlays &&
+                world.showOverlays == initial.showOverlays && world.edges == initial.edges,
+                "Changed bounds, generator settings, borders, reference images or name cannot be written to this Java dimension yet.");
         if (world.cells == initial.cells && world.spawn == initial.spawn) { continue; }
         altered = true;
         if (surface.key == Overworld && world.spawn != initial.spawn) {
@@ -467,7 +485,7 @@ void writeLegacyCopy(QByteArrayView source, const Project &project, const QStrin
                     *offsetOf(materials, "Missing Java terrain buffer.", i, 1) = char(JavaTerrain[int(edited.terrain)]);
                 }
                 if (old.biome != edited.biome || old.biomeExplicit != edited.biomeExplicit) {
-                    static constexpr quint8 JavaBiome[]{1, 4, 2, 0, 12, 5, 37, 21, 6, 8, 9, 7, 10, 11, 24, 30};
+                    static constexpr quint8 JavaBiome[]{1, 4, 2, 0, 12, 5, 37, 21, 6, 8, 9, 7, 10, 11, 24, 30, 127};
                     *offsetOf(masks.biomes, "The Java project has no writable biome array for an edited tile.", i, 1) =
                         char(edited.biomeExplicit || edited.biome != Biome::Plains ? JavaBiome[int(edited.biome)] : 255);
                 }

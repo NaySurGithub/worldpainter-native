@@ -504,6 +504,7 @@ void Editor::buildMenus() {
     edit->addAction(redo);
     edit->addSeparator();
     edit->addAction("Resize dimension…", this, &Editor::resizeWorld);
+    edit->addAction("Dimension border…", this, &Editor::editDimensionEdges);
     edit->addAction("Add dimension…", this, &Editor::newDimension);
     auto *view = menuBar()->addMenu("&View");
     view->addAction("3D terrain preview", this, &Editor::openRelief);
@@ -1030,6 +1031,46 @@ void Editor::resizeWorld() {
     try {
         document_.resizeWorld(QRect(x->value(), z->value(), w->value(), h->value()));
     } catch (const std::exception &error) { showError(QString::fromUtf8(error.what())); }
+}
+
+void Editor::editDimensionEdges() {
+    if (busy_) { return; }
+    QDialog dialog(this);
+    auto *layout = form(dialog, "Dimension border");
+    const auto &edges = document_.world().edges;
+    using Border = DimensionEdges::Border;
+    using Boundary = DimensionEdges::Boundary;
+    auto *border = new QComboBox(&dialog);
+    border->addItems({"None", "Void", "Water", "Lava", "Barrier",
+                      "Endless void", "Endless water", "Endless lava", "Endless barrier"});
+    border->setCurrentIndex(int(edges.border));
+    auto *width = integer(0, std::max(MaxExtent / 128, edges.width), edges.width, &dialog);
+    width->setSuffix(" tiles");
+    auto *level = integer(MinY, MaxY, edges.level, &dialog);
+    auto *wall = new QComboBox(&dialog);
+    auto *roof = new QComboBox(&dialog);
+    wall->addItems({"None", "Bedrock", "Barrier"});
+    roof->addItems({"None", "Bedrock", "Barrier"});
+    wall->setCurrentIndex(int(edges.wall));
+    roof->setCurrentIndex(int(edges.roof));
+    const auto borderType = [&] { return Border(border->currentIndex()); };
+    const auto refresh = [&] {
+        const auto type = borderType();
+        width->setEnabled(type != Border::None && type < Border::EndlessVoid);
+        level->setEnabled(type == Border::Water || type == Border::Lava || type == Border::EndlessWater || type == Border::EndlessLava);
+        wall->setEnabled(type < Border::EndlessVoid);
+    };
+    connect(border, &QComboBox::currentIndexChanged, &dialog, refresh);
+    refresh();
+    layout->addRow("Border", border);
+    layout->addRow("Width", width);
+    layout->addRow("Fluid level", level);
+    layout->addRow("Outer wall", wall);
+    layout->addRow("Roof", roof);
+    if (accept(dialog, layout, "Apply")) {
+        document_.setDimensionEdges({borderType(), width->value(), level->value(),
+                                      Boundary(wall->currentIndex()), Boundary(roof->currentIndex())});
+    }
 }
 
 void Editor::openRelief() {

@@ -1,9 +1,11 @@
 #include "anvil.h"
+#include "legacy_world.h"
 
 #include <QCoreApplication>
 #include <QCryptographicHash>
 #include <QDir>
 #include <QFile>
+#include <QFileInfo>
 #include <QTemporaryDir>
 #include <iostream>
 
@@ -18,7 +20,15 @@ int main(int argc, char **argv) {
         world.cells.fill(Cell{.height = 58, .terrain = Terrain::Stone}, 128 * 128);
         struct Fixture { const char *path; const char *sha256; };
         enum class Pass { Terrain, Resources, Caverns, Chasms, Lighting, LitCaverns, Caves, Ceiling, Frost, FrozenLake, Selection };
-        struct Case { const char *directory; ExportSettings::Edition edition; std::initializer_list<Fixture> files; Pass pass = Pass::Terrain; };
+        using Border = DimensionEdges::Border;
+        using Boundary = DimensionEdges::Boundary;
+        struct Case {
+            const char *directory;
+            ExportSettings::Edition edition;
+            std::initializer_list<Fixture> files;
+            Pass pass = Pass::Terrain;
+            DimensionEdges edges;
+        };
         const Case cases[]{
             {"1.21.11", ExportSettings::Edition::Java12111, {
                 {"level.dat", "4d7fa5c62b0ad396e66230c43ef62f8085e29767fff6255e05275165ee6592d1"},
@@ -97,6 +107,84 @@ int main(int argc, char **argv) {
                 {"level.dat", "93b2751fd6547d07db2709faba828f643f899a7498650ba78e27ff78db88cf0f"},
                 {"session.lock", "121bd109d766c8df8316f3924cbb3023e02ae3d4e0fdd3174dd7736eba53ac0f"},
                 {"region/r.0.0.mca", "f628dc50c1e63d37765e7375258c458b8d19cbfea6405fabbc977661c7b2711a"}}, Pass::Selection},
+            {"1.21.11-water-border", ExportSettings::Edition::Java12111, {
+                {"level.dat", "4d7fa5c62b0ad396e66230c43ef62f8085e29767fff6255e05275165ee6592d1"},
+                {"session.lock", "121bd109d766c8df8316f3924cbb3023e02ae3d4e0fdd3174dd7736eba53ac0f"},
+                {"region/r.-1.-1.mca", "0619b039ded49ea77c6b55a7244f0fab311682674d8615f9a43153aaa76c0316"},
+                {"region/r.-1.0.mca", "cd30e803beb9acddcb6f8662f568e73be4f17558c73e4d113a0c4142e373ce6b"},
+                {"region/r.0.-1.mca", "3d662f6eece34dc1923519d3444eb1e6625448fd35a93561fad28c0fec2e01ad"},
+                {"region/r.0.0.mca", "124a4c467ea8103524b2d02f48a47391f6eb9171c159f72d0d567097d50a2135"}}, Pass::Terrain,
+                {Border::Water, 1, 53, Boundary::Bedrock}},
+            {"1.21.11-lava-border", ExportSettings::Edition::Java12111, {
+                {"level.dat", "4d7fa5c62b0ad396e66230c43ef62f8085e29767fff6255e05275165ee6592d1"},
+                {"session.lock", "121bd109d766c8df8316f3924cbb3023e02ae3d4e0fdd3174dd7736eba53ac0f"},
+                {"region/r.-1.-1.mca", "830702b1f1e2cb518a2309d4e4eda7eb6510539979f6194a4003a4844426d487"},
+                {"region/r.-1.0.mca", "f088978e5348145d3be0ee070eea9659d72129f445ab7b5df8b64b576d3a473c"},
+                {"region/r.0.-1.mca", "640cc8a84f65b79a2dfb1b744f74cebdec4625d19d5874061acfdaa022609b02"},
+                {"region/r.0.0.mca", "af4f7cfbcb918603b9ea86760bf8d336436624cc47507631665c5ac5b07da08d"}}, Pass::Terrain,
+                {Border::Lava, 1, 53}},
+            {"1.21.11-void-border", ExportSettings::Edition::Java12111, {
+                {"level.dat", "4d7fa5c62b0ad396e66230c43ef62f8085e29767fff6255e05275165ee6592d1"},
+                {"session.lock", "121bd109d766c8df8316f3924cbb3023e02ae3d4e0fdd3174dd7736eba53ac0f"},
+                {"region/r.-1.-1.mca", "6edbf28a3e68c6f5475fac547098c4996f8f9d0bed09b6aadc81a94761bb7010"},
+                {"region/r.-1.0.mca", "be7feb8b7b13d56a0a6ffa76bbca2887882a77e4cbb914f121ce00c88a40f9b0"},
+                {"region/r.0.-1.mca", "6e8680c6d999e4cbb13599db33c20e70f0cfef346fe9f500e7c360e5f1be2849"},
+                {"region/r.0.0.mca", "1280569018d535dfc0cf809112dade7734b6d7ee99be2919b9d8289ef3ef3134"}}, Pass::Terrain,
+                {Border::Void, 1, 53}},
+            {"1.21.11-barrier-border", ExportSettings::Edition::Java12111, {
+                {"level.dat", "4d7fa5c62b0ad396e66230c43ef62f8085e29767fff6255e05275165ee6592d1"},
+                {"session.lock", "121bd109d766c8df8316f3924cbb3023e02ae3d4e0fdd3174dd7736eba53ac0f"},
+                {"region/r.-1.-1.mca", "44359b312366c36387f5514009b72e5e510e16f6a239320a084290db712d4750"},
+                {"region/r.-1.0.mca", "e26f921c24e72ce7e1abddda716b63a57df05ba4c050ab3368ae8ee6d2b7dae7"},
+                {"region/r.0.-1.mca", "f9fb776bcba56457faf3d7a3ba9a64626dd8e29b30810a722eef6acf76a9e645"},
+                {"region/r.0.0.mca", "e728c1bcdff38c49ab14fd372be410570c693fe6b2284c933ffd9d988dd89055"}}, Pass::Terrain,
+                {Border::Barrier, 1, 53, Boundary::None, Boundary::Bedrock}},
+            {"Java12111-endless-water", ExportSettings::Edition::Java12111, {
+                {"level.dat", "5b7d7f68f7e44459eebd6840105484d068fa3ec0df2f592b5a62d6b6e45009b0"},
+                {"region/r.0.0.mca", "5d4c8381171d0f833f007bc6a6ecb662afd3a5199e982daae6f34dd7d78085e4"},
+                {"session.lock", "121bd109d766c8df8316f3924cbb3023e02ae3d4e0fdd3174dd7736eba53ac0f"}}, Pass::Terrain,
+                {Border::EndlessWater, 1, 53}},
+            {"Java12111-endless-lava", ExportSettings::Edition::Java12111, {
+                {"level.dat", "ddd338e8cd5fa8dcd93f83fc043d1fbe7f2d858e599dd0b2a7d84939dba4ea5a"},
+                {"region/r.0.0.mca", "5d4c8381171d0f833f007bc6a6ecb662afd3a5199e982daae6f34dd7d78085e4"},
+                {"session.lock", "121bd109d766c8df8316f3924cbb3023e02ae3d4e0fdd3174dd7736eba53ac0f"}}, Pass::Terrain,
+                {Border::EndlessLava, 1, 53}},
+            {"Java12111-endless-void", ExportSettings::Edition::Java12111, {
+                {"level.dat", "8183e2c2a3e31b5dc6cc12bf84137a1962024b6dfabdfde301dc374b2ea7c1ca"},
+                {"region/r.0.0.mca", "5d4c8381171d0f833f007bc6a6ecb662afd3a5199e982daae6f34dd7d78085e4"},
+                {"session.lock", "121bd109d766c8df8316f3924cbb3023e02ae3d4e0fdd3174dd7736eba53ac0f"}}, Pass::Terrain,
+                {Border::EndlessVoid, 1, 53}},
+            {"Java12111-endless-barrier", ExportSettings::Edition::Java12111, {
+                {"level.dat", "878ccad2c76e92e0043276b7e95552ce564893f53f7b7427b8e4648591a18dc4"},
+                {"region/r.0.0.mca", "dbf9aec2bd8587d19e747e38bf10866d6925072c8559727a72dc90e602599471"},
+                {"session.lock", "121bd109d766c8df8316f3924cbb3023e02ae3d4e0fdd3174dd7736eba53ac0f"}}, Pass::Terrain,
+                {Border::EndlessBarrier, 1, 53, Boundary::None, Boundary::Bedrock}},
+            {"Java261-endless-barrier26", ExportSettings::Edition::Java261, {
+                {"data/minecraft/world_gen_settings.dat", "2551350d3d1f53a80242a882aec304e86eea9b415a511fa52e51782a875e022b"},
+                {"dimensions/minecraft/overworld/region/r.0.0.mca", "dbf9aec2bd8587d19e747e38bf10866d6925072c8559727a72dc90e602599471"},
+                {"level.dat", "6d1b69f6e9d026c87e88a625c41560941037e03b45714c638080b9ab3558abe1"},
+                {"session.lock", "121bd109d766c8df8316f3924cbb3023e02ae3d4e0fdd3174dd7736eba53ac0f"}}, Pass::Terrain,
+                {Border::EndlessBarrier, 1, 53, Boundary::None, Boundary::Bedrock}},
+            {"Java117-endless-lava17", ExportSettings::Edition::Java117, {
+                {"level.dat", "2db72a911ad7875969dd125d683856f9b65b4ee34340982230048fad0f58fef3"},
+                {"region/r.0.0.mca", "a62337f64aee35efc0e138d3a7b1f59d47986a207d804876df8a849044ae6c14"},
+                {"session.lock", "121bd109d766c8df8316f3924cbb3023e02ae3d4e0fdd3174dd7736eba53ac0f"}}, Pass::Terrain,
+                {Border::EndlessLava, 1, 53}},
+            {"Java115-endless-water15", ExportSettings::Edition::Java115, {
+                {"level.dat", "038fb733e624ae76e1c60e1233f5a5d5b7bbeb4312ac01a31052baea1c7cfe7e"},
+                {"region/r.0.0.mca", "a62337f64aee35efc0e138d3a7b1f59d47986a207d804876df8a849044ae6c14"},
+                {"session.lock", "121bd109d766c8df8316f3924cbb3023e02ae3d4e0fdd3174dd7736eba53ac0f"}}, Pass::Terrain,
+                {Border::EndlessWater, 1, 53}},
+            {"Java112-endless-void12", ExportSettings::Edition::Java112, {
+                {"level.dat", "3fc50dee05a4fae524df47f858f9fc3055ccc18870d8c6ede14be376b236cc05"},
+                {"region/r.0.0.mca", "54652cecda7d1fa40228b2aa931de54d83a340558e50f86c8607897ce19637d8"},
+                {"session.lock", "121bd109d766c8df8316f3924cbb3023e02ae3d4e0fdd3174dd7736eba53ac0f"}}, Pass::Terrain,
+                {Border::EndlessVoid, 1, 53}},
+            {"McRegion-endless-voidregion", ExportSettings::Edition::McRegion, {
+                {"level.dat", "eec2a91d7d1ee05e0411a40c2ee82b6b86cbba6e59be8fa587b24a33493566e3"},
+                {"region/r.0.0.mcr", "0c84071a25e596cc22ee535a05159400fec7c319bc20eb8d0cc53ff81f10bc99"},
+                {"session.lock", "121bd109d766c8df8316f3924cbb3023e02ae3d4e0fdd3174dd7736eba53ac0f"}}, Pass::Terrain,
+                {Border::EndlessVoid, 1, 53}},
         };
         int failures = 0;
         int argument = 1;
@@ -112,6 +200,20 @@ int main(int argc, char **argv) {
                 .selectedOverworldTiles = test.pass == Pass::Selection ? std::optional<QRect>(QRect(1, 0, 1, 1)) : std::nullopt,
                 .clockMillis = 1700000000000LL};
             auto input = world;
+            if (test.edges.border != Border::None) {
+                input.edges = test.edges;
+                input.surfaceSettings = SurfaceSettings{.terrainSeed = 123, .minimumTopDepth = 3, .coverSteepTerrain = true};
+                if (argc > argument) {
+                    const QFileInfo save(QString::fromLocal8Bit(argv[argument]));
+                    const auto source = save.dir().filePath(save.fileName() + ".world");
+                    input = readLegacyWorld(source).world;
+                    if (input.edges != test.edges) { throw std::runtime_error("Incorrect border settings in imported Java project."); }
+                }
+                const auto projectPath = path + ".wpnative";
+                writeProject(input, projectPath);
+                input = readProject(projectPath);
+                if (input.edges != test.edges) { throw std::runtime_error("Incorrect border settings after native project round trip."); }
+            }
             if (test.pass == Pass::Selection) {
                 input.bounds = QRect(0, 0, 256, 128);
                 input.cells.fill(Cell{.height = 58, .terrain = Terrain::Stone}, 256 * 128);
@@ -195,7 +297,7 @@ int main(int argc, char **argv) {
             }
             ++argument;
         }
-        if (!failures) { std::cout << "All nineteen controlled Minecraft exports match the Java reference.\n"; }
+        if (!failures) { std::cout << "All " << std::size(cases) << " controlled Minecraft exports match the Java reference.\n"; }
         else { directory.setAutoRemove(false); std::cerr << directory.path().toStdString() << '\n'; }
         return failures ? 1 : 0;
     } catch (const std::exception &error) {

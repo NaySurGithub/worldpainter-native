@@ -25,7 +25,7 @@ inline constexpr int MaxExtent = 4096;
 enum class Terrain : quint8 { Grass, Sand, Stone, Dirt, Gravel, Snow, Terracotta, Deepslate, Mud, Beach, CoarseDirt, StoneMix, Netherrack, EndStone, Sandstone, Count };
 enum class Biome : quint8 {
     Plains, Forest, Desert, Ocean, SnowyPlains, Taiga, Badlands, Jungle, Swamp, NetherWastes, TheEnd,
-    River, FrozenOcean, FrozenRiver, DeepOcean, SnowyTaiga, Count
+    River, FrozenOcean, FrozenRiver, DeepOcean, SnowyTaiga, TheVoid, Count
 };
 enum class Layer : quint16 {
     Trees = 1, Snow = 2, Frost = 4, Sand = 8, Void = 16, Lava = 32, Resources = 64, Caverns = 128, Chasms = 256, Caves = 512
@@ -129,6 +129,18 @@ struct MapOverlay {
     bool operator==(const MapOverlay &) const = default;
 };
 
+struct DimensionEdges {
+    enum class Border : quint8 { None, Void, Water, Lava, Barrier, EndlessVoid, EndlessWater, EndlessLava, EndlessBarrier };
+    enum class Boundary : quint8 { None, Bedrock, Barrier };
+    Border border = Border::None;
+    int width = 2;
+    int level = 62;
+    Boundary wall = Boundary::None;
+    Boundary roof = Boundary::None;
+    bool endless() const { return border >= Border::EndlessVoid; }
+    bool operator==(const DimensionEdges &) const = default;
+};
+
 struct World {
     QString name;
     qint64 seed = 0;
@@ -146,6 +158,7 @@ struct World {
     std::optional<FrostSettings> frostSettings;
     QVector<MapOverlay> overlays;
     bool showOverlays = true;
+    DimensionEdges edges;
 
     qsizetype index(QPoint point) const;
     const Cell &at(QPoint point) const;
@@ -195,6 +208,7 @@ public:
     void applyBrush(const Brush &brush, QPointF point, bool inverted = false, float pressure = 1);
     void resizeWorld(QRect bounds);
     void setOverlays(QVector<MapOverlay> overlays, bool visible);
+    void setDimensionEdges(DimensionEdges edges);
 
 signals:
     void reset();
@@ -209,6 +223,7 @@ private:
     friend class ResizeCommand;
     friend class AddDimensionCommand;
     friend class OverlayCommand;
+    friend class DimensionEdgesCommand;
     void applyStamp(QPointF point);
     float filterStrength(QPoint point, float strength) const;
     void flood(QPoint point);

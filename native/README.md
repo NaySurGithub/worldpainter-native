@@ -27,6 +27,7 @@ On Linux or Windows, use the same CMake configure and build steps with `CMAKE_PR
 - Switch dimensions in the header. **Edit → Add dimension** creates a Nether, End, Master, or ceiling. Set the roof altitude when creating a ceiling. Minecraft export inverts the ceiling into the corresponding playable dimension and uses the 16× Master terrain where detail terrain is absent. Save the whole project in one `.wpnative` file.
 - Import Minecraft Java terrain from McRegion and Anvil saves. Anvil imports cover the numeric, flattened, and modern chunk layouts. Imports sample terrain, water and lava levels, and biomes. Export the Overworld, Nether, and End using any of the nine Java format targets in WorldPainter 2.27.1. Exporting to a legacy format uses its lower build-height limits and converts block IDs where needed.
 - **File → Export Overworld tiles** exports a rectangle of 128-block tiles. If the original spawn is outside the selection, the save uses the selected area's center or the nearest available terrain.
+- **Edit → Dimension border** configures finite or endless water, lava, void, and barrier borders, plus bedrock or barrier walls and roofs. Selected-tile export skips finite borders and outer walls. Native projects store these settings, and Java imports retain them.
 - **Generate underground resources** uses resource layer intensity, vertical ranges, and per-material placement settings from an imported Java project. Paint the Resources layer to change local intensity.
 - **Carve Caverns, Chasms and Caves** applies the painted layers with the depth limits and intensity from an imported Java project. The editor supports painting these layers and keeping their settings in a native project.
 - **Calculate skylight and block light** and **Schedule water and lava flow** are available for the 1.18 or later formats. Lighting propagates between neighboring chunks. Fluid scheduling writes ticks for exposed water and lava sources.
@@ -81,6 +82,14 @@ java -Djava.awt.headless=true -Duser.home="$ref" -cp '/path/to/worldpainter/lib/
   native/reference/ExportReference.java controlledFrozenLake "$ref/frozen-lake"
 java -Djava.awt.headless=true -Duser.home="$ref" -cp '/path/to/worldpainter/lib/*' \
   native/reference/ExportReference.java controlledSelection "$ref/tile-selection"
+for material in Water Lava Void Barrier; do
+  java -Djava.awt.headless=true -Duser.home="$ref" -cp '/path/to/worldpainter/lib/*' \
+    native/reference/ExportReference.java "controlled${material}Border" "$ref/border$material"
+done
+for profile in Water Lava Void Barrier Barrier26 Lava17 Water15 Void12 VoidRegion; do
+  java -Djava.awt.headless=true -Duser.home="$ref" -cp '/path/to/worldpainter/lib/*' \
+    native/reference/ExportReference.java "controlledEndless$profile" "$ref/endless$profile"
+done
 native/build/terrain_parity "$ref/tiles"
 native/build/export_parity "$ref/exports/Controlled Flat" "$ref/exports26/Controlled Flat" \
   "$ref/ores/Controlled Flat" "$ref/caverns/Controlled Flat" "$ref/chasms/Controlled Flat" \
@@ -88,11 +97,16 @@ native/build/export_parity "$ref/exports/Controlled Flat" "$ref/exports26/Contro
   "$ref/exports17/Controlled Flat" "$ref/exports15/Controlled Flat" "$ref/exports12/Controlled Flat" \
   "$ref/exportsRegion/Controlled Flat" "$ref/skylight/Controlled Flat" "$ref/lava-light/Controlled Flat" \
   "$ref/tunnels/Controlled Flat" "$ref/ceiling/Controlled Flat" \
-  "$ref/frost/Controlled Flat" "$ref/frozen-lake/Controlled Flat" "$ref/tile-selection/Controlled Flat"
+  "$ref/frost/Controlled Flat" "$ref/frozen-lake/Controlled Flat" "$ref/tile-selection/Controlled Flat" \
+  "$ref/borderWater/Controlled Flat" "$ref/borderLava/Controlled Flat" \
+  "$ref/borderVoid/Controlled Flat" "$ref/borderBarrier/Controlled Flat" \
+  "$ref/endlessWater/Controlled Flat" "$ref/endlessLava/Controlled Flat" "$ref/endlessVoid/Controlled Flat" \
+  "$ref/endlessBarrier/Controlled Flat" "$ref/endlessBarrier26/Controlled Flat" "$ref/endlessLava17/Controlled Flat" \
+  "$ref/endlessWater15/Controlled Flat" "$ref/endlessVoid12/Controlled Flat" "$ref/endlessVoidRegion/Controlled Flat"
 native/build/height_map_parity "$ref/heightmaps"
 ```
 
-Seven terrain fixtures compare fixed-point elevations, water levels, terrain IDs, and relevant layer data. They include a Master dimension filling exterior terrain and a missing detail chunk. Eight brush fixtures cover 12 shapes, raise and lower, smoothing and flattening, erosion, water and lava fills, the sponge, mountain, both pyramids, painting and erasing layers, and filtered height edits. They include negative coordinates, pressure, and multiple ticks. Nineteen controlled Minecraft exports compare complete level metadata, `session.lock`, and regions. The fixtures cover all nine format targets, resource settings, all three cave carving layers without decorations, lighting, scheduled lava ticks, an inverted ceiling, Frost, and export of a selected tile with a relocated spawn. The fixtures fix the clock and the lava tick fixture also fixes Java's random seed.
+Seven terrain fixtures compare fixed-point elevations, water levels, terrain IDs, and relevant layer data. They include a Master dimension filling exterior terrain and a missing detail chunk. Eight brush fixtures cover 12 shapes, raise and lower, smoothing and flattening, erosion, water and lava fills, the sponge, mountain, both pyramids, painting and erasing layers, and filtered height edits. They include negative coordinates, pressure, and multiple ticks. Thirty-two controlled Minecraft exports compare complete level metadata, `session.lock`, and regions. The fixtures cover all nine format targets, resource settings, all three cave carving layers without decorations, lighting, scheduled lava ticks, an inverted ceiling, Frost, selected tiles, and finite and endless dimension borders. The fixtures fix the clock and the lava tick fixture also fixes Java's random seed. The border fixtures disable fluid scheduling.
 
 Eight height-map export fixtures compare the complete PNG or TIFF bytes, including missing tiles, negative tile coordinates, hidden chunks, and a legacy project with a different build-height baseline. Two height-map import fixtures compare raw heights, water, terrain IDs, and void flags after PNG or 32-bit TIFF import. The official portable distribution's TIFF writer throws when asked to write 32-bit floating-point pixels. The native editor currently offers the integer sample formats for export.
 

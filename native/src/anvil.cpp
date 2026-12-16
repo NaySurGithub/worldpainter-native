@@ -80,16 +80,24 @@ enum class Block : quint8 {
     Air, Grass, Sand, Stone, Dirt, Gravel, SnowBlock, Terracotta, Deepslate, Mud, Bedrock, Water, Lava, Snow,
     Ice, OakLog, OakLeaves, CoarseDirt, Chest, Netherrack, EndStone, Sandstone, GoldOre, IronOre, CoalOre, LapisOre, DiamondOre, RedstoneOre, EmeraldOre,
     CopperOre, NetherGoldOre, NetherQuartzOre, AncientDebris, DeepGoldOre, DeepIronOre, DeepCoalOre, DeepLapisOre,
-    DeepDiamondOre, DeepRedstoneOre, DeepEmeraldOre, DeepCopperOre, Glass, Snow2, Snow3, Snow4, Snow5, Snow6, Snow7, Snow8, Count
+    DeepDiamondOre, DeepRedstoneOre, DeepEmeraldOre, DeepCopperOre, Glass, Snow2, Snow3, Snow4, Snow5, Snow6, Snow7, Snow8,
+    Clay, Barrier, SnowyGrass, Count
 };
 constexpr const char *blocks[]{"air", "grass_block", "sand", "stone", "dirt", "gravel", "snow_block",
     "terracotta", "deepslate", "mud", "bedrock", "water", "lava", "snow", "ice", "oak_log", "oak_leaves", "coarse_dirt", "chest", "netherrack", "end_stone", "sandstone", "gold_ore", "iron_ore", "coal_ore", "lapis_ore", "diamond_ore",
     "redstone_ore", "emerald_ore", "copper_ore", "nether_gold_ore", "nether_quartz_ore", "ancient_debris",
     "deepslate_gold_ore", "deepslate_iron_ore", "deepslate_coal_ore", "deepslate_lapis_ore", "deepslate_diamond_ore",
     "deepslate_redstone_ore", "deepslate_emerald_ore", "deepslate_copper_ore", "glass",
-    "snow", "snow", "snow", "snow", "snow", "snow", "snow"};
+    "snow", "snow", "snow", "snow", "snow", "snow", "snow", "clay", "barrier", "grass_block"};
 constexpr const char *biomes[]{"plains", "forest", "desert", "ocean", "snowy_plains", "taiga", "badlands", "jungle",
-    "swamp", "nether_wastes", "the_end", "river", "frozen_ocean", "frozen_river", "deep_ocean", "snowy_taiga"};
+    "swamp", "nether_wastes", "the_end", "river", "frozen_ocean", "frozen_river", "deep_ocean", "snowy_taiga", "the_void"};
+
+using Border = DimensionEdges::Border;
+using Boundary = DimensionEdges::Boundary;
+
+Block boundaryBlock(Boundary boundary) {
+    return boundary == Boundary::Bedrock ? Block::Bedrock : Block::Barrier;
+}
 
 QString regionPath(DimensionKey key, bool separated) {
     if (separated) {
@@ -126,6 +134,8 @@ Tag blockState(Block block, bool referenceFormat) {
     if (block == Block::OakLeaves) {
         state["Properties"] = compound({{"distance", string("1")}, {"persistent", string("true")},
                                        {"waterlogged", string("false")}});
+    } else if (block == Block::Grass || block == Block::SnowyGrass) {
+        state["Properties"] = compound({{"snowy", string(block == Block::SnowyGrass ? "true" : "false")}});
     } else if (const int layers = snowThickness(block)) {
         state["Properties"] = compound({{"layers", string(QString::number(layers))}});
     } else if (block == Block::RedstoneOre || block == Block::DeepRedstoneOre) {
@@ -234,6 +244,12 @@ Tag palette(const std::array<Value, Count> &values, int minimumBits, Type type, 
     return tag;
 }
 
+Block subsurfaceBlock(int y, const ExportSettings &settings, DimensionKey key) {
+    if (key == Nether) { return Block::Netherrack; }
+    if (key == End) { return Block::EndStone; }
+    return y < 0 && settings.subsurface == ExportSettings::Subsurface::StoneAndDeepslate ? Block::Deepslate : Block::Stone;
+}
+
 Block columnBlock(const Cell &cell, int ground, int y, const ExportSettings &settings, DimensionKey key,
                   int topDepth = 4, bool bottomless = false) {
     static constexpr Block surfaces[]{Block::Grass, Block::Sand, Block::Stone, Block::Dirt, Block::Gravel,
@@ -241,12 +257,7 @@ Block columnBlock(const Cell &cell, int ground, int y, const ExportSettings &set
         Block::Stone, Block::Netherrack, Block::EndStone, Block::Sandstone};
     if (!cell.present || hasLayer(cell, Layer::Void)) { return Block::Air; }
     if (!bottomless && y == (key == Overworld && !usesOldBuildHeight(settings.edition) ? MinY : 0)) { return Block::Bedrock; }
-    if (y <= ground - topDepth) {
-        if (key == Nether) { return Block::Netherrack; }
-        if (key == End) { return Block::EndStone; }
-        return y < 0 && settings.subsurface == ExportSettings::Subsurface::StoneAndDeepslate ? Block::Deepslate
-                                                                                          : Block::Stone;
-    }
+    if (y <= ground - topDepth) { return subsurfaceBlock(y, settings, key); }
     if (y < ground) {
         if (cell.terrain == Terrain::Grass || cell.terrain == Terrain::Snow) { return Block::Dirt; }
         return surfaces[int(cell.terrain)];
@@ -295,12 +306,12 @@ public:
         }
     }
 
-    int depth(const World &world, QPoint point, int ground) const {
+    int depth(const World &world, QPoint point, int ground, bool coverSteepTerrain = true) const {
         if (!settings_) { return 4; }
         constexpr float Blobs = 16.411f;
         const float noise = depthNoise_.sample(point.x() / Blobs, point.y() / Blobs, ground / Blobs);
         int result = settings_->minimumTopDepth + int(std::floor(double((noise + 0.5f) * settings_->topDepthVariation) + 0.5));
-        if (settings_->coverSteepTerrain) {
+        if (coverSteepTerrain && settings_->coverSteepTerrain) {
             for (const auto offset : {QPoint(-1, 0), QPoint(1, 0), QPoint(0, -1), QPoint(0, 1)}) {
                 const auto neighbor = point + offset;
                 if (world.contains(neighbor)) {
@@ -374,7 +385,10 @@ LegacyBlock numericBlock(Block block, bool region) {
         {14}, {15}, {16}, {21}, {56}, {73}, {129}, {15}, {20}
     };
     static_assert(std::size(values) == int(Block::Snow2));
-    if (block >= Block::Snow2) { return {78, quint8(snowThickness(block) - 1)}; }
+    if (const auto snow = snowThickness(block)) { return {78, quint8(snow - 1)}; }
+    if (block == Block::Clay) { return {82}; }
+    if (block == Block::Barrier) { return {166}; }
+    if (block == Block::SnowyGrass) { return {2}; }
     if (region && block == Block::Terracotta) { return {45}; }
     if (region && block == Block::NetherQuartzOre) { return {87}; }
     return values[int(block)];
@@ -388,7 +402,7 @@ void setNibble(QByteArray &values, int index, quint8 value) {
 Tag byteArray(QByteArray values) { return Tag{.type = Type::Bytes, .bytes = std::move(values)}; }
 
 int legacyBiome(Biome biome) {
-    static constexpr int values[]{1, 4, 2, 0, 12, 5, 37, 21, 6, 8, 9, 7, 10, 11, 24, 30};
+    static constexpr int values[]{1, 4, 2, 0, 12, 5, 37, 21, 6, 8, 9, 7, 10, 11, 24, 30, 127};
     return values[int(biome)];
 }
 
@@ -423,13 +437,16 @@ Biome quartBiome(const std::array<Cell, ChunkColumns> &columns, int firstX, int 
 }
 
 QByteArray legacyChunkData(int x, int z, Edition edition, qint64 now, const std::array<Cell, ChunkColumns> &columns,
-                           const std::array<int, ChunkColumns> &ground, std::span<SectionBlocks> sections, Tag::List blockEntities) {
+                           const std::array<int, ChunkColumns> &ground, std::span<SectionBlocks> sections, Tag::List blockEntities,
+                           bool covered) {
     const int top = lastBuildHeight(edition);
     QVector<qint32> heights(ChunkColumns);
     QByteArray biomes2D(ChunkColumns, '\0');
     for (int i = 0; i < ChunkColumns; ++i) {
         const auto &cell = columns[i];
-        if (cell.present && !hasLayer(cell, Layer::Void)) { heights[i] = std::min(top, std::max(ground[i], int(cell.water)) + 1); }
+        if (cell.present && (covered || !hasLayer(cell, Layer::Void))) {
+            heights[i] = covered ? top : std::min(top, std::max(ground[i], int(cell.water)) + 1);
+        }
         biomes2D[i] = char(legacyBiome(cell.biome));
     }
     const auto entities = list(Type::Compound);
@@ -542,6 +559,7 @@ struct RenderedChunk {
     Tag::List blockEntities;
     Tag::List fluidTicks;
     int firstSection = 0;
+    bool covered = false;
 };
 
 struct SectionLight {
@@ -558,6 +576,7 @@ int opacity(Block block) {
         case Block::Air:
         case Block::Chest:
         case Block::Lava:
+        case Block::Barrier:
         case Block::Glass: return 0;
         default: return 15;
     }
@@ -967,6 +986,13 @@ RenderedChunk renderChunk(const World &world, int chunkX, int chunkZ, const Expo
             }
         }
     }
+    if (world.edges.roof != Boundary::None) {
+        chunk.covered = true;
+        auto &section = terrainSections.back();
+        for (int column = 0; column < ColumnCount; ++column) {
+            if (columns[column].present) { section[15 * ColumnCount + column] = boundaryBlock(world.edges.roof); }
+        }
+    }
     if (settings.includeCaverns) {
         const auto caverns = world.cavernSettings.value_or(CaveLayerSettings{});
         const auto chasms = world.chasmSettings.value_or(CaveLayerSettings{});
@@ -1033,6 +1059,76 @@ RenderedChunk renderChunk(const World &world, int chunkX, int chunkZ, const Expo
     return chunk;
 }
 
+class BorderTerrain {
+public:
+    explicit BorderTerrain(qint64 seed)
+        : floor_(seed), sand_(qint64(quint64(seed) + 26796036)), clay_(qint64(quint64(seed) + 161603308)) {}
+
+    int floor(QPoint point, int level) const {
+        const int base = std::max(level - 20, 0);
+        const int variation = std::min(15, (level - base) / 2);
+        return int(std::floor(base + (floor_.sample(point.x() / 32.771f, point.y() / 32.771f) + 0.5f) * variation + 0.5));
+    }
+
+    Block beach(QPoint point, int y) const {
+        static const float clayThreshold = resourceThreshold(40);
+        static const float sandThreshold = resourceThreshold(400) * 1.5f;
+        static const float gravelThreshold = resourceThreshold(200) * 1.5f;
+        const float x = point.x() / 16.411f, z = point.y() / 16.411f, height = y / 16.411f;
+        if (clay_.sample(x, z, height) >= clayThreshold) { return Block::Clay; }
+        const float sand = sand_.sample(point.x() / 131.101f, point.y() / 131.101f, height) + sand_.sample(x, z, height) / 2;
+        if (sand >= sandThreshold) { return Block::Sand; }
+        if (-sand >= gravelThreshold) { return Block::Gravel; }
+        return Block::Grass;
+    }
+
+private:
+    PerlinNoise floor_, sand_, clay_;
+};
+
+RenderedChunk renderEdge(const World &world, int chunkX, int chunkZ, const ExportSettings &settings, DimensionKey key,
+                         const SurfacePattern &pattern, const BorderTerrain &terrain, bool wall) {
+    const bool oldHeight = usesOldBuildHeight(settings.edition);
+    const int minimum = key == Overworld && !oldHeight ? MinY : 0;
+    const int maximum = oldHeight ? lastBuildHeight(settings.edition) : key == Overworld ? MaxY : 255;
+    const Border border = world.edges.border;
+    const bool solid = wall || border == Border::Barrier;
+    const bool fluid = !wall && (border == Border::Water || border == Border::Lava);
+    const Biome biome = wall ? Biome::Plains : key == Nether ? Biome::NetherWastes : key == End ? Biome::TheEnd :
+        border == Border::Water ? Biome::Ocean :
+        (border == Border::Void || border == Border::Barrier) && settings.edition < Edition::Java112 ? Biome::TheVoid : Biome::Plains;
+    const int level = std::min(world.edges.level, maximum);
+    RenderedChunk chunk{.firstSection = minimum / ChunkSize, .covered = solid || world.edges.roof != Boundary::None};
+    chunk.blocks.resize((maximum - minimum + 1) / ChunkSize);
+    chunk.columns.fill(Cell{.water = qint16(fluid ? level : minimum), .biome = biome,
+                            .layers = quint8(!solid && !fluid ? Layer::Void : Layer{})});
+    if (solid) {
+        const auto block = wall ? boundaryBlock(world.edges.wall) : Block::Barrier;
+        for (auto &section : chunk.blocks) { section.fill(block); }
+    } else if (fluid) {
+        const auto liquid = border == Border::Water ? Block::Water : Block::Lava;
+        for (int i = 0; i < ChunkColumns; ++i) {
+            const QPoint point(chunkX * ChunkSize + i % ChunkSize, chunkZ * ChunkSize + i / ChunkSize);
+            const int floor = terrain.floor(point, world.edges.level);
+            const int subfloor = floor - pattern.depth(world, point, floor, false);
+            chunk.ground[i] = floor;
+            for (int y = minimum; y <= std::min(maximum, std::max(floor, level)); ++y) {
+                Block block;
+                if (y == minimum && !pattern.bottomless()) { block = Block::Bedrock; }
+                else if (y <= subfloor) { block = subsurfaceBlock(y, settings, key); }
+                else if (y <= floor) { block = terrain.beach(point, y); }
+                else { block = liquid; }
+                chunk.blocks[(y - minimum) / ChunkSize][(y & 15) * ChunkColumns + i] =
+                    pattern.resources(chunk.columns[i], block, point, y, subfloor);
+            }
+        }
+    }
+    if (!wall && world.edges.roof != Boundary::None) {
+        std::fill_n(chunk.blocks.back().begin() + 15 * ChunkColumns, ChunkColumns, boundaryBlock(world.edges.roof));
+    }
+    return chunk;
+}
+
 void mergeCeiling(RenderedChunk &ground, const RenderedChunk &ceiling, const World &roof, bool skipBedrockFloor) {
     if (ceiling.blocks.empty()) { return; }
     if (ground.blocks.empty()) {
@@ -1064,9 +1160,25 @@ void mergeCeiling(RenderedChunk &ground, const RenderedChunk &ceiling, const Wor
 QByteArray chunkData(RenderedChunk &chunk, int chunkX, int chunkZ, qint64 now, const ExportSettings &settings,
                      const std::vector<SectionLight> &lighting = {}) {
     if (chunk.blocks.empty()) { return {}; }
+    for (int section = 0; section < int(chunk.blocks.size()); ++section) {
+        for (int i = 0; i < int(chunk.blocks[section].size()); ++i) {
+            auto &block = chunk.blocks[section][i];
+            if (block != Block::Grass) { continue; }
+            const int aboveIndex = i + ChunkColumns;
+            const bool nextSection = aboveIndex >= int(chunk.blocks[section].size());
+            if (nextSection && section + 1 == int(chunk.blocks.size())) { continue; }
+            const Block above = chunk.blocks[section + int(nextSection)][aboveIndex % (ChunkSize * ChunkColumns)];
+            if (above == Block::Water || above == Block::Ice || opacity(above) == 15) {
+                block = Block::Dirt;
+            } else if (snowThickness(above)) {
+                block = Block::SnowyGrass;
+            }
+        }
+    }
     auto &blockEntities = chunk.blockEntities;
     if (usesOldBuildHeight(settings.edition)) {
-        return legacyChunkData(chunkX, chunkZ, settings.edition, now, chunk.columns, chunk.ground, chunk.blocks, std::move(blockEntities));
+        return legacyChunkData(chunkX, chunkZ, settings.edition, now, chunk.columns, chunk.ground, chunk.blocks,
+                              std::move(blockEntities), chunk.covered);
     }
     const int firstSection = chunk.firstSection;
     const bool referenceFormat = usesWorldPainterCodec(settings);
@@ -1145,8 +1257,88 @@ QByteArray chunkData(RenderedChunk &chunk, int chunkX, int chunkZ, qint64 now, c
     })));
 }
 
-Tag generationDimensions(qint64 seed, bool legacy = false) {
-    const auto dimension = [seed, legacy](const char *name, const char *preset) {
+struct FlatBorder {
+    Biome biome = Biome::Plains;
+    bool features = false;
+    std::vector<std::pair<QString, int>> layers;
+};
+
+FlatBorder endlessBorder(const World &world, DimensionKey key, Edition edition) {
+    const int minimum = key == Overworld && !usesOldBuildHeight(edition) ? MinY : 0;
+    const int maximum = usesOldBuildHeight(edition) ? lastBuildHeight(edition) : key == Overworld ? MaxY : 255;
+    const auto border = world.edges.border;
+    const auto roof = world.edges.roof;
+    const bool floor = !world.surfaceSettings || !world.surfaceSettings->bottomless;
+    FlatBorder preset;
+    const auto add = [&](const char *block, int thickness) {
+        if (thickness > 0) { preset.layers.emplace_back(id(block), thickness); }
+    };
+    if (border == Border::EndlessVoid) {
+        add("air", 1);
+        if (edition < Edition::Java112) { preset.biome = Biome::TheVoid; }
+    } else if (border == Border::EndlessBarrier) {
+        add("barrier", maximum - minimum + 1 - int(roof == Boundary::Bedrock));
+        if (roof == Boundary::Bedrock) { add("bedrock", 1); }
+        if (edition < Edition::Java112) { preset.biome = Biome::TheVoid; }
+    } else {
+        const int borderHeight = std::clamp(world.edges.level, minimum, maximum) - minimum + 1;
+        const int fluid = std::clamp(borderHeight / 2, 1, 20);
+        const int deep = minimum < 0 ? std::clamp(borderHeight - fluid - int(floor) - 5, 0, 64 - int(floor)) : 0;
+        const int stone = std::max(borderHeight - fluid - deep - int(floor) - 5, 0);
+        const int dirt = std::max(borderHeight - fluid - deep - stone - int(floor), 0);
+        if (floor) { add("bedrock", 1); }
+        add("deepslate", deep);
+        add("stone", stone);
+        add("dirt", dirt);
+        add(border == Border::EndlessWater ? "water" : "lava", fluid);
+        if (border == Border::EndlessWater) { preset.biome = Biome::Ocean; }
+        preset.features = key == Overworld;
+    }
+    if (roof != Boundary::None && border != Border::EndlessBarrier) {
+        int height = 0;
+        for (const auto &layer : preset.layers) { height += layer.second; }
+        add("air", maximum - minimum - height);
+        add(blocks[int(boundaryBlock(roof))], 1);
+    }
+    if (key == Nether) { preset.biome = Biome::NetherWastes; }
+    if (key == End) { preset.biome = Biome::TheEnd; }
+    return preset;
+}
+
+Tag flatGeneratorOptions(const FlatBorder &preset, Edition edition) {
+    if (edition >= Edition::Java112) {
+        QStringList layers;
+        for (const auto &[block, height] : preset.layers) {
+            layers.push_back(height == 1 ? block : QString::number(height) + u'*' + block);
+        }
+        const auto structures = preset.features ? "oceanmonument,biome_1,decoration,mineshaft,dungeon" : "";
+        return string(QStringLiteral("3;%1;%2;%3").arg(layers.join(u','), QString::number(legacyBiome(preset.biome)), structures));
+    }
+    Tag::List layers;
+    for (const auto &[block, height] : preset.layers) {
+        auto thickness = integer(height);
+        if (edition == Edition::Java115) { thickness.type = Type::Short; }
+        layers.push_back(ordered({{"block", string(block)}, {"height", thickness}}));
+    }
+    const auto biome = string(id(biomes[int(preset.biome)]));
+    if (edition == Edition::Java115) {
+        const auto structures = preset.features ? ordered({{"oceanmonument", compound({})}, {"biome_1", compound({})},
+            {"decoration", compound({})}, {"mineshaft", compound({})}, {"dungeon", compound({})}}) : compound({});
+        return ordered({{"layers", list(Type::Compound, std::move(layers))}, {"structures", structures}, {"biome", biome}});
+    }
+    return ordered({{"layers", list(Type::Compound, std::move(layers))},
+                    {"structures", ordered({{"structures", compound({})}, {"stronghold", compound({})}})},
+                    {"features", byte(preset.features)}, {"lakes", byte(0)}, {"biome", biome}});
+}
+
+Tag generationDimensions(qint64 seed, Edition edition, const Project &project) {
+    const bool legacy = edition == Edition::Java117;
+    const auto dimension = [seed, edition, legacy, &project](DimensionKey key, const char *name, const char *preset) {
+        const auto it = project.dimensions.constFind(key);
+        if (it != project.dimensions.cend() && it->edges.endless()) {
+            return ordered({{"generator", ordered({{"settings", flatGeneratorOptions(endlessBorder(*it, key, edition), edition)},
+                                                    {"type", string(id("flat"))}})}, {"type", string(id(name))}});
+        }
         auto biomeSource = preset == std::string_view("end")
             ? ordered({{"seed", longInt(seed)}, {"type", string(id("the_end"))}})
             : ordered({{"preset", string(id(preset))}, {"type", string(id("multi_noise"))}});
@@ -1158,21 +1350,31 @@ Tag generationDimensions(qint64 seed, bool legacy = false) {
         return ordered({{"generator", ordered({{"settings", string(id(preset))}, {"seed", longInt(seed)},
             {"biome_source", biomeSource}, {"type", string(id("noise"))}})}, {"type", string(id(name))}});
     };
-    return ordered({{"minecraft:overworld", dimension("overworld", "overworld")},
-                    {"minecraft:the_nether", dimension("the_nether", "nether")},
-                    {"minecraft:the_end", dimension("the_end", "end")}});
+    return ordered({{"minecraft:overworld", dimension(Overworld, "overworld", "overworld")},
+                    {"minecraft:the_nether", dimension(Nether, "the_nether", "nether")},
+                    {"minecraft:the_end", dimension(End, "the_end", "end")}});
 }
 
-QByteArray legacyLevelData(const World &world, const ExportSettings &settings, int spawnHeight, qint64 now) {
+QByteArray legacyLevelData(const World &world, const ExportSettings &settings, int spawnHeight, qint64 now, const Project &project) {
     const auto spawnX = integer(world.spawn.x()), spawnY = integer(spawnHeight), spawnZ = integer(world.spawn.y());
     const auto player = ordered({{"SpawnY", spawnY}, {"SpawnZ", spawnZ}, {"Pos", list(Type::Double,
         {decimal(world.spawn.x() + 0.5), decimal(spawnHeight), decimal(world.spawn.y() + 0.5)})}, {"SpawnX", spawnX}, {"SpawnForced", byte(1)}});
+    const auto writeEarlyLevel = [&](Tag data, const char *flat, const char *anchor) {
+        if (world.edges.endless()) {
+            data.fields["generatorName"] = string(flat);
+            data.fields["generatorOptions"] = flatGeneratorOptions(endlessBorder(world, Overworld, settings.edition), settings.edition);
+            data.fields.erase("generatorVersion");
+            data.keyOrder.removeAll("generatorVersion");
+            data.keyOrder.insert(data.keyOrder.indexOf(QLatin1String(anchor)), "generatorOptions");
+        }
+        return zip(write(compound({{"Data", std::move(data)}})), true);
+    };
     if (settings.edition == Edition::McRegion) {
-        return zip(write(compound({{"Data", ordered({{"RandomSeed", longInt(world.seed)}, {"generatorName", string("DEFAULT")},
+        return writeEarlyLevel(ordered({{"RandomSeed", longInt(world.seed)}, {"generatorName", string("DEFAULT")},
             {"Player", player}, {"SpawnY", spawnY}, {"SpawnZ", spawnZ}, {"hardcore", byte(0)}, {"Difficulty", byte(2)},
             {"SpawnX", spawnX}, {"GameType", integer(int(settings.mode))}, {"MapFeatures", byte(settings.structures)},
             {"version", integer(19132)}, {"LastPlayed", longInt(now)}, {"LevelName", string(world.name)},
-            {"allowCommands", byte(settings.allowCommands)}, {"SpawnDimension", string(id("overworld"))}})}})), true);
+            {"allowCommands", byte(settings.allowCommands)}, {"SpawnDimension", string(id("overworld"))}}), "FLAT", "LastPlayed");
     }
     const auto version = integer(currentDataVersion(settings.edition));
     const auto versionTag = ordered({{"Snapshot", byte(0)}, {"Id", version}, {"Name", string("WorldPainter")}});
@@ -1183,33 +1385,33 @@ QByteArray legacyLevelData(const World &world, const ExportSettings &settings, i
             {"version", integer(19133)}, {"BorderSafeZone", decimal(5)}, {"BorderWarningBlocks", decimal(5)},
             {"BorderDamagePerBlock", decimal(0.2f)}, {"BorderWarningTime", decimal(15)}, {"LastPlayed", longInt(now)},
             {"WorldGenSettings", ordered({{"seed", longInt(world.seed)}, {"generate_features", byte(settings.structures)},
-                {"dimensions", generationDimensions(world.seed, true)}})},
+                {"dimensions", generationDimensions(world.seed, settings.edition, project)}})},
             {"BorderSizeLerpTarget", decimal(60000000)}, {"Version", versionTag}, {"LevelName", string(world.name)},
             {"BorderSize", decimal(60000000)}, {"DataVersion", version}, {"allowCommands", byte(settings.allowCommands)},
             {"SpawnDimension", string(id("overworld"))}})}})), true);
     }
-    return zip(write(compound({{"Data", ordered({{"RandomSeed", longInt(world.seed)}, {"generatorName", string("default")},
+    return writeEarlyLevel(ordered({{"RandomSeed", longInt(world.seed)}, {"generatorName", string("default")},
         {"BorderCenterZ", decimal(0)}, {"Difficulty", byte(2)}, {"BorderSizeLerpTime", longInt(0)}, {"GameType", integer(int(settings.mode))},
         {"MapFeatures", byte(settings.structures)}, {"BorderCenterX", decimal(0)}, {"BorderWarningBlocks", decimal(5)},
         {"BorderDamagePerBlock", decimal(0.2f)}, {"BorderSizeLerpTarget", decimal(60000000)}, {"Version", versionTag},
         {"allowCommands", byte(settings.allowCommands)}, {"SpawnDimension", string(id("overworld"))}, {"Player", player},
         {"SpawnY", spawnY}, {"SpawnZ", spawnZ}, {"hardcore", byte(0)}, {"SpawnX", spawnX}, {"generatorVersion", integer(1)},
         {"version", integer(19133)}, {"BorderSafeZone", decimal(5)}, {"BorderWarningTime", decimal(15)}, {"LastPlayed", longInt(now)},
-        {"LevelName", string(world.name)}, {"BorderSize", decimal(60000000)}, {"DataVersion", version}})}})), true);
+        {"LevelName", string(world.name)}, {"BorderSize", decimal(60000000)}, {"DataVersion", version}}), "flat", "BorderWarningTime");
 }
 
-QByteArray generationData(const World &world, const ExportSettings &settings) {
+QByteArray generationData(const World &world, const ExportSettings &settings, const Project &project) {
     return zip(write(ordered({{"data", ordered({{"generate_structures", byte(settings.structures)},
-        {"seed", longInt(world.seed)}, {"dimensions", generationDimensions(world.seed)}})},
+        {"seed", longInt(world.seed)}, {"dimensions", generationDimensions(world.seed, settings.edition, project)}})},
         {"DataVersion", integer(DataVersion261)}})), true);
 }
 
-QByteArray levelData(const World &world, const ExportSettings &settings, qint64 now) {
+QByteArray levelData(const World &world, const ExportSettings &settings, qint64 now, const Project &project) {
     const auto &spawn = world.at(world.spawn);
     const bool oldHeight = usesOldBuildHeight(settings.edition);
     const int spawnHeight = std::clamp(std::max(int(std::lround(spawn.height)), int(spawn.water)) + 1,
                                        oldHeight ? 1 : MinY + 1, lastBuildHeight(settings.edition));
-    if (oldHeight) { return legacyLevelData(world, settings, spawnHeight, now); }
+    if (oldHeight) { return legacyLevelData(world, settings, spawnHeight, now, project); }
     if (settings.edition == ExportSettings::Edition::Java261) {
         const bool compatible = settings.layout == ExportSettings::Layout::WorldPainter;
         return zip(write(compound({{"Data", ordered({
@@ -1236,7 +1438,7 @@ QByteArray levelData(const World &world, const ExportSettings &settings, qint64 
             {"GameType", integer(int(settings.mode))}, {"BorderCenterX", decimal(0)}, {"BorderWarningBlocks", decimal(5)},
             {"BorderDamagePerBlock", decimal(0.2f)},
             {"WorldGenSettings", ordered({{"seed", longInt(world.seed)}, {"generate_features", byte(settings.structures)},
-                {"dimensions", generationDimensions(world.seed)}})},
+                {"dimensions", generationDimensions(world.seed, settings.edition, project)}})},
             {"BorderSizeLerpTarget", decimal(60000000)},
             {"Version", ordered({{"Snapshot", byte(0)}, {"Id", version}, {"Name", string("WorldPainter")}})},
             {"allowCommands", byte(settings.allowCommands)}, {"SpawnDimension", string(id("overworld"))},
@@ -1253,11 +1455,16 @@ QByteArray levelData(const World &world, const ExportSettings &settings, qint64 
             {"settings", string(id(name))}, {"biome_source", compound({{"type", string(id(biomePreset))},
                                                                       {"preset", string(id(name))}})}})}});
     };
-    const auto overworld = noiseDimension("overworld", "multi_noise");
+    auto overworld = noiseDimension("overworld", "multi_noise");
     auto nether = noiseDimension("nether", "multi_noise");
     nether.fields["type"] = string(id("the_nether"));
-    const auto end = compound({{"type", string(id("the_end"))}, {"generator", compound({{"type", string(id("noise"))},
+    auto end = compound({{"type", string(id("the_end"))}, {"generator", compound({{"type", string(id("noise"))},
         {"settings", string(id("end"))}, {"biome_source", compound({{"type", string(id("the_end"))}})}})}});
+    const auto generated = generationDimensions(world.seed, settings.edition, project);
+    for (const auto &[name, dimension] : {std::pair{"overworld", &overworld}, std::pair{"the_nether", &nether}, std::pair{"the_end", &end}}) {
+        const auto &flat = generated.get(id(name));
+        if (flat.get("generator").get("type").text == "minecraft:flat") { *dimension = flat; }
+    }
     return zip(write(compound({{"Data", compound({
         {"DataVersion", integer(DataVersion12111)}, {"version", integer(19133)},
         {"Version", compound({{"Name", string("1.21.11")}, {"Id", integer(DataVersion12111)}, {"Series", string("main")},
@@ -1414,6 +1621,7 @@ Biome oldBiome(const Tag &values, QPoint local, int elevation, Biome fallback) {
         case 24: return Biome::DeepOcean;
         case 30: case 31: return Biome::SnowyTaiga;
         case 37: case 38: case 39: return Biome::Badlands;
+        case 127: return Biome::TheVoid;
         default: return fallback;
     }
 }
@@ -1720,7 +1928,40 @@ static void exportDimension(const World &world, const World *ceiling, const QDir
     const auto regionDirectory = regionPath(key, separated);
     require(output.mkpath(regionDirectory), "Could not create the region directory.");
     const auto selected = [&](QRect extent) { return selection ? extent.intersected(*selection) : extent; };
-    const QRect span = selected(ceiling ? world.bounds.united(ceiling->bounds) : world.bounds);
+    const bool finiteBorder = !selection && world.edges.border != Border::None && !world.edges.endless() && world.edges.width > 0;
+    const bool wall = !selection && !world.edges.endless() && world.edges.wall != Boundary::None;
+    require(!finiteBorder || world.edges.width <= MaxExtent / TileSize, "The border width exceeds 32 tiles.");
+    const int extension = (finiteBorder ? world.edges.width * TileSize : 0) + (wall ? ChunkSize : 0);
+    std::set<std::pair<int, int>> tiles;
+    if (extension) {
+        for (int z = world.bounds.top(); z <= world.bounds.bottom(); ++z) {
+            for (int x = world.bounds.left(); x <= world.bounds.right(); ++x) {
+                const auto &cell = world.at({x, z});
+                if (cell.present || cell.hasHiddenHeightSample) { tiles.emplace(floorDiv(x, TileSize), floorDiv(z, TileSize)); }
+            }
+        }
+    }
+    const auto worldTile = [&](int x, int z) { return tiles.contains({floorDiv(x, 8), floorDiv(z, 8)}); };
+    const auto borderTile = [&](int x, int z) {
+        if (!finiteBorder || worldTile(x, z)) { return false; }
+        const int tx = floorDiv(x, 8), tz = floorDiv(z, 8), width = world.edges.width;
+        const auto first = tiles.lower_bound({tx - width, tz - width});
+        for (auto tile = first; tile != tiles.end() && tile->first <= tx + width; ++tile) {
+            if (std::abs(tile->second - tz) <= width) { return true; }
+        }
+        return false;
+    };
+    QRect groundBounds = world.bounds;
+    if (extension) {
+        const QPoint topLeft(floorDiv(world.bounds.left(), TileSize) * TileSize, floorDiv(world.bounds.top(), TileSize) * TileSize);
+        const QPoint bottomRight(floorDiv(world.bounds.right(), TileSize) * TileSize + TileSize - 1,
+                                 floorDiv(world.bounds.bottom(), TileSize) * TileSize + TileSize - 1);
+        groundBounds = QRect(topLeft, bottomRight).adjusted(-extension, -extension, extension, extension);
+        constexpr int worldLimit = 29995904;
+        require(QRect(-worldLimit, -worldLimit, worldLimit * 2, worldLimit * 2).contains(groundBounds),
+                "The dimension border extends beyond the Minecraft world limit.");
+    }
+    const QRect span = selected(ceiling ? groundBounds.united(ceiling->bounds) : groundBounds);
     const int left = floorDiv(span.left(), ChunkSize), right = floorDiv(span.right(), ChunkSize);
     const int top = floorDiv(span.top(), ChunkSize), bottom = floorDiv(span.bottom(), ChunkSize);
     std::set<std::pair<int, int>> regions;
@@ -1731,7 +1972,7 @@ static void exportDimension(const World &world, const World *ceiling, const QDir
             for (int x = floorDiv(bounds.left(), 512); x <= floorDiv(bounds.right(), 512); ++x) { regions.emplace(z, x); }
         }
     };
-    addRegions(world.bounds);
+    addRegions(groundBounds);
     if (ceiling) { addRegions(ceiling->bounds); }
     int count = 0;
     for (const auto [z, x] : regions) {
@@ -1741,6 +1982,7 @@ static void exportDimension(const World &world, const World *ceiling, const QDir
     }
     int done = 0;
     const SurfacePattern pattern(world, settings, key);
+    const BorderTerrain borderTerrain(world.surfaceSettings ? world.surfaceSettings->terrainSeed : world.seed);
     auto ceilingOptions = settings;
     ceilingOptions.starterChest = false;
     std::optional<SurfacePattern> ceilingPattern;
@@ -1748,6 +1990,21 @@ static void exportDimension(const World &world, const World *ceiling, const QDir
     const auto renderTerrain = [&](int x, int z) {
         if (selection && !selection->contains(x * ChunkSize, z * ChunkSize)) { return RenderedChunk{}; }
         auto surface = renderChunk(world, x, z, settings, key, pattern);
+        if (surface.blocks.empty() && extension) {
+            const QPoint position(x * ChunkSize, z * ChunkSize);
+            const bool inside = worldTile(x, z);
+            if (borderTile(x, z) || (finiteBorder && inside && world.bounds.contains(position) &&
+                                     world.at(position).hasHiddenHeightSample)) {
+                surface = renderEdge(world, x, z, settings, key, pattern, borderTerrain, false);
+            } else if (wall && !inside) {
+                for (const QPoint step : {QPoint(-1, 0), QPoint(0, -1), QPoint(1, 0), QPoint(0, 1)}) {
+                    if (finiteBorder ? borderTile(x + step.x(), z + step.y()) : worldTile(x + step.x(), z + step.y())) {
+                        surface = renderEdge(world, x, z, settings, key, pattern, borderTerrain, true);
+                        break;
+                    }
+                }
+            }
+        }
         if (ceiling) {
             const auto roof = renderChunk(*ceiling, x, z, ceilingOptions, key, *ceilingPattern);
             mergeCeiling(surface, roof, *ceiling, !pattern.bottomless());
@@ -1871,10 +2128,10 @@ void exportAnvil(const Project &project, const QString &destination, const Expor
         });
         ++completed;
     }
-    writeFile(output.filePath("level.dat"), levelData(levelWorld ? *levelWorld : world, settings, now));
+    writeFile(output.filePath("level.dat"), levelData(levelWorld ? *levelWorld : world, settings, now, project));
     if (separated) {
         require(output.mkpath("data/minecraft"), "Could not create the Minecraft data directory.");
-        writeFile(output.filePath(WorldGenPath), generationData(world, settings));
+        writeFile(output.filePath(WorldGenPath), generationData(world, settings, project));
     }
     {
         QByteArray lock(8, Qt::Uninitialized);

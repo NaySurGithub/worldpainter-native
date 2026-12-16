@@ -66,6 +66,7 @@ private:
     void mergeMinecraft();
     void exportHeight();
     void resizeWorld();
+    void editDimensionEdges();
     void openMcp();
     void openRelief();
     void manageOverlays();

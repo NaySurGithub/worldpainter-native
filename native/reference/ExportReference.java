@@ -35,6 +35,7 @@ import org.pepsoft.worldpainter.layers.exporters.ChasmsExporter.ChasmsSettings;
 import org.pepsoft.worldpainter.layers.exporters.ResourcesExporter.ResourcesExporterSettings;
 import org.pepsoft.worldpainter.plugins.PlatformManager;
 import org.pepsoft.worldpainter.plugins.WPPluginManager;
+import org.pepsoft.worldpainter.platforms.JavaExportSettings;
 import org.pepsoft.worldpainter.themes.SimpleTheme;
 
 /** Export a fixed one-tile world with the upstream engine, or verify a native export with its Java reader. */
@@ -60,11 +61,16 @@ public final class ExportReference {
         fixTimestamp(level, "LastPlayed");
         try (var out = new GZIPOutputStream(Files.newOutputStream(path))) { out.write(level); }
         Files.write(world.resolve("session.lock"), ByteBuffer.allocate(8).putLong(FIXED_TIME).array());
-        final Path modern = world.resolve("dimensions/minecraft/overworld/region/r.0.0.mca");
-        final Path anvil = world.resolve("region/r.0.0.mca");
-        final Path region = Files.isRegularFile(modern) ? modern : Files.isRegularFile(anvil) ? anvil : world.resolve("region/r.0.0.mcr");
+        try (var files = Files.walk(world)) {
+            for (var region : files.filter(entry -> entry.toString().matches(".*\\.mc[ar]$")).toList()) {
+                normalizeRegion(region);
+            }
+        }
+    }
+
+    private static void normalizeRegion(Path region) throws Exception {
         if (region.toString().endsWith(".mcr")) {
-            final Path normalized = region.resolveSibling("r.0.0.normalized.mcr");
+            final Path normalized = region.resolveSibling(region.getFileName() + ".normalized");
             final var chunks = new RegionFile(region.toFile(), true);
             final var rewritten = new RegionFile(normalized.toFile());
             try {
@@ -104,6 +110,11 @@ public final class ExportReference {
             case "controlled18" -> DefaultPlugin.JAVA_ANVIL_1_18;
             case "controlled19" -> DefaultPlugin.JAVA_ANVIL_1_19;
             case "controlled205" -> DefaultPlugin.JAVA_ANVIL_1_20_5;
+            case "controlledEndlessBarrier26" -> DefaultPlugin.JAVA_ANVIL_26_1;
+            case "controlledEndlessLava17" -> DefaultPlugin.JAVA_ANVIL_1_17;
+            case "controlledEndlessWater15" -> DefaultPlugin.JAVA_ANVIL_1_15;
+            case "controlledEndlessVoid12" -> DefaultPlugin.JAVA_ANVIL;
+            case "controlledEndlessVoidRegion" -> DefaultPlugin.JAVA_MCREGION;
             default -> DefaultPlugin.JAVA_ANVIL_1_21_11;
         };
         Configuration.setInstance(new Configuration());
@@ -158,6 +169,30 @@ public final class ExportReference {
         surface.setTopLayerVariation(0);
         final var tile = factory.createTile(0, 0);
         surface.addTile(tile);
+        final var border = switch (args[0]) {
+            case "controlledWaterBorder" -> Dimension.Border.WATER;
+            case "controlledLavaBorder" -> Dimension.Border.LAVA;
+            case "controlledVoidBorder" -> Dimension.Border.VOID;
+            case "controlledBarrierBorder" -> Dimension.Border.BARRIER;
+            case "controlledEndlessWater", "controlledEndlessWater15" -> Dimension.Border.ENDLESS_WATER;
+            case "controlledEndlessLava", "controlledEndlessLava17" -> Dimension.Border.ENDLESS_LAVA;
+            case "controlledEndlessVoid", "controlledEndlessVoid12", "controlledEndlessVoidRegion" -> Dimension.Border.ENDLESS_VOID;
+            case "controlledEndlessBarrier", "controlledEndlessBarrier26" -> Dimension.Border.ENDLESS_BARRIER;
+            default -> null;
+        };
+        if (border != null) {
+            surface.setBorder(border);
+            surface.setBorderLevel(53);
+            surface.setBorderSize(1);
+            if (border == Dimension.Border.WATER) { surface.setWallType(Dimension.WallType.BEDROCK); }
+            if (border == Dimension.Border.BARRIER || border == Dimension.Border.ENDLESS_BARRIER) {
+                surface.setRoofType(Dimension.WallType.BEDROCK);
+            }
+            final var drop = JavaExportSettings.FloatMode.DROP;
+            final var floating = JavaExportSettings.FloatMode.LEAVE_FLOATING;
+            surface.setExportSettings(new JavaExportSettings(drop, drop, floating, floating, floating,
+                    false, false, false, false, false, false, false, true));
+        }
         if (mineral) {
             final var settings = (ResourcesExporterSettings) surface.getLayerSettings(Resources.INSTANCE);
             final var map = ResourcesExporterSettings.class.getDeclaredField("settings");
