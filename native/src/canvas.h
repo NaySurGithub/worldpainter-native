@@ -32,6 +32,7 @@ signals:
     void sampled(Cell cell);
     void selectionCopyFinished();
     void textPlacementFinished();
+    void placementError(QString message);
 
 protected:
     void paintEvent(QPaintEvent *event) override;

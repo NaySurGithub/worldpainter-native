@@ -60,6 +60,8 @@ import org.pepsoft.worldpainter.layers.exporters.CavesExporter.CavesSettings;
 import org.pepsoft.worldpainter.layers.exporters.ChasmsExporter.ChasmsSettings;
 import org.pepsoft.worldpainter.layers.exporters.FrostExporter.FrostSettings;
 import org.pepsoft.worldpainter.selection.SelectionBlock;
+import org.pepsoft.worldpainter.selection.SelectionHelper;
+import org.pepsoft.worldpainter.selection.SelectionOptions;
 import org.pepsoft.worldpainter.themes.SimpleTheme;
 
 /** Generate the native Java serialization schema and compare output with WorldPainter itself. */
@@ -516,6 +518,31 @@ public final class ProjectReference {
                     for (int x = 11; x <= 13; x++) { surface.setLayerValueAt(Annotations.INSTANCE, x, z, 14); }
                 }
                 write(args[1], world, null);
+            }
+            case "copy-selection-new-tiles" -> {
+                final var world = flatWorld("Created in C++ 🌍");
+                final var surface = world.getDimension(Dimension.Anchor.NORMAL_DETAIL);
+                surface.setLayerSettings(Resources.INSTANCE, null);
+                final var tile = surface.getTile(0, 0);
+                for (int z = 12; z < 22; z++) {
+                    for (int x = 10; x < 20; x++) {
+                        tile.setHeight(x, z, 70 + (x + z) % 12 * 0.125f);
+                        tile.setTerrain(x, z, Terrain.SANDSTONE);
+                        tile.setWaterLevel(x, z, 74);
+                        tile.setLayerValue(Annotations.INSTANCE, x, z, 14);
+                        tile.setLayerValue(Biome.INSTANCE, x, z, 37);
+                        if ((x + z) % 2 == 0) { tile.setBitLayerValue(Frost.INSTANCE, x, z, true); }
+                    }
+                }
+                final var selection = new SelectionHelper(surface);
+                selection.addToSelection(new java.awt.Rectangle(10, 12, 10, 10));
+                write(args[1], world, null);
+                final var options = new SelectionOptions();
+                options.setCreateNewTiles(true);
+                options.setCopyAnnotations(true);
+                selection.setOptions(options);
+                selection.copySelection(260, 30, null);
+                write(args[2], world, null);
             }
             case "ground-cover-presets" -> groundCoverPresets(args[1]);
             case "underground-pockets-presets" -> undergroundPocketsPresets(args[1]);

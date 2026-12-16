@@ -765,27 +765,39 @@ void Document::applyBrush(const Brush &brush, QPointF point, bool inverted, floa
 
 void Document::resizeWorld(QRect bounds) {
     endStroke();
-    validateBounds(bounds);
     if (bounds == world_.bounds) { return; }
+    history_.push(new ResizeCommand(*this, resizedWorld(bounds)));
+}
+
+World Document::resizedWorld(QRect bounds, const QSet<QPoint> &newTiles) const {
+    validateBounds(bounds);
     auto next = world_;
     next.bounds = bounds;
     next.cells.clear();
     next.spawn = bounds.center();
     const bool expands = !world_.bounds.contains(bounds);
-    if (!expands || next.tileFactory || !legacySource_.isEmpty()) {
+    const bool sparse = !newTiles.isEmpty();
+    const bool needsTerrain = expands || sparse;
+    const auto retained = sparse ? QRect{} : world_.bounds;
+    if (!needsTerrain || next.tileFactory || !legacySource_.isEmpty()) {
         next.cells.resize(qsizetype(bounds.width()) * bounds.height());
     }
-    if (expands && next.tileFactory) {
-        fillUpstreamTileFactory(next, world_.bounds);
-    } else if (expands && (legacySource_.isEmpty() || !fillLegacyFactoryTerrain(legacySource_, active_, next, world_.bounds))) {
+    if (needsTerrain && next.tileFactory) {
+        fillUpstreamTileFactory(next, retained);
+    } else if (needsTerrain && (legacySource_.isEmpty() || !fillLegacyFactoryTerrain(legacySource_, active_, next, retained))) {
         next.cells.clear();
         auto generated = generate(world_.name, bounds, world_.seed, world_.seaLevel, Landscape::Hills);
         next.cells = std::move(generated.cells);
         next.spawn = generated.spawn;
     }
     const QRect overlap = bounds.intersected(world_.bounds);
-    for (int z = overlap.top(); z <= overlap.bottom(); ++z) {
-        for (int x = overlap.left(); x <= overlap.right(); ++x) { next.at({x, z}) = world_.at({x, z}); }
+    const auto restore = sparse ? bounds : overlap;
+    for (int z = restore.top(); z <= restore.bottom(); ++z) {
+        for (int x = restore.left(); x <= restore.right(); ++x) {
+            const QPoint point(x, z);
+            if (sparse && newTiles.contains({x >> 7, z >> 7})) { next.at(point).selected = false; }
+            else { next.at(point) = overlap.contains(point) ? world_.at(point) : Cell{.present = false}; }
+        }
     }
     for (auto it = next.groundCover.begin(); it != next.groundCover.end(); ++it) {
         const auto &original = world_.groundCover.constFind(it.key()).value();
@@ -810,7 +822,7 @@ void Document::resizeWorld(QRect bounds) {
         }
     }
     if (next.contains(world_.spawn)) { next.spawn = world_.spawn; }
-    history_.push(new ResizeCommand(*this, std::move(next)));
+    return next;
 }
 
 void Document::setOverlays(QVector<MapOverlay> overlays, bool visible) {
@@ -1018,11 +1030,52 @@ QRect Document::selectionBounds() const {
     return bounds;
 }
 
+QSet<QPoint> Document::missingSelectionTiles(QRect selection, QPoint offset) const {
+    constexpr int TileSize = 128;
+    QSet<QPoint> tiles;
+    for (int z = selection.top(); z <= selection.bottom(); ++z) {
+        for (int x = selection.left(); x <= selection.right(); ++x) {
+            const QPoint from(x, z);
+            if (!world_.contains(from) || !world_.at(from).selected) { continue; }
+            const auto to = from + offset;
+            tiles.insert({to.x() >> 7, to.y() >> 7});
+        }
+    }
+    for (auto it = tiles.begin(); it != tiles.end();) {
+        const auto tile = QRect(*it * TileSize, QSize(TileSize, TileSize)).intersected(world_.bounds);
+        bool exists = false;
+        for (int z = tile.top(); z <= tile.bottom() && !exists; ++z) {
+            for (int x = tile.left(); x <= tile.right(); ++x) {
+                const auto &cell = world_.at({x, z});
+                if (cell.present || cell.hasHiddenHeightSample) { exists = true; break; }
+            }
+        }
+        if (exists) { it = tiles.erase(it); }
+        else { ++it; }
+    }
+    return tiles;
+}
+
 void Document::copySelection(QPoint destination, const SelectionCopy &options) {
     endStroke();
     const auto bounds = selectionBounds();
     if (bounds.isEmpty() || bounds.topLeft() == destination) { return; }
     const auto offset = destination - bounds.topLeft();
+    if (options.createNewTiles) {
+        const auto tiles = missingSelectionTiles(bounds, offset);
+        if (!tiles.isEmpty()) {
+            auto expanded = world_.bounds;
+            for (const auto tile : tiles) { expanded |= QRect(tile * 128, QSize(128, 128)); }
+            auto next = resizedWorld(expanded, tiles);
+            auto paste = options;
+            paste.createNewTiles = false;
+            history_.beginMacro("Copy selection");
+            history_.push(new ResizeCommand(*this, std::move(next)));
+            copySelection(destination, paste);
+            history_.endMacro();
+            return;
+        }
+    }
     const auto area = bounds.intersected(world_.bounds.translated(-offset));
     if (area.isEmpty()) { return; }
     const auto source = world_.cells;
@@ -1055,7 +1108,6 @@ void Document::copySelection(QPoint destination, const SelectionCopy &options) {
                 copyIntensity(from.cavernLevel, next.cavernLevel);
                 copyIntensity(from.chasmLevel, next.chasmLevel);
                 copyIntensity(from.caveLevel, next.caveLevel);
-                copyIntensity(from.annotation, next.annotation);
                 for (auto it = sourceGroundCover.cbegin(); it != sourceGroundCover.cend(); ++it) {
                     const bool painted = world_.hasGroundCover(it.value(), {x, z});
                     if (options.replaceLayers || painted) { changeGroundCover(it.key(), point, painted, dirty); }
@@ -1065,6 +1117,7 @@ void Document::copySelection(QPoint destination, const SelectionCopy &options) {
                     if (options.replaceLayers || value) { changeUndergroundPockets(it.key(), point, value, dirty); }
                 }
             }
+            if (options.annotations) { next.annotation = from.annotation; }
             if (options.biomes) {
                 next.biome = from.biome;
                 next.biomeExplicit = from.biomeExplicit;

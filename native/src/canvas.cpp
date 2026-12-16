@@ -356,7 +356,8 @@ void Canvas::drawNavigator(QPainter &painter) {
 }
 
 void Canvas::drawCursor(QPainter &painter) {
-    if (!cursorInside_ || !mapRect().contains(pointer_) || panning_ || navigating_ || spaceHeld_ ||
+    const bool mayExpand = !copyExtent_.isEmpty() && copyOptions_.createNewTiles;
+    if (!cursorInside_ || (!mapRect().contains(pointer_) && !mayExpand) || panning_ || navigating_ || spaceHeld_ ||
         navigatorRect().contains(pointer_)) { return; }
     const auto world = toWorld(pointer_);
     if (textPlacement_) {
@@ -453,8 +454,11 @@ void Canvas::mousePressEvent(QMouseEvent *event) {
         return;
     }
     if (!copyExtent_.isEmpty()) {
-        if (event->button() == Qt::RightButton || mapRect().contains(event->position())) {
-            if (event->button() == Qt::LeftButton) { document_.copySelection(column, copyOptions_); }
+        if (event->button() == Qt::RightButton || mapRect().contains(event->position()) || copyOptions_.createNewTiles) {
+            if (event->button() == Qt::LeftButton) {
+                try { document_.copySelection(column, copyOptions_); }
+                catch (const std::exception &error) { emit placementError(QString::fromUtf8(error.what())); return; }
+            }
             endSelectionCopy();
         }
         return;

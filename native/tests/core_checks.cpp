@@ -380,6 +380,32 @@ void authorAnnotations(const QString &destination) {
             "Java project retained newly authored annotations");
 }
 
+void copySelectionToNewTiles(const QString &source, const QString &destination) {
+    using namespace wp;
+    const auto imported = readLegacyWorld(source);
+    Document document;
+    document.replace(imported.project());
+    document.copySelection({260, 30}, {.annotations = true, .createNewTiles = true});
+    require(document.world().bounds == QRect(0, 0, 384, 128) && !document.world().contains({128, 24}),
+            "Selection copy added the destination tile and retained the ungenerated gap");
+    const auto painted = document.world().at({260, 30});
+    require(painted.annotation == 14 && painted.terrain == Terrain::Sandstone && painted.water == 74 && painted.biome == Biome::Badlands &&
+            painted.height == imported.world.at({10, 12}).height,
+            "The destination tile received the selected height, terrain, water, annotations, and biome");
+    require(document.world().at({280, 50}).height == 58 && !document.world().at({280, 50}).annotation,
+            "Unpainted columns in the destination tile used the project tile factory");
+    require(document.history().count() == 1, "Selection copy created one undo command");
+    document.history().undo();
+    require(document.world().bounds == imported.world.bounds && document.world().cells == imported.world.cells,
+            "Selection copy undo removed the new tile and restored the source");
+    document.history().redo();
+    const auto written = document.project();
+    writeLegacyCopy(written.legacySource, written, destination);
+    const auto reopened = readLegacyWorld(destination).world;
+    require(reopened.bounds == document.world().bounds && reopened.at({260, 30}) == painted && !reopened.contains({128, 24}),
+            "Java copy retained the pasted tile, its annotations, and the gap");
+}
+
 void checkCustomMaterialAuthoring(const QString &original, const QString &edited) {
     using namespace wp;
     const auto slot = [](int offset) { return Terrain(int(Terrain::CustomFirst) + offset); };
@@ -609,6 +635,22 @@ int main(int argc, char **argv) {
         }
         if (arguments.size() == 3 && arguments[1] == "--author-annotations") {
             authorAnnotations(arguments[2]);
+            return 0;
+        }
+        if (arguments.size() == 4 && arguments[1] == "--copy-selection-new-tiles") {
+            copySelectionToNewTiles(arguments[2], arguments[3]);
+            return 0;
+        }
+        if (arguments.size() == 3 && arguments[1] == "--check-selection-new-tiles") {
+            QTemporaryDir directory;
+            require(directory.isValid(), "Could not create a selection paste directory");
+            const auto output = directory.filePath("new-tile.world");
+            copySelectionToNewTiles(arguments[2], output);
+            QFile created(output);
+            require(created.open(QIODevice::ReadOnly) &&
+                    QCryptographicHash::hash(created.readAll(), QCryptographicHash::Sha256).toHex() ==
+                    "524e14b19744749238347d991094c606ea4b8b0fce281c112660fa85ce80fc72",
+                    "Selection copied into a new tile differs from the Java project");
             return 0;
         }
         if (arguments.size() == 4 && arguments[1] == "--check-annotations") {

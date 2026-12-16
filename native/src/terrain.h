@@ -8,6 +8,7 @@
 #include <QMap>
 #include <QPoint>
 #include <QRect>
+#include <QSet>
 #include <QString>
 #include <QUndoStack>
 #include <QUuid>
@@ -360,6 +361,8 @@ struct SelectionCopy {
     bool layers = true;
     bool biomes = true;
     bool replaceLayers = true;
+    bool annotations = false;
+    bool createNewTiles = false;
 };
 
 QString dimensionName(DimensionKey key);
@@ -426,6 +429,8 @@ private:
     template <typename Layer> friend class CustomLayerCommand;
     friend class SelectionCommand;
     void applyStamp(QPointF point);
+    World resizedWorld(QRect bounds, const QSet<QPoint> &newTiles = {}) const;
+    QSet<QPoint> missingSelectionTiles(QRect selection, QPoint offset) const;
     float filterStrength(QPoint point, float strength) const;
     void flood(QPoint point);
     void erode(QPoint point);

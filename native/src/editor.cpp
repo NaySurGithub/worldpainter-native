@@ -268,6 +268,7 @@ void Editor::buildWorkspace() {
     });
     connect(canvas_, &Canvas::selectionCopyFinished, this, [this] { selectTool(canvas_->brush().tool); });
     connect(canvas_, &Canvas::textPlacementFinished, this, [this] { selectTool(canvas_->brush().tool); });
+    connect(canvas_, &Canvas::placementError, this, &Editor::showError);
 }
 
 QWidget *Editor::buildHeader() {
@@ -1970,12 +1971,19 @@ void Editor::copySelection() {
     auto *layers = checkbox("Layers");
     auto *replace = checkbox("Replace existing layers");
     auto *biomes = checkbox("Biomes");
+    auto *annotations = checkbox("Annotations");
+    annotations->setChecked(false);
+    auto *create = checkbox("Create missing tiles");
+    create->setChecked(false);
     connect(layers, &QCheckBox::toggled, replace, &QCheckBox::setEnabled);
     if (!accept(dialog, layout, "Choose destination")) { return; }
     canvas_->beginSelectionCopy(selection.size(), {height->isChecked(), material->isChecked(), fluids->isChecked(),
-                                                   layers->isChecked(), biomes->isChecked(), replace->isChecked()});
+                                                   layers->isChecked(), biomes->isChecked(), replace->isChecked(),
+                                                   annotations->isChecked(), create->isChecked()});
     toolLabel_->setText("Copy selection");
-    toolHint_->setText("Click the upper-left corner of the destination. Press Escape to cancel.");
+    toolHint_->setText(create->isChecked()
+        ? "Click to place the selection. Zoom out to reach new tiles. Press Escape to cancel."
+        : "Click the upper-left corner of the destination. Press Escape to cancel.");
 }
 
 void Editor::openMcp() {
