@@ -1089,11 +1089,18 @@ struct ChunkLight {
 
 using BiomeSection = std::array<Biome, 64>;
 
+QStringList javaRereadOrder(const QStringList &fileOrder);
+
 QByteArray legacyChunkData(int x, int z, Edition edition, qint64 now, const std::array<Cell, ChunkColumns> &columns,
                            const std::array<int, ChunkColumns> &ground, std::span<SectionBlocks> sections, Tag::List blockEntities,
                            bool covered, std::optional<Biome> undergroundBiome, int undergroundTop, const BlockCatalog &catalog,
-                           const ChunkLight &lighting, const std::vector<BiomeSection> &caveBiomes, Tag::List liquidTicks) {
+                           const ChunkLight &lighting, const std::vector<BiomeSection> &caveBiomes, Tag::List liquidTicks,
+                           const std::vector<int> *rereadSections = nullptr) {
     const int top = lastBuildHeight(edition);
+    // A fixup rewrites the sections that Java read back into hash maps; sections it added keep their own order.
+    const auto reread = [&](int level) {
+        return rereadSections && std::find(rereadSections->cbegin(), rereadSections->cend(), level) != rereadSections->cend();
+    };
     QVector<qint32> heights(ChunkColumns);
     QByteArray biomes2D(ChunkColumns, '\0');
     for (int i = 0; i < ChunkColumns; ++i) {
@@ -1164,6 +1171,7 @@ QByteArray legacyChunkData(int x, int z, Edition edition, qint64 now, const std:
                 section.fields.emplace("Add", byteArray(std::move(add)));
                 section.keyOrder.insert(2, "Add");
             }
+            if (reread(y)) { section.keyOrder = javaRereadOrder(section.keyOrder); }
             sectionTags.push_back(std::move(section));
         } else {
             // WorldPainter uses its dense MC115AnvilChunk packing for both legacy named-block targets.
@@ -1178,6 +1186,7 @@ QByteArray legacyChunkData(int x, int z, Edition edition, qint64 now, const std:
                 section.fields.emplace("BlockLight", byteArray(light->block));
                 section.keyOrder.append("BlockLight");
             }
+            if (reread(y)) { section.keyOrder = javaRereadOrder(section.keyOrder); }
             sectionTags.push_back(std::move(section));
         }
     }
@@ -1348,6 +1357,8 @@ struct RenderedChunk {
     ChunkLight light;
     int highestSkySection = std::numeric_limits<int>::min();
     std::vector<int> lightSections;
+    // MC12AnvilChunk light: a missing section is fully lit and dark, and a new section starts that way.
+    bool legacyLight = false;
     std::size_t diskBlockEntities = 0;
     // Set by a parallel terrain fill: the blocks still waiting for a Stone Mix draw (column << 16 | index from the bottom).
     bool filled = false;
@@ -2262,7 +2273,7 @@ public:
     static quint8 sky(const RenderedChunk &chunk, int x, int y, int z) {
         const int level = floorDiv(y, ChunkSize);
         const auto *array = section(chunk, level, true);
-        if (!array) { return level > chunk.highestSkySection ? 15 : 0; }
+        if (!array) { return chunk.legacyLight || level > chunk.highestSkySection ? 15 : 0; }
         return nibble(*array, index(x, y, z));
     }
     static quint8 block(const RenderedChunk &chunk, int x, int y, int z) {
@@ -2271,11 +2282,18 @@ public:
     }
     static void setSky(RenderedChunk &chunk, int x, int y, int z, quint8 value) {
         const int level = floorDiv(y, ChunkSize);
-        const quint8 fallback = level > chunk.highestSkySection ? 15 : 0;
+        const quint8 fallback = chunk.legacyLight || level > chunk.highestSkySection ? 15 : 0;
         auto *array = section(chunk, level, true);
         if (!array) {
             if (value == fallback || !inRange(chunk, level)) { return; }
             create(chunk, level);
+            if (chunk.legacyLight) {
+                auto &light = chunk.light.sections[level - chunk.firstSection];
+                light.sky = QByteArray(2048, '\xff');
+                if (light.block.isEmpty()) { light.block = QByteArray(2048, '\0'); }
+                put(light.sky, index(x, y, z), value);
+                return;
+            }
             auto &light = chunk.light.sections[level - chunk.firstSection];
             light.sky = QByteArray(2048, fallback ? '\xff' : '\0');
             if (level > chunk.highestSkySection) { chunk.highestSkySection = level; }
@@ -2289,6 +2307,13 @@ public:
         if (!array) {
             if (value == 0 || !inRange(chunk, level)) { return; }
             create(chunk, level);
+            if (chunk.legacyLight) {
+                auto &light = chunk.light.sections[level - chunk.firstSection];
+                if (light.sky.isEmpty()) { light.sky = QByteArray(2048, '\xff'); }
+                light.block = QByteArray(2048, '\0');
+                put(light.block, index(x, y, z), value);
+                return;
+            }
             auto &light = chunk.light.sections[level - chunk.firstSection];
             light.block = QByteArray(2048, '\0');
             array = &light.block;
@@ -3034,72 +3059,92 @@ void validateCavePlants(RenderCache &chunks, QRect area, const LushCaveBlocks &p
 
 // Material.canSupportSnow: blocks with a snowy property, solid opaque blocks apart from bottom slabs and stairs and a few
 // named exceptions, snow blocks and leaves.
-bool supportsSnow(Block block, const BlockCatalog &catalog) {
-    if (block == Block::Grass || block == Block::SnowyGrass || block == Block::OakLeaves || block == Block::SnowBlock) { return true; }
-    if (block < Block::Count) { return opacity(block, catalog) == 15; }
-    const auto &material = catalog.material(block);
-    const auto &info = catalog.info(block);
-    if (material.properties.contains("snowy") || info.leaf) { return true; }
-    static const QSet<QString> snowOn{"minecraft:snow_block", "minecraft:powder_snow"};
-    static const QSet<QString> noSnowOn{"minecraft:end_portal_frame", "minecraft:packed_ice", "minecraft:grass_path",
-                                        "minecraft:dirt_path", "minecraft:farmland", "minecraft:magma_block"};
-    if (snowOn.contains(material.id)) { return true; }
-    if (noSnowOn.contains(material.id) || info.veryInsubstantial || info.opacity != 15) { return false; }
-    return !(material.properties.value("type") == "bottom" && (material.id.endsWith("_slab") || material.id.endsWith("_stairs")));
-}
-
-void applyFrost(RenderedChunk &chunk, const World &world, int chunkX, int chunkZ, JavaRandom &random, const BlockCatalog &catalog) {
-    if (chunk.blocks.empty()) { return; }
-    const auto settings = world.frostSettings.value_or(FrostSettings{});
+// FrostExporter.addFeatures: snow on top of the first block that can hold it, ice on water, over the columns x1..x2,
+// y1..y2 (inclusive, WorldPainter coordinates) of an object world.
+void frostColumns(ObjectWorld &target, const World &world, int x1, int x2, int y1, int y2, const FrostSettings &settings,
+                  JavaRandom &random) {
     using Mode = FrostSettings::Mode;
-    const int minimum = chunk.firstSection * ChunkSize;
-    const int maximum = minimum + int(chunk.blocks.size()) * ChunkSize - 1;
-    for (int x = 0; x < ChunkSize; ++x) {
-        for (int z = 0; z < ChunkSize; ++z) {
-            const QPoint point(chunkX * ChunkSize + x, chunkZ * ChunkSize + z);
-            const auto &cell = chunk.columns[z * ChunkSize + x];
-            if (!settings.everywhere && !hasLayer(cell, Layer::Frost)) { continue; }
-            const auto at = [&](int y) -> Block & {
-                return chunk.blocks[(y - minimum) / ChunkSize][(y & 15) * ChunkColumns + z * ChunkSize + x];
-            };
-            int leaves = 0;
-            for (int y = maximum - 1; y >= minimum; --y) {
-                auto &block = at(y);
-                auto &above = at(y + 1);
-                if (block == Block::Water) {
-                    block = Block::Ice;
-                    for (int clear = y + 1; clear <= maximum && snowThickness(at(clear)); ++clear) { at(clear) = Block::Air; }
-                    break;
-                }
-                if (block == Block::OakLeaves || block == Block::OakLog) {
-                    if (above == Block::Air) { above = Block::Snow; }
-                    if (++leaves > 1 && !settings.underTrees) { break; }
-                } else if (supportsSnow(block, catalog)) {
-                    if (above == Block::Air || snowThickness(above)) {
-                        int layers = 1;
-                        if (settings.mode == Mode::SmoothEverywhere || y == chunk.ground[z * ChunkSize + x]) {
-                            if (settings.mode == Mode::Random) { layers = 1 + random.nextInt(3); }
-                            if (settings.mode == Mode::Smooth || settings.mode == Mode::SmoothEverywhere) {
-                                const auto height = float(cell.rawHeight()) / 256.0f + MinY;
-                                const auto surface = float(std::floor(double(height) + 0.5));
-                                layers = std::clamp(int(std::floor((height + 0.5f - surface) / 0.125f)) + 1, 1, 8);
-                                if (layers > 1 && !settings.everywhere) {
-                                    int neighboringFrost = 0;
-                                    for (int dz = -1; dz <= 1; ++dz) {
-                                        for (int dx = -1; dx <= 1; ++dx) {
-                                            const auto neighbor = point + QPoint(dx, dz);
-                                            neighboringFrost += world.contains(neighbor) && hasLayer(world.at(neighbor), Layer::Frost);
-                                        }
-                                    }
-                                    layers = std::clamp(neighboringFrost - 1, 1, layers);
-                                }
-                            }
-                        }
-                        layers = std::max(layers, snowThickness(above));
-                        above = layers == 1 ? Block::Snow : Block(int(Block::Snow2) + layers - 2);
+    const int minHeight = target.minHeight(), maxZ = target.maxHeight() - 1;
+    static const ObjectBlock air = describeBlock(TerrainMaterial{"minecraft:air", {}, 0, 0});
+    static const auto grass = legacyTerrainMaterial(31, 1), fern = legacyTerrainMaterial(31, 2);
+    const auto same = [](const TerrainMaterial &a, const TerrainMaterial &b) { return a.id == b.id && a.properties == b.properties; };
+    const auto snowLayers = [](const ObjectBlock &block) { return block.material.properties.value("layers", "0").toInt(); };
+    const auto canSupportSnow = [](const ObjectBlock &block) {
+        static const QSet<QString> snowOn{"minecraft:snow_block", "minecraft:powder_snow"};
+        static const QSet<QString> noSnowOn{"minecraft:end_portal_frame", "minecraft:packed_ice", "minecraft:grass_path",
+                                            "minecraft:dirt_path", "minecraft:farmland", "minecraft:magma_block"};
+        const auto &id = block.material.id;
+        const bool bottomHalf = block.material.properties.value("type") == "bottom" && (id.endsWith("_slab") || id.endsWith("_stairs"));
+        return block.material.properties.contains("snowy") || (block.solid() && block.opaque() && !bottomHalf && !noSnowOn.contains(id)) ||
+               snowOn.contains(id) || block.info.leaf;
+    };
+    const auto sustainsLeaves = [](const ObjectBlock &block) {
+        const auto &id = block.material.id;
+        const auto name = QStringView(id).mid(id.indexOf(':') + 1);
+        return name.endsWith(u"_log") || name.endsWith(u"_wood") || name == u"crimson_hyphae" || name == u"crimson_stem" ||
+               name == u"warped_hyphae" || name == u"warped_stem";
+    };
+    const auto placeSnow = [&](int x, int y, int height, int layers) {
+        const auto &existing = target.blockAt(x, y, height + 1);
+        if (existing.named(u"minecraft:snow")) { layers = std::max(layers, snowLayers(existing)); }
+        target.setBlock(x, y, height + 1, TerrainMaterial{"minecraft:snow", {{"layers", QString::number(layers)}}, 78, layers - 1});
+    };
+    for (int x = x1; x <= x2; ++x) {
+        for (int y = y1; y <= y2; ++y) {
+            const QPoint point(x, y);
+            const bool inside = world.contains(point);
+            if (!settings.everywhere && !(inside && hasLayer(world.at(point), Layer::Frost))) { continue; }
+            const int highest = target.highestNonAirBlock(x, y);
+            ObjectBlock previous = highest == maxZ ? target.blockAt(x, y, maxZ) : air;
+            int leafBlocks = 0;
+            for (int height = std::min(highest, maxZ - 1); height >= minHeight; --height) {
+                const ObjectBlock material = target.blockAt(x, y, height);
+                if ((material.named(u"minecraft:water") && snowLayers(material) == 0) || (material.containsWater && material.info.insubstantial)) {
+                    target.setBlock(x, y, height, TerrainMaterial{"minecraft:ice", {}, 79, 0});
+                    for (int above = height + 1; above <= highest; ++above) {
+                        if (!target.blockAt(x, y, above).info.insubstantial) { break; }
+                        target.setBlock(x, y, above, TerrainMaterial{"minecraft:air", {}, 0, 0});
                     }
                     break;
                 }
+                if (canSupportSnow(material)) {
+                    if (material.info.leaf || sustainsLeaves(material)) {
+                        if (previous.empty) { target.setBlock(x, y, height + 1, TerrainMaterial{"minecraft:snow", {{"layers", "1"}}, 78, 0}); }
+                        if (++leafBlocks > 1 && !settings.underTrees) { break; }
+                    } else {
+                        const bool replaceable = previous.empty || same(previous.material, grass) || same(previous.material, fern) ||
+                                                 (previous.named(u"minecraft:snow") && snowLayers(previous) == 1);
+                        if (replaceable) {
+                            const double surface = inside ? double(world.at(point).rawHeight()) / 256.0 + MinY : 0;
+                            const int intHeight = inside ? int(std::floor(surface + 0.5)) : std::numeric_limits<int>::min();
+                            if (settings.mode == Mode::SmoothEverywhere || height == intHeight) {
+                                int layers = 1;
+                                if (settings.mode == Mode::Random) { layers = random.nextInt(3) + 1; }
+                                if (settings.mode == Mode::Smooth || settings.mode == Mode::SmoothEverywhere) {
+                                    layers = int(std::floor((float(surface) + 0.5f - float(intHeight)) / 0.125f)) + 1;
+                                    if (layers > 1 && !settings.everywhere) {
+                                        int frost = 0;
+                                        for (int dz = -1; dz <= 1; ++dz) {
+                                            for (int dx = -1; dx <= 1; ++dx) {
+                                                const auto neighbor = point + QPoint(dx, dz);
+                                                frost += world.contains(neighbor) && hasLayer(world.at(neighbor), Layer::Frost);
+                                            }
+                                        }
+                                        layers = std::max(std::min(layers, frost - 1), 1);
+                                    }
+                                }
+                                placeSnow(x, y, height, layers);
+                            } else {
+                                placeSnow(x, y, height, 1);
+                            }
+                        }
+                        break;
+                    }
+                } else {
+                    previous = material;
+                    continue;
+                }
+                previous = material;
             }
         }
     }
@@ -3348,6 +3393,21 @@ void flowLegacyFluids(RenderCache &chunks, const QRect &target, BlockCatalog &ca
     // Flowing blocks keep the fluid's name (for its block properties) with a level that no stationary block uses.
     const auto flowingWater = catalog.add(TerrainMaterial{"minecraft:water", {{"level", "8"}}, 8, 0});
     const auto flowingLava = catalog.add(TerrainMaterial{"minecraft:lava", {{"level", "8"}}, 10, 0});
+    // Java's fluids pass turns any stationary water or lava (block 9 or 11, whatever its data) into the flowing block
+    // with the same data.
+    const auto stationaryType = [&](Block block) {
+        if (block == Block::Water) { return 9; }
+        if (block == Block::Lava) { return 11; }
+        if (block < Block::Count) { return 0; }
+        const int type = catalog.material(block).blockType;
+        return type == 9 || type == 11 ? type : 0;
+    };
+    const auto flowing = [&](Block block, bool water) {
+        if (block < Block::Count) { return water ? flowingWater : flowingLava; }
+        auto material = catalog.material(block);
+        material.blockType = water ? 8 : 10;
+        return catalog.add(material);
+    };
     for (int cx = target.left(); cx <= target.right(); ++cx) {
         for (int x = cx * ChunkSize; x < (cx + 1) * ChunkSize; ++x) {
             for (int cz = target.top(); cz <= target.bottom(); ++cz) {
@@ -3358,8 +3418,10 @@ void flowLegacyFluids(RenderCache &chunks, const QRect &target, BlockCatalog &ca
                 for (int z = cz * ChunkSize; z < (cz + 1) * ChunkSize; ++z) {
                     for (int y = minY + 1; y <= maxY; ++y) {
                         auto *block = blockForEditing(chunks, x, z, y);
-                        if (!block || (*block != Block::Water && *block != Block::Lava)) { continue; }
-                        const bool water = *block == Block::Water;
+                        if (!block) { continue; }
+                        const int stationary = stationaryType(*block);
+                        if (!stationary) { continue; }
+                        const bool water = stationary == 9;
                         const auto matches = [&](Block other) { return water ? anyWater(other) : lava(other); };
                         const auto below = blockAt(chunks, x, z, y - 1);
                         bool contained;
@@ -3369,7 +3431,59 @@ void flowLegacyFluids(RenderCache &chunks, const QRect &target, BlockCatalog &ca
                             const auto side = [&](int sx, int sz) { const auto other = blockAt(chunks, sx, sz, y); return matches(other) || solid(other); };
                             contained = side(x, z - 1) && side(x + 1, z) && side(x, z + 1) && side(x - 1, z);
                         }
-                        if (!contained) { *block = water ? flowingWater : flowingLava; }
+                        if (!contained) { *block = flowing(*block, water); }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// Java1_2PostProcessor's fluids pass over a fixup's box (x and z horizontal, y up, all inclusive): stationary water and
+// lava that can flow down or sideways become flowing blocks.
+void flowLegacyFluidsBox(FixupWorld &target, RenderCache &chunks, int x1, int x2, int z1, int z2, int minY, int maxY, BlockCatalog &catalog) {
+    const auto named = [&](Block block, QStringView a, QStringView b) {
+        if (block < Block::Count) { return false; }
+        const auto &id = catalog.material(block).id;
+        return id == a || id == b;
+    };
+    const auto anyWater = [&](Block block) {
+        if (block < Block::Count) { return containsWater(block); }
+        return catalog.containsWater(block) || named(block, u"minecraft:water", u"minecraft:flowing_water");
+    };
+    const auto lava = [&](Block block) { return block == Block::Lava || named(block, u"minecraft:lava", u"minecraft:flowing_lava"); };
+    const auto solid = [&](Block block) { return block < Block::Count ? solidForFluids(block) : !catalog.info(block).veryInsubstantial; };
+    const auto flowingWater = catalog.add(TerrainMaterial{"minecraft:water", {{"level", "8"}}, 8, 0});
+    const auto flowingLava = catalog.add(TerrainMaterial{"minecraft:lava", {{"level", "8"}}, 10, 0});
+    const auto at = [&](int x, int z, int y) {
+        target.loadChunk(floorDiv(x, ChunkSize), floorDiv(z, ChunkSize));
+        return blockAt(chunks, x, z, y);
+    };
+    for (int x = x1; x <= x2; ++x) {
+        for (int z = z1; z <= z2; ++z) {
+            const int top = std::min(target.highestNonAirBlock(x, z), maxY);
+            for (int y = minY + 1; y <= top; ++y) {
+                const auto current = at(x, z, y);
+                const int stationary = current == Block::Water ? 9 : current == Block::Lava ? 11 :
+                    current >= Block::Count && (catalog.material(current).blockType == 9 || catalog.material(current).blockType == 11)
+                        ? catalog.material(current).blockType : 0;
+                if (!stationary) { continue; }
+                const bool water = stationary == 9;
+                const auto matches = [&](Block other) { return water ? anyWater(other) : lava(other); };
+                const auto below = at(x, z, y - 1);
+                bool contained;
+                if (matches(below)) { contained = true; }
+                else if (!solid(below)) { contained = false; }
+                else {
+                    const auto side = [&](int sx, int sz) { const auto other = at(sx, sz, y); return matches(other) || solid(other); };
+                    contained = side(x, z - 1) && side(x + 1, z) && side(x, z + 1) && side(x - 1, z);
+                }
+                if (!contained && target.editChunk(floorDiv(x, ChunkSize), floorDiv(z, ChunkSize))) {
+                    if (current < Block::Count) { *blockForEditing(chunks, x, z, y) = water ? flowingWater : flowingLava; }
+                    else {
+                        auto material = catalog.material(current);
+                        material.blockType = water ? 8 : 10;
+                        *blockForEditing(chunks, x, z, y) = catalog.add(material);
                     }
                 }
             }
@@ -3785,7 +3899,8 @@ QByteArray chunkData(RenderedChunk &chunk, int chunkX, int chunkZ, qint64 now, c
     if (usesOldBuildHeight(settings.edition)) {
         return legacyChunkData(chunkX, chunkZ, settings.edition, now, chunk.columns, chunk.ground, chunk.blocks,
                               std::move(blockEntities), chunk.covered, chunk.undergroundBiome, chunk.undergroundTop, catalog, lighting,
-                              chunk.caveBiomes, Tag::List(chunk.fluidTicks));
+                              chunk.caveBiomes, Tag::List(chunk.fluidTicks),
+                              chunk.reread ? &chunk.diskSections : nullptr);
     }
     const int firstSection = chunk.firstSection;
     const bool referenceFormat = usesWorldPainterCodec(settings);
@@ -4752,6 +4867,11 @@ static void exportDimension(const World &world, const World *ceiling, const QDir
     const bool cacheRegion = true;
     // Java computes leaf distances (the LEAVES step) for 1.15 and later.
     const bool leafDistances = settings.calculateLeafDistances && settings.edition <= Edition::Java115;
+    const bool legacyWriter = settings.edition == Edition::Java112 || settings.edition == Edition::Java115 || settings.edition == Edition::Java117;
+    // Java exports the Frost layer when the dimension uses it or its settings apply it everywhere.
+    const FrostSettings frostSettings = world.frostSettings.value_or(FrostSettings{});
+    const bool frostLayer = frostSettings.everywhere ||
+        std::any_of(world.cells.cbegin(), world.cells.cend(), [](const Cell &cell) { return cell.present && hasLayer(cell, Layer::Frost); });
     // Objects that cross a region border are placed by WorldPainter's fixups after the surrounding regions have been
     // written. The exporter keeps the chunks those objects can reach: a band along each region edge as wide as the
     // largest object, plus the blocks the post-processing reads around it.
@@ -4789,18 +4909,29 @@ static void exportDimension(const World &world, const World *ceiling, const QDir
             if (!file) { file = std::make_unique<JavaRegionFile>(regionFile(position.x(), position.y())); }
             file->write(position.x(), position.y(), data, quint32(now / 1000));
         });
+        JavaRandom fixupFrostRandom(now);
         std::optional<FixupBlockProperties> fixupProperties;
-        if ((settings.includeLighting || leafDistances) && settings.edition <= Edition::Java118) {
-            fixupProperties.emplace(target, catalog, fixupMinHeight, fixupMaxHeight, settings.includeLighting, leafDistances, 1);
+        if ((settings.includeLighting || leafDistances) && settings.edition != Edition::McRegion) {
+            fixupProperties.emplace(target, catalog, fixupMinHeight, fixupMaxHeight, settings.includeLighting, leafDistances,
+                                    settings.edition == Edition::Java112 ? 3 : 1);
         }
         for (const auto &[region, fixups] : batches) {
             for (const auto &fixup : *fixups) {
                 if (!applyObjectFixup(world, fixup, target, pattern.bottomless())) { continue; }
                 const int x1 = fixup.x1(), x2 = fixup.x2() - 1, y1 = fixup.y1(), y2 = fixup.y2() - 1;
+                // WPObjectFixup reapplies Frost over the object: with default settings where the object stands on Frost,
+                // otherwise only when the dimension's Frost settings apply everywhere.
+                const QPoint origin(fixup.x, fixup.y);
+                if (world.contains(origin) && hasLayer(world.at(origin), Layer::Frost)) {
+                    frostColumns(target, world, x1, x2, y1, y2, FrostSettings{}, fixupFrostRandom);
+                } else if (world.frostSettings && world.frostSettings->everywhere) {
+                    frostColumns(target, world, x1, x2, y1, y2, *world.frostSettings, fixupFrostRandom);
+                }
                 const int minZ = std::max(fixup.z1() - 1, fixupMinHeight), maxZ = std::min(fixup.z2() + 1, fixupMaxHeight) - 1;
                 postProcessObjects(target, x1, x2, y1, y2, minZ, maxZ);
                 removeUnsupportedPlants(target, x1, x2, y1, y2, minZ, maxZ);
                 if (fluids && !legacyFlow) { markFluidUpdates(target, x1, x2, y1, y2, minZ, maxZ, fluidRandom); }
+                if (legacyFlow) { flowLegacyFluidsBox(target, retained, x1, x2, y1, y2, minZ, maxZ, catalog); }
                 if (fixupProperties) {
                     // Java's box: one block around the object, from four blocks below it, in Minecraft coordinates.
                     const int boxMinZ = minZ, boxMaxZ = maxZ + 1;
@@ -4949,6 +5080,24 @@ static void exportDimension(const World &world, const World *ceiling, const QDir
                 const int localX = x - job.rx * RegionSize, localZ = z - job.rz * RegionSize;
                 if (localX < fixupBand || localX >= RegionSize - fixupBand || localZ < fixupBand || localZ >= RegionSize - fixupBand) {
                     center.diskSections = std::move(job.sections[index]);
+                    if (legacyWriter) {
+                        // The legacy writers write a section when it has blocks or light other than the default.
+                        center.legacyLight = settings.edition == Edition::Java112;
+                        center.diskSections.clear();
+                        for (int at = 0; at < int(center.blocks.size()); ++at) {
+                            const auto &states = center.blocks[std::size_t(at)];
+                            const bool hasBlocks = std::any_of(states.cbegin(), states.cend(), [](Block block) { return block != Block::Air; });
+                            const auto *light = at < int(center.light.sections.size()) ? &center.light.sections[std::size_t(at)] : nullptr;
+                            const auto lit = [](const QByteArray &array) {
+                                return std::any_of(array.cbegin(), array.cend(), [](char value) { return value != 0; });
+                            };
+                            const bool numeric = settings.edition == Edition::Java112;
+                            if (hasBlocks || (light && (lit(light->block) ||
+                                (numeric ? light->sky.count(char(0xff)) != light->sky.size() : lit(light->sky))))) {
+                                center.diskSections.push_back(center.firstSection + at);
+                            }
+                        }
+                    }
                     // Sections that were not written have no light when Java reads the chunk back.
                     for (int at = 0; at < int(center.light.sections.size()); ++at) {
                         if (std::find(center.diskSections.cbegin(), center.diskSections.cend(), center.firstSection + at) ==
@@ -5014,7 +5163,6 @@ static void exportDimension(const World &world, const World *ceiling, const QDir
         auto &regionFixups = job->fixups;
         JavaRandom frostRandom(qint64(quint64(now) + quint64(qint64(rx) * 65537 + rz)));
         const auto addFeatures = [&](RenderedChunk &chunk, int x, int z) {
-            applyFrost(chunk, world, x, z, frostRandom, catalog);
             if (annotations) { applyAnnotations(chunk, world, {x * ChunkSize, z * ChunkSize}, annotationWool, catalog); }
         };
         auto &cache = job->cache;
@@ -5071,6 +5219,15 @@ static void exportDimension(const World &world, const World *ceiling, const QDir
             }
         }
         phase("frost+annotations");
+        if (frostLayer) {
+            const int maxHeight = (key == Overworld || oldHeight ? lastBuildHeight(settings.edition) : 255) + 1;
+            CacheObjectWorld target(cache, catalog, minY, maxHeight, settings.edition != Edition::Java112 && settings.edition != Edition::McRegion);
+            for (auto &[position, chunk] : cache) {
+                if (chunk.blocks.empty()) { continue; }
+                const int x = position.first * ChunkSize, z = position.second * ChunkSize;
+                frostColumns(target, world, x, x + 15, z, z + 15, frostSettings, frostRandom);
+            }
+        }
         for (auto &[position, chunk] : cache) { addFeatures(chunk, position.first, position.second); }
         phase("postprocess");
         {

@@ -576,6 +576,13 @@ void removeUnsupportedPlants(ObjectWorld &world, int x1, int x2, int y1, int y2,
                         materialPointer = replaceMaterial(clearPlant(world, x, y, z, modern));
                     }
                 }
+                // Java1_2PostProcessor: a double plant's upper half needs one below it, and its lower half an upper half above.
+                if (!modern && (*materialPointer).material.blockType == 175) {
+                    const bool upper = (*materialPointer).material.blockData & 8;
+                    const bool paired = upper ? below.material.blockType == 175
+                                              : above.material.blockType == 175 && (above.material.blockData & 8);
+                    if (!paired) { materialPointer = replaceMaterial(clearPlant(world, x, y, z, false)); }
+                }
                 if (modern && (*materialPointer).info.vegetation && (*materialPointer).material.properties.contains("half")) {
                     const auto half = (*materialPointer).material.properties.value("half");
                     const auto &other = half == "upper" ? below : above;

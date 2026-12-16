@@ -46,6 +46,11 @@ if(BUILD_TESTING)
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/bench-512.sha256")
     add_test(NAME bench_parity_full COMMAND wp_bench verify-full "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/bench-512.world"
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/bench-512-full.sha256")
+    # Frost across region borders, with objects whose fixups reapply Frost, light and (1.12) the fluids pass.
+    add_test(NAME bench_parity_frost COMMAND wp_bench verify-full "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/bench-frost-640.world"
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/bench-frost-640-full.sha256")
+    add_test(NAME bench_parity_frost_1_12 COMMAND wp_bench verify-full "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/bench-frost-640-1.12.world"
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/bench-frost-640-1.12-full.sha256" 1.12)
     find_package(Qt6 6.5 REQUIRED COMPONENTS Test)
     add_executable(desktop_checks tests/desktop_checks.cpp)
     target_link_libraries(desktop_checks PRIVATE worldpainter_desktop Qt6::Test)

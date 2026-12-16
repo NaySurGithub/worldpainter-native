@@ -1,8 +1,8 @@
 // Headless benchmark driver for the native port. See bench/README.md.
-//   wp_bench export <project.world> <outDir> <full|fullparity|parity>   load + export to Minecraft 1.21.11
+//   wp_bench export <project.world> <outDir> <full|fullparity|parity> [1.12]   load + export to Minecraft 1.21.11
 //   wp_bench opensave <project.world> <out.world> <out.wpnative>   load, save a Java copy and a native workspace
 //   wp_bench verify <project.world> <digests>   parity export, then check every file against "sha256  path" lines
-//   wp_bench verify-full <project.world> <digests>   the same with caves, resources, lighting and leaf distances
+//   wp_bench verify-full <project.world> <digests> [1.12]   the same with caves, resources, lighting and leaf distances
 #include "anvil.h"
 #include "legacy_world.h"
 #include "terrain.h"
@@ -23,15 +23,16 @@ int main(int argc, char **argv) {
     const auto arguments = app.arguments();
     try {
         QElapsedTimer timer;
-        const auto parityExport = [](const LegacyImport &imported, const QString &destination, bool parity) {
+        const auto edition = arguments.size() >= 5 && arguments.last() == "1.12" ? ExportSettings::Edition::Java112 : ExportSettings::Edition::Java12111;
+        const auto parityExport = [edition](const LegacyImport &imported, const QString &destination, bool parity) {
             // Parity mode matches the Java harness: no caves, resources or lighting, fixed clock and plant seed.
             const ExportSettings options{.mode = ExportSettings::Mode::Survival, .allowCommands = false,
-                .edition = ExportSettings::Edition::Java12111, .layout = ExportSettings::Layout::WorldPainter,
+                .edition = edition, .layout = ExportSettings::Layout::WorldPainter,
                 .subsurface = ExportSettings::Subsurface::Project, .includeResources = !parity, .includeCaverns = !parity,
                 .includeLighting = !parity, .calculateLeafDistances = !parity, .scheduleFluids = true, .clockMillis = 1700000000000LL, .plantSeed = imported.world.seed};
             exportAnvil(imported.project(), destination, options);
         };
-        if ((arguments.size() == 4 && arguments[1] == "verify") || (arguments.size() == 4 && arguments[1] == "verify-full")) {
+        if ((arguments.size() == 4 || arguments.size() == 5) && (arguments[1] == "verify" || arguments[1] == "verify-full")) {
             const bool full = arguments[1] == "verify-full";
             QTemporaryDir directory;
             if (!directory.isValid()) { throw std::runtime_error("Could not create a verification directory."); }
@@ -52,7 +53,7 @@ int main(int argc, char **argv) {
             std::printf("%d of %d files match Java WorldPainter\n", files - failures, files);
             return failures == 0 && files > 0 ? 0 : 1;
         }
-        if (arguments.size() == 5 && arguments[1] == "export") {
+        if ((arguments.size() == 5 || arguments.size() == 6) && arguments[1] == "export") {
             const bool parity = arguments[4] == "parity";
             timer.start();
             const auto imported = readLegacyWorld(arguments[2]);
@@ -76,7 +77,7 @@ int main(int argc, char **argv) {
             std::printf("load %.3f save %.3f wpnative %.3f\n", load, saveJava, timer.nsecsElapsed() / 1e9);
             return 0;
         }
-        std::fprintf(stderr, "usage: wp_bench export <world> <outDir> <full|fullparity|parity> | opensave <world> <out.world> <out.wpnative>\n");
+        std::fprintf(stderr, "usage: wp_bench export <world> <outDir> <full|fullparity|parity> [1.12] | opensave <world> <out.world> <out.wpnative>\n");
         return 2;
     } catch (const std::exception &error) {
         std::fprintf(stderr, "%s\n", error.what());

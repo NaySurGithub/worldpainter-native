@@ -28,6 +28,7 @@ import org.pepsoft.worldpainter.exporting.JavaWorldExporter;
 import org.pepsoft.worldpainter.exporting.WorldExportSettings;
 import org.pepsoft.worldpainter.layers.Bo2Layer;
 import org.pepsoft.worldpainter.layers.Caverns;
+import org.pepsoft.worldpainter.layers.Frost;
 import org.pepsoft.worldpainter.layers.Caves;
 import org.pepsoft.worldpainter.layers.Layer;
 import org.pepsoft.worldpainter.layers.bo2.Bo2Object;
@@ -41,6 +42,7 @@ import org.pepsoft.worldpainter.plugins.WPPluginManager;
  * Benchmark harness for Java WorldPainter 2.27.1.
  *   build <tiles> <out.world>                  a tiles×tiles (128-block tiles) hills map with mixed terrain, water,
  *                                              caverns, caves, resources, a Plants layer and a Custom Objects layer
+ *                                              (-Dbench.platform=1.12 for Minecraft 1.12, -Dbench.frost=true for a Frost cross)
  *   export <world> <outDir> <full|fullparity|parity>      load + export to Minecraft 1.21.11; prints load and export seconds
  *   opensave <world> <out.world>               load + save; prints load and save seconds
  */
@@ -96,8 +98,12 @@ public final class BenchReference {
     }
 
     private static void build(int tiles, String path) throws Exception {
-        final var factory = TileFactoryFactory.createNoiseTileFactory(SEED, Terrain.GRASS, -64, 320, 58, 62, false, true, 20f, 1.0);
-        final var world = new World2(DefaultPlugin.JAVA_ANVIL_1_21_11, SEED, factory);
+        // -Dbench.platform=1.12 builds a Minecraft 1.12 map; -Dbench.frost=true paints Frost across the region borders.
+        final boolean legacy = "1.12".equals(System.getProperty("bench.platform"));
+        final boolean frost = Boolean.getBoolean("bench.frost");
+        final var factory = legacy ? TileFactoryFactory.createNoiseTileFactory(SEED, Terrain.GRASS, 0, 256, 58, 62, false, true, 20f, 1.0)
+                                   : TileFactoryFactory.createNoiseTileFactory(SEED, Terrain.GRASS, -64, 320, 58, 62, false, true, 20f, 1.0);
+        final var world = new World2(legacy ? DefaultPlugin.JAVA_ANVIL : DefaultPlugin.JAVA_ANVIL_1_21_11, SEED, factory);
         world.setName("Bench " + tiles * 128);
         world.setSpawnPoint(new Point(64, 64));
         world.setMapFeatures(false);
@@ -138,6 +144,7 @@ public final class BenchReference {
                 if (mix[cell] != Terrain.GRASS) { surface.setTerrainAt(x, z, mix[cell]); }
                 if (((x >> 5) + (z >> 5)) % 5 == 0) { surface.setLayerValueAt(Caverns.INSTANCE, x, z, 8); }
                 if (((x >> 5) * 3 + (z >> 5)) % 7 == 0) { surface.setLayerValueAt(Caves.INSTANCE, x, z, 10); }
+                if (frost && ((x >= 448 && x < 576) || (z >= 448 && z < 576))) { surface.setBitLayerValueAt(Frost.INSTANCE, x, z, true); }
                 if (mix[cell] == Terrain.GRASS) {
                     if (((x >> 4) + (z >> 4)) % 3 == 0) { surface.setBitLayerValueAt(meadow, x, z, true); }
                     else if (((x >> 4) * 5 + (z >> 4)) % 4 == 0) { surface.setLayerValueAt(forest, x, z, 6); }
