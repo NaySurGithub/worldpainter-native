@@ -540,6 +540,16 @@ template <typename A, typename B> bool layerOrder(const A &a, const B &b) {
     return a.name < b.name;
 }
 
+template <typename LayerSettings> bool beforeResources(const LayerSettings &layer) {
+    static const struct {
+        std::optional<int> exportIndex;
+        int priority = 10;
+        QString palette;
+        QString name = "Resources";
+    } resources;
+    return layerOrder(layer, resources);
+}
+
 class SurfacePattern {
 public:
     SurfacePattern(const World &world, const ExportSettings &exportSettings, DimensionKey key, BlockCatalog &catalog)
@@ -615,6 +625,11 @@ public:
     }
 
     bool bottomless() const { return settings_ && settings_->bottomless; }
+    bool needsSeparateResourcePass() const {
+        return !deposits_.empty() &&
+            (std::any_of(groundCover_.begin(), groundCover_.end(), [](const auto &cover) { return beforeResources(cover.layer.settings); }) ||
+             std::any_of(undergroundPockets_.begin(), undergroundPockets_.end(), [](const auto &pockets) { return beforeResources(pockets.layer); }));
+    }
     const auto &groundCover() const { return groundCover_; }
     const auto &undergroundPockets() const { return undergroundPockets_; }
     const BlockCatalog &catalog() const { return catalog_; }
@@ -1071,16 +1086,22 @@ void applyUndergroundPockets(const World &world, RenderedChunk &chunk, const Sur
     }
 }
 
-void applyCustomTerrainLayers(const World &world, RenderedChunk &chunk, const SurfacePattern &surface, QPoint origin, int minimumY, int maximumY) {
+void applyCustomTerrainLayers(const World &world, RenderedChunk &chunk, const SurfacePattern &surface, QPoint origin, int minimumY, int maximumY,
+                              std::optional<bool> before = std::nullopt) {
     auto pocket = surface.undergroundPockets().cbegin();
     const auto end = surface.undergroundPockets().cend();
-    for (const auto &cover : surface.groundCover()) {
-        while (pocket != end && layerOrder(pocket->layer, cover.layer.settings)) {
-            applyUndergroundPockets(world, chunk, surface, *pocket++, origin, minimumY, maximumY);
+    const auto applyPockets = [&](const auto &pattern) {
+        if (!before || *before == beforeResources(pattern.layer)) {
+            applyUndergroundPockets(world, chunk, surface, pattern, origin, minimumY, maximumY);
         }
-        applyGroundCover(world, chunk, cover, surface.catalog(), origin, minimumY, maximumY);
+    };
+    for (const auto &cover : surface.groundCover()) {
+        while (pocket != end && layerOrder(pocket->layer, cover.layer.settings)) { applyPockets(*pocket++); }
+        if (!before || *before == beforeResources(cover.layer.settings)) {
+            applyGroundCover(world, chunk, cover, surface.catalog(), origin, minimumY, maximumY);
+        }
     }
-    for (; pocket != end; ++pocket) { applyUndergroundPockets(world, chunk, surface, *pocket, origin, minimumY, maximumY); }
+    for (; pocket != end; ++pocket) { applyPockets(*pocket); }
 }
 
 struct SectionLight {
@@ -1556,6 +1577,7 @@ RenderedChunk renderChunk(const World &world, int chunkX, int chunkZ, const Expo
     const auto overlap = chunkBounds.intersected(world.bounds);
     if (overlap.isEmpty() || world.at(overlap.topLeft()).readOnly) { return {}; }
     constexpr int ColumnCount = ChunkColumns;
+    const bool separateResources = pattern.needsSeparateResourcePass();
     auto &columns = chunk.columns;
     auto &ground = chunk.ground;
     std::array<int, ColumnCount> topDepth{};
@@ -1607,8 +1629,8 @@ RenderedChunk renderChunk(const World &world, int chunkX, int chunkZ, const Expo
                     else if (y <= height) { base = pattern.topMaterial(cell, point, y, height, base); }
                 }
                 const int index = y - minimumY;
-                terrainSections[index / ChunkSize][(index % ChunkSize) * ColumnCount + column] =
-                    pattern.resources(cell, base, point, y, subsurface);
+                terrainSections[index / ChunkSize][(index % ChunkSize) * ColumnCount + column] = separateResources
+                    ? base : pattern.resources(cell, base, point, y, subsurface);
             }
         }
     }
@@ -1619,7 +1641,22 @@ RenderedChunk renderChunk(const World &world, int chunkX, int chunkZ, const Expo
             if (columns[column].present) { section[15 * ColumnCount + column] = boundaryBlock(world.edges.roof); }
         }
     }
-    applyCustomTerrainLayers(world, chunk, pattern, origin, minimumY, maximumY);
+    if (separateResources) {
+        applyCustomTerrainLayers(world, chunk, pattern, origin, minimumY, maximumY, true);
+        for (int i = 0; i < ColumnCount; ++i) {
+            if (!columns[i].present || hasLayer(columns[i], Layer::Void)) { continue; }
+            const auto point = origin + QPoint(i % ChunkSize, i / ChunkSize);
+            const int subsurface = ground[i] - topDepth[i];
+            for (int y = minimumY + !pattern.bottomless(); y <= std::min(maximumY, subsurface); ++y) {
+                const int index = y - minimumY;
+                auto &block = terrainSections[index / ChunkSize][(index % ChunkSize) * ColumnCount + i];
+                block = pattern.resources(columns[i], block, point, y, subsurface);
+            }
+        }
+        applyCustomTerrainLayers(world, chunk, pattern, origin, minimumY, maximumY, false);
+    } else {
+        applyCustomTerrainLayers(world, chunk, pattern, origin, minimumY, maximumY);
+    }
     if (settings.includeCaverns) {
         const auto caverns = world.cavernSettings.value_or(CaveLayerSettings{});
         const auto chasms = world.chasmSettings.value_or(CaveLayerSettings{});

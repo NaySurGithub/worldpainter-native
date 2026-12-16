@@ -184,6 +184,8 @@ The `underground_pockets_parity` test compares controlled Minecraft 1.21.11 and 
 
 The `underground_pockets_authoring_parity` test compares Java project bytes for newly created mixed-material and terrain-based pockets, then compares a copy with a changed deposit, a removed deposit, and a new deposit.
 
+The `custom_layer_export_order` test compares a Java Minecraft 1.21.11 save where indexed Ground Cover and Underground Pockets run before Resources and a second deposit runs afterward.
+
 ```sh
 java -Djava.awt.headless=true -Duser.home="$ref" -cp '/path/to/worldpainter/lib/*' \
   native/reference/ExportReference.java controlledCustomNoise "$ref/custom-noise"

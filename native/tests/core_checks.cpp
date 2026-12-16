@@ -597,6 +597,22 @@ int main(int argc, char **argv) {
             }
             return 0;
         }
+        if (arguments.size() == 3 && arguments[1] == "--check-custom-layer-order") {
+            QTemporaryDir directory;
+            require(directory.isValid(), "Could not create a custom layer export-order directory");
+            const auto output = directory.filePath("minecraft");
+            exportUndergroundPockets(arguments[2], output, ExportSettings::Edition::Java12111);
+            for (const auto &[file, digest] : {std::pair{"level.dat", "2394caa5327f336816e6e5b155bd8ff3be56230a85de4782c957382bbef88cce"},
+                    {"session.lock", "121bd109d766c8df8316f3924cbb3023e02ae3d4e0fdd3174dd7736eba53ac0f"},
+                    {"region/r.-1.0.mca", "e1dc4a826b37b7af09822e7ebc5a04071446792da0fe6957c5c76faa6a642915"},
+                    {"region/r.0.0.mca", "93e75f277caa42d4733babec841271626227b5af75cf7a293af95d85311e304a"}}) {
+                QFile created(QDir(output).filePath(file));
+                require(created.open(QIODevice::ReadOnly) &&
+                        QCryptographicHash::hash(created.readAll(), QCryptographicHash::Sha256).toHex() == digest,
+                        "Custom layer export order differs from the Java reference");
+            }
+            return 0;
+        }
         if (arguments.size() == 4 && arguments[1] == "--author-ground-cover") {
             authorGroundCover(arguments[2], arguments[3]);
             return 0;

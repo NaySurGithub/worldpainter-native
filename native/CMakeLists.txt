@@ -61,6 +61,8 @@ if(BUILD_TESTING)
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/underground-pockets.world"
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/underground-pockets-1.12.world")
     add_test(NAME underground_pockets_authoring_parity COMMAND worldpainter_checks --check-underground-pockets-authoring)
+    add_test(NAME custom_layer_export_order COMMAND worldpainter_checks --check-custom-layer-order
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/custom-layer-order.world")
     add_executable(export_parity tests/export_parity.cpp)
     target_link_libraries(export_parity PRIVATE worldpainter_core)
     add_test(NAME export_parity COMMAND export_parity)

@@ -184,7 +184,8 @@ public final class ExportReference {
             return;
         }
         final boolean controlled = args[0].startsWith("controlled");
-        final boolean mineral = args[0].equals("controlledOre");
+        final boolean orderedPockets = args[0].equals("controlledPocketsOrder");
+        final boolean mineral = args[0].equals("controlledOre") || orderedPockets;
         final boolean cavern = args[0].startsWith("controlledCaverns");
         final boolean chasm = args[0].startsWith("controlledChasms");
         final boolean tunnels = args[0].startsWith("controlledCaves");
@@ -213,7 +214,7 @@ public final class ExportReference {
         final var tile = factory.createTile(0, 0);
         surface.addTile(tile);
         if (args[0].startsWith("controlledPockets")) {
-            surface.setLayerSettings(Resources.INSTANCE, null);
+            if (!mineral) { surface.setLayerSettings(Resources.INSTANCE, null); }
             final var west = factory.createTile(-1, 0);
             surface.addTile(west);
             final var bands = new MixedMaterial("Ore bands", new MixedMaterial.Row[]{
@@ -227,7 +228,15 @@ public final class ExportReference {
             final var gravel = new UndergroundPocketsLayer("Gravel deposit", null, Terrain.GRAVEL, 1000, 44, 58, 80, Color.GRAY);
             final var disabled = new UndergroundPocketsLayer("Disabled deposit", null, Terrain.SANDSTONE, 1000, 14, 29, 100, Color.BLUE);
             disabled.setExport(false);
-            surface.setCustomLayers(List.of(ores, gravel, disabled));
+            final var cover = new GroundCoverLayer("Buried sandstone", MixedMaterial.create("Sandstone cover", Material.SANDSTONE), Color.YELLOW);
+            if (orderedPockets) {
+                gravel.setExportIndex(3);
+                cover.setExportIndex(2);
+                cover.setThickness(-26);
+                surface.setCustomLayers(List.of(ores, gravel, disabled, cover));
+            } else {
+                surface.setCustomLayers(List.of(ores, gravel, disabled));
+            }
             for (int z = 0; z < 104; z++) {
                 for (int x = -24; x < 111; x++) {
                     final var target = x < 0 ? west : tile;
@@ -238,6 +247,7 @@ public final class ExportReference {
                     }
                     if (x >= 20 && x < 83 && z >= 36 && z < 91) { target.setLayerValue(gravel, local, z, 15); }
                     if (x >= 82 && x < 106 && z >= 41 && z < 94) { target.setLayerValue(disabled, local, z, 15); }
+                    if (orderedPockets && x >= 18 && x < 50 && z >= 30 && z < 48) { target.setBitLayerValue(cover, local, z, true); }
                 }
             }
         }
@@ -372,7 +382,7 @@ public final class ExportReference {
             map.setAccessible(true);
             final var configurations = (java.util.Map<?, ?>) map.get(settings);
             for (var material : settings.getMaterials()) {
-                final int chance = switch (material.name) {
+                final int chance = orderedPockets ? (material.name.equals("minecraft:iron_ore") ? 1000 : 0) : switch (material.name) {
                     case "minecraft:iron_ore" -> 34;
                     case "minecraft:diamond_ore" -> 7;
                     case "minecraft:coal_ore" -> 18;
