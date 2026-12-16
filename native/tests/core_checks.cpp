@@ -21,6 +21,22 @@ int main(int argc, char **argv) {
     try {
         using namespace wp;
         const auto arguments = app.arguments();
+        if (arguments.size() == 4 && arguments[1] == "--export-reference-ceiling") {
+            const auto imported = readLegacyWorld(arguments[2]).project();
+            const DimensionKey roof{.inverted = true};
+            const auto ceiling = imported.dimensions.constFind(roof);
+            require(ceiling != imported.dimensions.cend() && ceiling->ceilingHeight == 281 && ceiling->at({28, 30}).height == -47,
+                    "WorldPainter ceiling import");
+            QTemporaryDir directory;
+            const auto nativePath = QDir(directory.path()).filePath("ceiling.wpnative");
+            writeWorkspace(imported, nativePath);
+            const auto project = readWorkspace(nativePath);
+            require(project.dimensions.constFind(roof)->ceilingHeight == ceiling->ceilingHeight, "Native ceiling height round trip");
+            exportAnvil(project, arguments[3], {.mode = ExportSettings::Mode::Survival, .allowCommands = false,
+                .layout = ExportSettings::Layout::WorldPainter, .subsurface = ExportSettings::Subsurface::Stone,
+                .starterChest = true, .clockMillis = 1700000000000LL});
+            return 0;
+        }
         if (arguments.size() == 4 && (arguments[1] == "--export-reference-ores" || arguments[1] == "--export-reference-caverns" ||
                                       arguments[1] == "--export-reference-chasms" || arguments[1] == "--export-reference-caves")) {
             const auto imported = readLegacyWorld(arguments[2]);

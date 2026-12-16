@@ -574,7 +574,7 @@ void Editor::newDimension() {
     QList<DimensionKey> choices;
     for (auto key : {Nether, End, DimensionKey{.inverted = true}, DimensionKey{.id = Nether.id, .inverted = true},
                     DimensionKey{.id = End.id, .inverted = true}}) {
-        if (!existing.contains(key)) { choices.push_back(key); }
+        if (!existing.contains(key) && (!key.inverted || existing.contains(DimensionKey{.id = key.id}))) { choices.push_back(key); }
     }
     if (choices.isEmpty()) { showError("All supported detail dimensions and ceilings already exist."); return; }
     QDialog dialog(this);
@@ -582,6 +582,16 @@ void Editor::newDimension() {
     auto *select = new QComboBox(&dialog);
     for (const auto key : choices) { select->addItem(dimensionName(key)); }
     layout->addRow("Dimension", select);
+    auto *roof = integer(MinY, MaxY, MaxY, &dialog);
+    layout->addRow("Top roof block Y", roof);
+    const auto updateRoof = [&] {
+        const auto key = choices.at(select->currentIndex());
+        layout->setRowVisible(roof, key.inverted);
+        roof->setRange(key.id == Overworld.id ? MinY : 0, key.id == Overworld.id ? MaxY : 255);
+        roof->setValue(roof->maximum());
+    };
+    connect(select, &QComboBox::currentIndexChanged, &dialog, updateRoof);
+    updateRoof();
     if (!accept(dialog, layout, "Add dimension")) { return; }
     const auto key = choices.at(select->currentIndex());
     const auto &current = document_.world();
@@ -606,14 +616,16 @@ void Editor::newDimension() {
         } else {
             world = generate(current.name, current.bounds, current.seed, 62, Landscape::Flat);
         }
-        world.surfaceSettings = defaultSurfaceSettings(world.seed, key);
+        world.surfaceSettings = defaultSurfaceSettings(world.seed, DimensionKey{.id = key.id});
         if (key.inverted) {
-            const int highest = key.id == Overworld.id ? MaxY : 255;
-            world.seaLevel = MinY;
+            const int lower = key.id == Overworld.id ? MinY : 0;
+            world.ceilingHeight = roof->value() + 1;
+            world.heightMapBase = lower;
+            world.seaLevel = lower;
             for (auto &cell : world.cells) {
-                cell.height = std::max(MinY, highest - 8);
+                cell.height = lower + 16;
                 cell.layers = 0;
-                cell.water = MinY;
+                cell.water = lower;
                 cell.present = true;
             }
         }

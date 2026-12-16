@@ -226,6 +226,18 @@ public final class ExportReference {
             nether.addTile(netherFactory.createTile(-1, 0));
             world.addDimension(nether);
         }
+        if (args[0].equals("controlledCeiling")) {
+            final var roofFactory = TileFactoryFactory.createFlatTileFactory(123L, Terrain.STONE,
+                    -64, 320, -47, -64, false, false);
+            roofFactory.setTheme(SimpleTheme.createSingleTerrain(Terrain.STONE, -64, 320, -64));
+            final var roof = new Dimension(world, "Overworld Ceiling", 123L, roofFactory, Dimension.Anchor.NORMAL_DETAIL_CEILING);
+            roof.setSubsurfaceMaterial(Terrain.STONE);
+            roof.setTopLayerMinDepth(3);
+            roof.setTopLayerVariation(0);
+            roof.setCeilingHeight(281);
+            roof.addTile(roofFactory.createTile(0, 0));
+            world.addDimension(roof);
+        }
         new WorldIO(world).save(new FileOutputStream(new File(folder, world.getName() + ".world")));
         if (args[0].equals("dimensions")) { return; }
         final var skip = new java.util.HashSet<>(Set.of(WorldExportSettings.Step.CAVES,

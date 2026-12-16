@@ -923,6 +923,34 @@ RenderedChunk renderChunk(const World &world, int chunkX, int chunkZ, const Expo
     return chunk;
 }
 
+void mergeCeiling(RenderedChunk &ground, const RenderedChunk &ceiling, const World &roof, bool skipBedrockFloor) {
+    if (ceiling.blocks.empty()) { return; }
+    if (ground.blocks.empty()) {
+        ground.firstSection = ceiling.firstSection;
+        ground.blocks.resize(ceiling.blocks.size());
+        for (auto &column : ground.columns) { column.present = false; }
+    }
+    const int minimum = ground.firstSection * ChunkSize;
+    const int maximum = minimum + int(ground.blocks.size()) * ChunkSize - 1;
+    const int roofTop = std::clamp(roof.ceilingHeight.value_or(maximum + 1), minimum + 1, maximum + 1) - 1;
+    const bool preserveBedrockRoof = !roof.surfaceSettings || !roof.surfaceSettings->bottomless;
+    const auto at = [minimum](const RenderedChunk &chunk, int y, int column) {
+        return chunk.blocks[(y - minimum) / ChunkSize][(y & 15) * ChunkColumns + column];
+    };
+    for (int y = minimum + int(skipBedrockFloor); y <= roofTop; ++y) {
+        const int reverseY = roofTop + minimum - y;
+        auto &destination = ground.blocks[(y - minimum) / ChunkSize];
+        for (int column = 0; column < ChunkColumns; ++column) {
+            const auto upper = at(ceiling, reverseY, column);
+            auto &lower = destination[(y & 15) * ChunkColumns + column];
+            if ((preserveBedrockRoof && y == roofTop) || (lower == Block::Air ? upper != Block::Air :
+                (!solidForFluids(lower) && solidForFluids(upper)))) {
+                lower = upper;
+            }
+        }
+    }
+}
+
 QByteArray chunkData(RenderedChunk &chunk, int chunkX, int chunkZ, qint64 now, const ExportSettings &settings,
                      const std::vector<SectionLight> &lighting = {}) {
     if (chunk.blocks.empty()) { return {}; }
@@ -1569,70 +1597,94 @@ void replaceRegionChunk(QFile &file, quint32 entry, int slot, const QByteArray &
 
 } // namespace
 
-static void exportDimension(const World &world, const QDir &output, DimensionKey key, bool separated, qint64 now,
+static void exportDimension(const World &world, const World *ceiling, const QDir &output, DimensionKey key, bool separated, qint64 now,
                             const ExportSettings &settings, const Progress &progress) {
     const auto regionDirectory = regionPath(key, separated);
     require(output.mkpath(regionDirectory), "Could not create the region directory.");
-    const int left = floorDiv(world.bounds.left(), ChunkSize), right = floorDiv(world.bounds.right(), ChunkSize);
-    const int top = floorDiv(world.bounds.top(), ChunkSize), bottom = floorDiv(world.bounds.bottom(), ChunkSize);
-    const int count = (right - left + 1) * (bottom - top + 1);
+    const QRect span = ceiling ? world.bounds.united(ceiling->bounds) : world.bounds;
+    const int left = floorDiv(span.left(), ChunkSize), right = floorDiv(span.right(), ChunkSize);
+    const int top = floorDiv(span.top(), ChunkSize), bottom = floorDiv(span.bottom(), ChunkSize);
+    std::set<std::pair<int, int>> regions;
+    const auto addRegions = [&](QRect bounds) {
+        for (int z = floorDiv(bounds.top(), 512); z <= floorDiv(bounds.bottom(), 512); ++z) {
+            for (int x = floorDiv(bounds.left(), 512); x <= floorDiv(bounds.right(), 512); ++x) { regions.emplace(z, x); }
+        }
+    };
+    addRegions(world.bounds);
+    if (ceiling) { addRegions(ceiling->bounds); }
+    int count = 0;
+    for (const auto [z, x] : regions) {
+        const int width = std::min(right, (x + 1) * RegionSize - 1) - std::max(left, x * RegionSize) + 1;
+        const int length = std::min(bottom, (z + 1) * RegionSize - 1) - std::max(top, z * RegionSize) + 1;
+        count += width * length;
+    }
     int done = 0;
     const SurfacePattern pattern(world, settings, key);
+    auto ceilingOptions = settings;
+    ceilingOptions.starterChest = false;
+    std::optional<SurfacePattern> ceilingPattern;
+    if (ceiling) { ceilingPattern.emplace(*ceiling, ceilingOptions, key); }
+    const auto renderTerrain = [&](int x, int z) {
+        auto surface = renderChunk(world, x, z, settings, key, pattern);
+        if (ceiling) {
+            const auto roof = renderChunk(*ceiling, x, z, ceilingOptions, key, *ceilingPattern);
+            mergeCeiling(surface, roof, *ceiling, !pattern.bottomless());
+        }
+        return surface;
+    };
     JavaRandom fluidRandom(now);
     const bool tunnels = settings.includeCaverns && ((world.caveSettings && world.caveSettings->minimumIntensity > 0) ||
         std::any_of(world.cells.begin(), world.cells.end(), [](const Cell &cell) { return cell.caveLevel != 0; }));
-    for (int rz = floorDiv(top, RegionSize); rz <= floorDiv(bottom, RegionSize); ++rz) {
-        for (int rx = floorDiv(left, RegionSize); rx <= floorDiv(right, RegionSize); ++rx) {
-            const auto extension = settings.edition == Edition::McRegion ? "mcr" : "mca";
-            RegionWriter region(output.filePath(QStringLiteral("%1/r.%2.%3.%4").arg(regionDirectory).arg(rx).arg(rz).arg(extension)), now / 1000);
-            const int minX = std::max(left, rx * RegionSize), maxX = std::min(right, rx * RegionSize + RegionSize - 1);
-            const int minZ = std::max(top, rz * RegionSize), maxZ = std::min(bottom, rz * RegionSize + RegionSize - 1);
-            const bool xMajor = usesWorldPainterCodec(settings);
-            const bool light = settings.includeLighting && !usesOldBuildHeight(settings.edition);
-            const bool fluids = settings.scheduleFluids && !usesOldBuildHeight(settings.edition);
-            RenderCache cache;
-            const auto render = [&](int x, int z) -> RenderedChunk & {
-                auto [it, added] = cache.try_emplace({x, z});
-                if (added) { it->second = renderChunk(world, x, z, settings, key, pattern); }
-                return it->second;
-            };
-            if (fluids || tunnels) {
-                for (int z = minZ - 1; z <= maxZ + 1; ++z) {
-                    for (int x = minX - 1; x <= maxX + 1; ++x) { render(x, z); }
-                }
-                if (tunnels) {
-                    const bool oldHeight = usesOldBuildHeight(settings.edition);
-                    carveTunnels(cache, world, pattern, QRect(rx * 512, rz * 512, 512, 512), key == Overworld && !oldHeight ? MinY : 0,
-                                 key == Overworld || oldHeight ? lastBuildHeight(settings.edition) : 255);
-                }
-                if (fluids) { scheduleFluidUpdates(cache, QRect(QPoint(minX, minZ), QPoint(maxX, maxZ)), fluidRandom); }
+    for (const auto [rz, rx] : regions) {
+        const auto extension = settings.edition == Edition::McRegion ? "mcr" : "mca";
+        RegionWriter region(output.filePath(QStringLiteral("%1/r.%2.%3.%4").arg(regionDirectory).arg(rx).arg(rz).arg(extension)), now / 1000);
+        const int minX = std::max(left, rx * RegionSize), maxX = std::min(right, rx * RegionSize + RegionSize - 1);
+        const int minZ = std::max(top, rz * RegionSize), maxZ = std::min(bottom, rz * RegionSize + RegionSize - 1);
+        const bool xMajor = usesWorldPainterCodec(settings);
+        const bool light = settings.includeLighting && !usesOldBuildHeight(settings.edition);
+        const bool fluids = settings.scheduleFluids && !usesOldBuildHeight(settings.edition);
+        RenderCache cache;
+        const auto render = [&](int x, int z) -> RenderedChunk & {
+            auto [it, added] = cache.try_emplace({x, z});
+            if (added) { it->second = renderTerrain(x, z); }
+            return it->second;
+        };
+        if (fluids || tunnels) {
+            for (int z = minZ - 1; z <= maxZ + 1; ++z) {
+                for (int x = minX - 1; x <= maxX + 1; ++x) { render(x, z); }
             }
-            const int inner = xMajor ? maxZ - minZ + 1 : maxX - minX + 1;
-            const int outer = xMajor ? maxX - minX + 1 : maxZ - minZ + 1;
-            for (int i = 0; i < outer; ++i) {
-                for (int j = 0; j < inner; ++j) {
-                    const int x = minX + (xMajor ? i : j), z = minZ + (xMajor ? j : i);
-                    report(progress, 99 * done / count);
-                    if (light) {
-                        auto &center = render(x, z);
-                        if (!center.blocks.empty()) {
-                            std::array<const RenderedChunk *, 9> neighbors;
-                            for (int index = 0; index < int(neighbors.size()); ++index) {
-                                neighbors[index] = &render(x + index % 3 - 1, z + index / 3 - 1);
-                            }
-                            region.add(x, z, chunkData(center, x, z, now, settings, LightVolume(neighbors).center()));
-                        }
-                    } else if (fluids || tunnels) {
-                        region.add(x, z, chunkData(render(x, z), x, z, now, settings));
-                    } else {
-                        auto chunk = renderChunk(world, x, z, settings, key, pattern);
-                        region.add(x, z, chunkData(chunk, x, z, now, settings));
-                    }
-                    ++done;
-                }
+            if (tunnels) {
+                const bool oldHeight = usesOldBuildHeight(settings.edition);
+                carveTunnels(cache, world, pattern, QRect(rx * 512, rz * 512, 512, 512), key == Overworld && !oldHeight ? MinY : 0,
+                             key == Overworld || oldHeight ? lastBuildHeight(settings.edition) : 255);
             }
-            region.finish();
+            if (fluids) { scheduleFluidUpdates(cache, QRect(QPoint(minX, minZ), QPoint(maxX, maxZ)), fluidRandom); }
         }
+        const int inner = xMajor ? maxZ - minZ + 1 : maxX - minX + 1;
+        const int outer = xMajor ? maxX - minX + 1 : maxZ - minZ + 1;
+        for (int i = 0; i < outer; ++i) {
+            for (int j = 0; j < inner; ++j) {
+                const int x = minX + (xMajor ? i : j), z = minZ + (xMajor ? j : i);
+                report(progress, 99 * done / count);
+                if (light) {
+                    auto &center = render(x, z);
+                    if (!center.blocks.empty()) {
+                        std::array<const RenderedChunk *, 9> neighbors;
+                        for (int index = 0; index < int(neighbors.size()); ++index) {
+                            neighbors[index] = &render(x + index % 3 - 1, z + index / 3 - 1);
+                        }
+                        region.add(x, z, chunkData(center, x, z, now, settings, LightVolume(neighbors).center()));
+                    }
+                } else if (fluids || tunnels) {
+                    region.add(x, z, chunkData(render(x, z), x, z, now, settings));
+                } else {
+                    auto chunk = renderTerrain(x, z);
+                    region.add(x, z, chunkData(chunk, x, z, now, settings));
+                }
+                ++done;
+            }
+        }
+        region.finish();
     }
 }
 
@@ -1658,7 +1710,9 @@ void exportAnvil(const Project &project, const QString &destination, const Expor
     for (const auto key : {Overworld, Nether, End}) {
         const auto terrain = project.dimensions.constFind(key);
         if (terrain == project.dimensions.cend()) { continue; }
-        exportDimension(terrain.value(), output, key, separated, now, settings, [&](int percent) {
+        const auto ceiling = project.dimensions.constFind(DimensionKey{.id = key.id, .inverted = true});
+        exportDimension(terrain.value(), ceiling == project.dimensions.cend() ? nullptr : &ceiling.value(), output, key, separated, now,
+                        settings, [&](int percent) {
             return !progress || progress((completed * 99 + percent) / count);
         });
         ++completed;

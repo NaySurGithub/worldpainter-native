@@ -531,6 +531,7 @@ void Document::resizeWorld(QRect bounds) {
     next.cavernSettings = world_.cavernSettings;
     next.chasmSettings = world_.chasmSettings;
     next.caveSettings = world_.caveSettings;
+    next.ceilingHeight = world_.ceilingHeight;
     const QRect overlap = bounds.intersected(world_.bounds);
     for (int z = overlap.top(); z <= overlap.bottom(); ++z) {
         for (int x = overlap.left(); x <= overlap.right(); ++x) { next.at({x, z}) = world_.at({x, z}); }
@@ -886,7 +887,7 @@ static void writeWorld(const World &world, QIODevice &file) {
     stream.setVersion(StreamVersion);
     stream.writeRawData(Magic, 8);
     // Store bounded byte lengths so file input never allocates through QDataStream's container deserializers.
-    stream << quint16(6) << world.seed << qint16(world.seaLevel) << world.bounds << world.spawn << quint16(title.size());
+    stream << quint16(7) << world.seed << qint16(world.seaLevel) << world.bounds << world.spawn << quint16(title.size());
     require(stream.writeRawData(title.constData(), title.size()) == title.size(), file.errorString());
     stream << quint8(world.surfaceSettings.has_value());
     if (world.surfaceSettings) {
@@ -912,6 +913,7 @@ static void writeWorld(const World &world, QIODevice &file) {
                            | (quint8(caverns.leaveWater) << 2) | (quint8(caverns.glassCeiling) << 3);
         stream << qint32(caverns.minimumY) << qint32(caverns.maximumY) << qint32(caverns.waterLevel) << caverns.minimumIntensity << flags;
     }
+    stream << qint32(world.ceilingHeight.value_or(std::numeric_limits<qint32>::min()));
     require(file.write(payload) == payload.size() && stream.status() == QDataStream::Ok, file.errorString());
 }
 
@@ -924,7 +926,7 @@ static World readWorld(QIODevice &file, qint64 length) {
     quint16 version, titleSize;
     qint16 sea;
     stream >> version >> world.seed >> sea >> world.bounds >> world.spawn >> titleSize;
-    require(stream.status() == QDataStream::Ok && version >= 1 && version <= 6, "Unsupported Native project format.");
+    require(stream.status() == QDataStream::Ok && version >= 1 && version <= 7, "Unsupported Native project format.");
     validateBounds(world.bounds);
     require(sea >= MinY && sea <= MaxY && titleSize <= 4096 && world.bounds.contains(world.spawn),
             "Invalid project metadata.");
@@ -983,6 +985,12 @@ static World readWorld(QIODevice &file, qint64 length) {
             caverns.leaveWater = flags & 4;
             caverns.glassCeiling = flags & 8;
         }
+    }
+    if (version >= 7) {
+        qint32 height;
+        stream >> height;
+        require(stream.status() == QDataStream::Ok, "Missing ceiling height.");
+        if (height != std::numeric_limits<qint32>::min()) { world.ceilingHeight = height; }
     }
     const auto count = qsizetype(world.bounds.width()) * world.bounds.height();
     const int cellBytes = version == 1 ? FirstCellBytes : version == 2 ? SecondCellBytes : version < 5 ? ResourceCellBytes : CellBytes;

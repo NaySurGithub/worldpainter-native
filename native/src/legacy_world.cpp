@@ -260,6 +260,9 @@ static LegacyImport decode(const Surface &surface) {
     world.cavernSettings = caveLayerSettings(*surface.dimension, Layer::Caverns);
     world.chasmSettings = caveLayerSettings(*surface.dimension, Layer::Chasms);
     world.caveSettings = caveLayerSettings(*surface.dimension, Layer::Caves);
+    if (surface.key.inverted) {
+        world.ceilingHeight = int(surface.dimension->number("ceilingHeight", surface.dimension->number("maxHeight", MaxY + 1)));
+    }
     world.heightMapBase = surface.dimension->number("minHeight", surface.tiles.front().tile->number("minHeight"));
     const auto *factory = surface.dimension->get("tileFactory");
     const auto *theme = factory ? factory->get("theme") : nullptr;
@@ -374,7 +377,8 @@ void writeLegacyCopy(QByteArrayView source, const Project &project, const QStrin
         require(world.bounds == initial.bounds && world.seed == initial.seed && world.seaLevel == initial.seaLevel &&
                 world.name == initial.name && world.surfaceSettings == initial.surfaceSettings &&
                 world.heightMapBase == initial.heightMapBase && world.cavernSettings == initial.cavernSettings &&
-                world.chasmSettings == initial.chasmSettings && world.caveSettings == initial.caveSettings,
+                world.chasmSettings == initial.chasmSettings && world.caveSettings == initial.caveSettings &&
+                world.ceilingHeight == initial.ceilingHeight,
                 "Changed bounds, generator settings or name cannot be written to this Java dimension yet.");
         if (world.cells == initial.cells && world.spawn == initial.spawn) { continue; }
         altered = true;
