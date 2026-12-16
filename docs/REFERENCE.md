@@ -302,6 +302,8 @@ java -Djava.awt.headless=true -Duser.home="$ref" -cp '/path/to/worldpainter/lib/
   reference/ProjectReference.java compare-tiles "$ref/applied-java.world" "$ref/applied-native.world"
 ```
 
+The `combined_layer_preset` test exports the outer Combined Layer as a `.layer` preset and compares it byte for byte with the file Java WorldPainter writes. The preset carries its nested Combined Layer, Ground Cover, Underground Pockets and custom terrain. The test then imports it into a new project and checks undo. Java reads the native preset with `reference/ProjectReference.java check-combined-preset <preset> <fixture>`.
+
 The `combined_layer_authoring` test creates and edits nested Combined Layers, including a custom terrain, and checks all resulting Minecraft save files against Java WorldPainter.
 
 ## Remaining parity work

@@ -178,6 +178,39 @@ public:
         return java::write(schema_);
     }
 
+    QByteArray writeCombinedLayerPreset(const QString &id, const World &world) {
+        QMap<QString, const Object *> covers, pockets;
+        QMap<QString, Object *> combined;
+        QStringList order{id};
+        for (qsizetype i = 0; i < order.size(); ++i) {
+            const auto layer = world.combinedLayers.constFind(order[i]);
+            if (layer == world.combinedLayers.cend()) { throw std::runtime_error("Choose a Combined Layer from this dimension."); }
+            combined.insert(order[i], &combinedLayer(order[i], layer.value(), world));
+            for (const auto &component : layer->components) {
+                if (world.combinedLayers.contains(component.id)) {
+                    if (!order.contains(component.id)) { order.append(component.id); }
+                } else if (const auto cover = world.groundCover.constFind(component.id); cover != world.groundCover.cend()) {
+                    if (!covers.contains(component.id)) { covers.insert(component.id, &groundCover(component.id, cover->settings, world.customTerrain)); }
+                } else if (const auto deposit = world.undergroundPockets.constFind(component.id); deposit != world.undergroundPockets.cend()) {
+                    if (!pockets.contains(component.id)) { pockets.insert(component.id, &undergroundPockets(component.id, deposit.value(), world.customTerrain)); }
+                }
+            }
+        }
+        for (const auto &layerId : order) {
+            Entries entries;
+            for (const auto &component : world.combinedLayers.constFind(layerId)->components) {
+                const Object *key = combined.value(component.id);
+                if (!key) { key = covers.value(component.id); }
+                if (!key) { key = pockets.value(component.id); }
+                if (!key) { key = &layer(combinedBuiltinClass(component.id)); }
+                entries.emplace_back(key, &floating(component.factor));
+            }
+            bindComponents(*combined.value(layerId), clone(type("overlays")), clone(field(*dimension_, "layerSettings")), std::move(entries));
+        }
+        schema_.roots = {combined.value(id)};
+        return java::write(schema_);
+    }
+
     QByteArray write(const Project &project) {
         const auto surface = project.dimensions.constFind(Overworld);
         if (surface == project.dimensions.cend() || !surface->contains(surface->spawn)) {
@@ -1677,6 +1710,10 @@ void writeJavaProject(const Project &project, const QString &path, std::optional
 
 void writeJavaTerrainPreset(const CustomTerrain &terrain, const QString &path) {
     writeJavaFile(ProjectWriter(projectSchema(), 0).writeTerrainPreset(terrain), path);
+}
+
+void writeJavaCombinedLayerPreset(const QString &id, const World &world, const QString &path) {
+    writeJavaFile(ProjectWriter(projectSchema(), 0).writeCombinedLayerPreset(id, world), path);
 }
 
 void writeJavaGroundCoverPreset(const QString &id, const GroundCoverSettings &settings, const QString &path) {

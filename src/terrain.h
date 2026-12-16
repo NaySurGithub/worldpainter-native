@@ -240,7 +240,6 @@ struct UndergroundPockets {
     bool operator==(const UndergroundPockets &) const = default;
 };
 
-using CustomLayerPreset = std::variant<GroundCoverSettings, UndergroundPockets>;
 
 struct CombinedLayer {
     struct Component {
@@ -266,6 +265,17 @@ struct CombinedLayer {
     void setIntensityAt(QPoint point, quint8 value);
     bool operator==(const CombinedLayer &) const = default;
 };
+
+// A Combined Layer preset carries the layer, every custom layer it references and its custom terrain.
+struct CombinedLayerPreset {
+    QMap<QString, CombinedLayer> combinedLayers;
+    QMap<QString, GroundCoverLayer> groundCover;
+    QMap<QString, UndergroundPockets> undergroundPockets;
+    QMap<Terrain, CustomTerrain> customTerrain;
+    bool operator==(const CombinedLayerPreset &) const = default;
+};
+
+using CustomLayerPreset = std::variant<GroundCoverSettings, UndergroundPockets, CombinedLayerPreset>;
 
 bool groundCoverOrder(const GroundCoverSettings &a, const GroundCoverSettings &b);
 QString groundCoverDescription(const GroundCoverSettings &settings);

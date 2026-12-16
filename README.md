@@ -5,7 +5,7 @@
 Paint terrain, then export a playable Minecraft world. No Java runtime is needed.
 
 - **Same worlds as the original.** The 53 export test cases produce Minecraft saves identical to WorldPainter 2.27.1, byte for byte.
-- **Opens your existing projects.** Read and write WorldPainter `.world` files, `.terrain` presets and `.layer` presets.
+- **Opens your existing projects.** Read and write WorldPainter `.world` files, `.terrain` presets and `.layer` presets, including Combined Layers.
 - **A cleaner editor.** A dark Qt 6 interface with a live 3D preview, pressure brushes and one-step undo.
 - **AI-ready with MCP.** Connect to any MCP server, or let Claude and other MCP hosts paint and export worlds.
 
@@ -58,7 +58,6 @@ The host can then inspect the map, paint with brushes, use undo and redo, save t
 This is a work in progress. These features are not ported yet:
 
 - custom object and plant layers
-- Combined Layer presets
 - Java scripts and plugins
 
 [docs/REFERENCE.md](docs/REFERENCE.md) has every feature in detail and how the byte-for-byte checks against Java WorldPainter work.

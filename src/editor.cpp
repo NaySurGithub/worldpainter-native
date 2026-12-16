@@ -899,7 +899,7 @@ void Editor::manageGroundCover() {
     if (result == QDialog::Rejected) { return; }
     auto id = choices->currentData().toString();
     if (result == Import) { importLayerPresets(); return; }
-    if (result == Export) { exportLayerPreset(id, false); return; }
+    if (result == Export) { exportLayerPreset(id, PresetKind::GroundCover); return; }
     if (result == Remove) {
         try { document_.setGroundCover(id, std::nullopt); }
         catch (const std::exception &error) { showError(QString::fromUtf8(error.what())); }
@@ -951,7 +951,7 @@ void Editor::manageUndergroundPockets() {
     if (result == QDialog::Rejected) { return; }
     auto id = choices->currentData().toString();
     if (result == Import) { importLayerPresets(); return; }
-    if (result == Export) { exportLayerPreset(id, true); return; }
+    if (result == Export) { exportLayerPreset(id, PresetKind::UndergroundPockets); return; }
     if (result == Remove) {
         try { document_.setUndergroundPockets(id, std::nullopt); }
         catch (const std::exception &error) { showError(QString::fromUtf8(error.what())); }
@@ -993,22 +993,32 @@ void Editor::manageCombinedLayers() {
     applyLayer->setObjectName("ApplyCombinedLayer");
     applyLayer->setToolTip("Replace this layer's paint with its terrain, biome and component layers");
     constexpr int Apply = 3;
+    auto *exportLayer = buttons->addButton("Export…", QDialogButtonBox::ActionRole);
+    exportLayer->setObjectName("ExportCombinedLayer");
+    auto *importLayer = buttons->addButton("Import…", QDialogButtonBox::ActionRole);
+    importLayer->setObjectName("ImportCombinedLayer");
+    constexpr int Export = 4, Import = 5;
     const auto refresh = [&] {
         const bool existing = choices->currentIndex() > 0;
         buttons->button(QDialogButtonBox::Ok)->setText(existing ? "Edit" : "Create");
         removeLayer->setEnabled(existing);
         applyLayer->setEnabled(existing);
+        exportLayer->setEnabled(existing);
     };
     connect(choices, &QComboBox::currentIndexChanged, &picker, refresh);
     connect(buttons, &QDialogButtonBox::accepted, &picker, &QDialog::accept);
     connect(buttons, &QDialogButtonBox::rejected, &picker, &QDialog::reject);
     connect(removeLayer, &QPushButton::clicked, &picker, [&] { picker.done(Remove); });
     connect(applyLayer, &QPushButton::clicked, &picker, [&] { picker.done(Apply); });
+    connect(exportLayer, &QPushButton::clicked, &picker, [&] { picker.done(Export); });
+    connect(importLayer, &QPushButton::clicked, &picker, [&] { picker.done(Import); });
     pickerLayout->addRow(buttons);
     refresh();
     const int result = picker.exec();
     if (result == QDialog::Rejected) { return; }
     auto id = choices->currentData().toString();
+    if (result == Export) { exportLayerPreset(id, PresetKind::Combined); return; }
+    if (result == Import) { importLayerPresets({}); return; }
     if (result == Apply) {
         try { document_.applyCombinedLayer(id); }
         catch (const std::exception &error) { showError(QString::fromUtf8(error.what())); }
@@ -1278,7 +1288,8 @@ bool Editor::importLayerPresets(QStringList paths) {
     for (const auto &path : paths) {
         try {
             auto [id, settings] = readJavaLayerPreset(path);
-            if (document_.world().groundCover.contains(id) || document_.world().undergroundPockets.contains(id) || presets.contains(id)) {
+            if (document_.world().groundCover.contains(id) || document_.world().undergroundPockets.contains(id) ||
+                document_.world().combinedLayers.contains(id) || presets.contains(id)) {
                 throw std::runtime_error("A layer with this identity is already present.");
             }
             presets.insert(id, std::move(settings));
@@ -1301,10 +1312,14 @@ bool Editor::importLayerPresets(QStringList paths) {
     return count > 0;
 }
 
-void Editor::exportLayerPreset(const QString &id, bool pockets) {
+void Editor::exportLayerPreset(const QString &id, PresetKind kind) {
     const auto &world = document_.world();
-    if (pockets ? !world.undergroundPockets.contains(id) : !world.groundCover.contains(id)) { return; }
-    const auto layerName = pockets ? world.undergroundPockets.value(id).name : world.groundCover.value(id).settings.name;
+    const bool pockets = kind == PresetKind::UndergroundPockets;
+    const bool exists = kind == PresetKind::Combined ? world.combinedLayers.contains(id)
+                      : pockets ? world.undergroundPockets.contains(id) : world.groundCover.contains(id);
+    if (!exists) { return; }
+    const auto layerName = kind == PresetKind::Combined ? world.combinedLayers.value(id).name
+                         : pockets ? world.undergroundPockets.value(id).name : world.groundCover.value(id).settings.name;
     const auto folder = layerPresetDirectory_.isEmpty()
         ? QStandardPaths::writableLocation(QStandardPaths::DocumentsLocation) : layerPresetDirectory_;
     QFileDialog dialog(this, "Export layer preset", folder, "WorldPainter layer presets (*.layer)");
@@ -1325,7 +1340,9 @@ void Editor::exportLayerPreset(const QString &id, bool pockets) {
         return material;
     };
     try {
-        if (pockets) {
+        if (kind == PresetKind::Combined) {
+            writeJavaCombinedLayerPreset(id, world, path);
+        } else if (pockets) {
             auto settings = world.undergroundPockets.value(id);
             if (settings.material) { settings.material = sharedMaterial(*settings.material); }
             writeJavaUndergroundPocketsPreset(id, settings, path);

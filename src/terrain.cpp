@@ -1101,33 +1101,60 @@ void Document::importGroundCoverPresets(QMap<QString, GroundCoverSettings> prese
 
 void Document::importLayerPresets(QMap<QString, CustomLayerPreset> presets) {
     endStroke();
-    auto groundCover = world_.groundCover;
-    auto pockets = world_.undergroundPockets;
+    auto next = world_;
+    const auto taken = [&](const QString &id) {
+        return next.groundCover.contains(id) || next.undergroundPockets.contains(id) || next.combinedLayers.contains(id);
+    };
     for (auto it = presets.begin(); it != presets.end(); ++it) {
         require(!it.key().isEmpty() && it.key().size() <= 4096, "A layer preset has an invalid identity.");
-        require(!groundCover.contains(it.key()) && !pockets.contains(it.key()), "A layer preset with this identity is already present.");
+        require(!taken(it.key()), "A layer preset with this identity is already present.");
         if (auto *layer = std::get_if<GroundCoverSettings>(&it.value())) {
-            require(validGroundCover(*layer) && groundCover.size() < 1024, "The Ground Cover preset is invalid or the layer limit has been reached.");
+            require(validGroundCover(*layer) && next.groundCover.size() < 1024, "The Ground Cover preset is invalid or the layer limit has been reached.");
             if (layer->material.identity.isNull()) { layer->material.identity = QUuid::createUuid(); }
-            groundCover.insert(it.key(), GroundCoverLayer{.settings = std::move(*layer)});
+            next.groundCover.insert(it.key(), GroundCoverLayer{.settings = std::move(*layer)});
+        } else if (auto *deposit = std::get_if<UndergroundPockets>(&it.value())) {
+            require(validUndergroundPockets(*deposit) && next.undergroundPockets.size() < 1024,
+                    "The Underground Pockets preset is invalid or the layer limit has been reached.");
+            if (deposit->material && deposit->material->identity.isNull()) { deposit->material->identity = QUuid::createUuid(); }
+            deposit->painted.clear();
+            next.undergroundPockets.insert(it.key(), std::move(*deposit));
         } else {
-            auto &deposit = std::get<UndergroundPockets>(it.value());
-            require(validUndergroundPockets(deposit) && pockets.size() < 1024, "The Underground Pockets preset is invalid or the layer limit has been reached.");
-            if (deposit.material && deposit.material->identity.isNull()) { deposit.material->identity = QUuid::createUuid(); }
-            deposit.painted.clear();
-            pockets.insert(it.key(), std::move(deposit));
+            auto &combined = std::get<CombinedLayerPreset>(it.value());
+            // Like WorldPainter, reuse a slot holding the same material, otherwise take the first free slot.
+            QMap<QString, QString> terrainNames;
+            for (auto material = combined.customTerrain.cbegin(); material != combined.customTerrain.cend(); ++material) {
+                std::optional<Terrain> slot;
+                for (int i = int(Terrain::CustomFirst); i < int(Terrain::Count); ++i) {
+                    const auto candidate = next.customTerrain.constFind(Terrain(i));
+                    if (candidate != next.customTerrain.cend() && *candidate == *material) { slot = Terrain(i); break; }
+                    if (!slot && candidate == next.customTerrain.cend()) { slot = Terrain(i); }
+                }
+                require(slot.has_value(), "There is no free custom terrain slot for this Combined Layer.");
+                if (!next.customTerrain.contains(*slot)) { next.customTerrain.insert(*slot, *material); }
+                terrainNames.insert(javaTerrainName(material.key()), javaTerrainName(*slot));
+            }
+            for (auto layer = combined.groundCover.begin(); layer != combined.groundCover.end(); ++layer) {
+                if (taken(layer.key())) { continue; }
+                layer->painted.clear();
+                next.groundCover.insert(layer.key(), std::move(*layer));
+            }
+            for (auto layer = combined.undergroundPockets.begin(); layer != combined.undergroundPockets.end(); ++layer) {
+                if (taken(layer.key())) { continue; }
+                layer->painted.clear();
+                next.undergroundPockets.insert(layer.key(), std::move(*layer));
+            }
+            for (auto layer = combined.combinedLayers.begin(); layer != combined.combinedLayers.end(); ++layer) {
+                if (layer.key() != it.key() && taken(layer.key())) { continue; }
+                layer->tiles.clear();
+                if (terrainNames.contains(layer->terrain)) { layer->terrain = terrainNames.value(layer->terrain); }
+                next.combinedLayers.insert(layer.key(), std::move(*layer));
+            }
+            require(next.combinedLayers.size() <= 1024, "This dimension has reached the Combined Layer limit.");
         }
     }
-    const bool addedCovers = groundCover.size() != world_.groundCover.size();
-    const bool addedPockets = pockets.size() != world_.undergroundPockets.size();
-    if (addedCovers && addedPockets) { history_.beginMacro("Import layer presets"); }
-    if (addedCovers) {
-        history_.push(new CustomLayerCommand(*this, &World::groundCover, std::move(groundCover), "Import Ground Cover presets"));
-    }
-    if (addedPockets) {
-        history_.push(new CustomLayerCommand(*this, &World::undergroundPockets, std::move(pockets), "Import Underground Pockets presets"));
-    }
-    if (addedCovers && addedPockets) { history_.endMacro(); }
+    if (next.groundCover == world_.groundCover && next.undergroundPockets == world_.undergroundPockets &&
+        next.combinedLayers == world_.combinedLayers) { return; }
+    history_.push(new ResizeCommand(*this, std::move(next), "Import layer presets"));
 }
 
 QList<Terrain> Document::importCustomTerrains(QVector<CustomTerrain> definitions, bool duplicateIdentities) {

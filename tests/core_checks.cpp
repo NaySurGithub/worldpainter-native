@@ -1029,6 +1029,40 @@ int main(int argc, char **argv) {
             authorGroundCover(arguments[2], arguments[3]);
             return 0;
         }
+        if ((arguments.size() == 5 || arguments.size() == 6) && arguments[1] == "--combined-layer-preset") {
+            const auto imported = readLegacyWorld(arguments[2]);
+            const auto &id = arguments[3];
+            writeJavaCombinedLayerPreset(id, imported.world, arguments[4]);
+            if (arguments.size() == 6) {
+                QFile created(arguments[4]), expected(arguments[5]);
+                require(created.open(QIODevice::ReadOnly) && expected.open(QIODevice::ReadOnly) && created.readAll() == expected.readAll(),
+                        "Combined Layer preset bytes differ from the Java reference");
+            }
+            auto [presetId, preset] = readJavaLayerPreset(arguments[4]);
+            const auto *combined = std::get_if<CombinedLayerPreset>(&preset);
+            require(presetId == id && combined, "The preset reads back as a Combined Layer");
+            Document document;
+            document.replace(flatJavaProject());
+            document.importLayerPresets({{presetId, preset}});
+            const auto &world = document.world();
+            for (auto it = combined->combinedLayers.cbegin(); it != combined->combinedLayers.cend(); ++it) {
+                auto expected = imported.world.combinedLayers.value(it.key());
+                expected.tiles.clear();
+                auto actual = world.combinedLayers.value(it.key());
+                require(actual.name == expected.name && actual.components == expected.components && actual.biome == expected.biome,
+                        "Importing the preset restores every nested Combined Layer");
+            }
+            require(world.combinedLayers.size() == combined->combinedLayers.size() &&
+                    world.groundCover.size() == combined->groundCover.size() &&
+                    world.undergroundPockets.size() == combined->undergroundPockets.size(), "Importing the preset adds its component layers");
+            document.history().undo();
+            require(document.world().combinedLayers.isEmpty(), "Undo removes the imported preset");
+            bool rejected = false;
+            document.history().redo();
+            try { document.importLayerPresets({{presetId, preset}}); } catch (const std::runtime_error &) { rejected = true; }
+            require(rejected, "A preset cannot be imported twice");
+            return 0;
+        }
         if ((arguments.size() == 3 || arguments.size() == 4) && arguments[1] == "--roundtrip-ground-cover-preset") {
             const auto [id, settings] = readJavaGroundCoverPreset(arguments[2]);
             QTemporaryDir directory;

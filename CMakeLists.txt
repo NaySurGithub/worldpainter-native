@@ -95,5 +95,8 @@ if(BUILD_TESTING)
     add_test(NAME combined_layer_apply COMMAND worldpainter_checks --apply-combined-layer
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/combined-layers.world" "${CMAKE_CURRENT_BINARY_DIR}/combined-applied.world"
         "Reference combined outer" 4242)
+    add_test(NAME combined_layer_preset COMMAND worldpainter_checks --combined-layer-preset
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/combined-layers.world" "Reference combined outer"
+        "${CMAKE_CURRENT_BINARY_DIR}/combined-outer.layer" "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/combined-layer-outer.layer")
     add_test(NAME worldpainter_core COMMAND worldpainter_checks "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/upstream")
 endif()

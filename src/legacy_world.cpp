@@ -559,6 +559,90 @@ static Surface surfaceOf(const Object &root, DimensionKey key, const Object *dim
     return result;
 }
 
+class CustomLayerReader {
+public:
+    CustomLayerReader(World &world, bool &converted) : world_(world), converted_(converted) {}
+    void addGroundCover(const Object &definition, const QString &id) {
+        if (world_.groundCover.contains(id)) { return; }
+        const auto settings = readGroundCover(definition);
+        if (settings && !id.isEmpty()) { world_.groundCover.insert(id, GroundCoverLayer{*settings}); }
+        else { converted_ = true; }
+    }
+    void addPockets(const Object &definition, const QString &id) {
+        if (world_.undergroundPockets.contains(id)) { return; }
+        auto pockets = readUndergroundPockets(definition);
+        if (pockets && !id.isEmpty()) { world_.undergroundPockets.insert(id, std::move(*pockets)); }
+        else { converted_ = true; }
+    }
+    void addLayer(const Object &definition) {
+        const auto id = customLayerId(definition);
+        if (isGroundCover(definition)) { addGroundCover(definition, id); }
+        else if (isUndergroundPockets(definition)) { addPockets(definition, id); }
+        else if (isCombinedLayer(definition) && !world_.combinedLayers.contains(id)) {
+            CombinedLayer combined;
+            if (const auto *name = definition.get("name")) { combined.name = name->text; }
+            if (const auto *description = definition.get("description")) { combined.description = description->text; }
+            if (const auto *palette = definition.get("palette")) { combined.palette = palette->text; }
+            if (const auto *terrain = definition.get("terrain")) { combined.terrain = terrain->text; }
+            combined.biome = int(definition.number("biome", -1));
+            combined.color = QRgb(definition.number("colour", combined.color));
+            const auto opacity = std::bit_cast<float>(quint32(definition.number("opacity", 0x3f800000)));
+            if (std::isfinite(opacity)) { combined.opacity = std::clamp(opacity, 0.f, 1.f); }
+            combined.hidden = definition.number("hide");
+            combined.exportLayer = definition.number("export", 1);
+            combined.applyTerrainAndBiome = definition.number("applyTerrainAndBiomeOnExport", 1);
+            const auto *components = definition.get("layers");
+            const auto *factors = definition.get("factors");
+            QMap<QString, float> weights;
+            if (factors) {
+                for (std::size_t i = 1; i < factors->children.size(); i += 2) {
+                    const auto *key = factors->children[i - 1];
+                    const auto *value = factors->children[i];
+                    if (key && value) { weights.insert(customLayerId(*key), std::bit_cast<float>(quint32(value->number("value")))); }
+                }
+            }
+            if (components) {
+                for (const auto *component : components->children) {
+                    if (component) {
+                        const auto componentId = customLayerId(*component);
+                        const float weight = weights.value(componentId, 1);
+                        if (!std::isfinite(weight)) { converted_ = true; continue; }
+                        using Size = CombinedLayer::Component::Size;
+                        auto size = Size::Nibble;
+                        if (const auto *value = component->get("dataSize")) {
+                            if (value->text == "BIT") { size = Size::Bit; }
+                            else if (value->text == "BIT_PER_CHUNK") { size = Size::ChunkBit; }
+                            else if (value->text == "BYTE") { size = Size::Byte; }
+                        }
+                        combined.components.push_back({componentId, weight, size});
+                    }
+                }
+            }
+            world_.combinedLayers.insert(id, std::move(combined));
+            if (components) {
+                for (const auto *component : components->children) {
+                    if (component) { addLayer(*component); }
+                }
+            }
+            if (definition.number("customTerrainPresent") && !definition.children.empty() && definition.children.back()) {
+                const auto &material = *definition.children.back();
+                const auto &terrainName = world_.combinedLayers.constFind(id)->terrain;
+                for (int i = int(Terrain::CustomFirst); i < int(Terrain::Count); ++i) {
+                    const auto slot = Terrain(i);
+                    if (javaTerrainName(slot) == terrainName && !world_.customTerrain.contains(slot)) {
+                        if (auto mixed = decodeMixedMaterial(material)) { world_.customTerrain.insert(slot, std::move(*mixed)); }
+                        break;
+                    }
+                }
+            }
+        }
+    }
+
+private:
+    World &world_;
+    bool &converted_;
+};
+
 static LegacyImport decode(const Surface &surface) {
     LegacyImport result;
     auto &world = result.world;
@@ -623,81 +707,10 @@ static LegacyImport decode(const Surface &surface) {
     const auto *theme = factory ? factory->get("theme") : nullptr;
     world.seaLevel = std::clamp<qint64>(theme ? theme->number("waterHeight", 62) : 62, MinY, MaxY);
     world.cells.fill(Cell{.present = false}, qsizetype(world.bounds.width()) * world.bounds.height());
-    const auto addGroundCover = [&](const Object &definition, const QString &id) {
-        if (world.groundCover.contains(id)) { return; }
-        const auto settings = readGroundCover(definition);
-        if (settings && !id.isEmpty()) { world.groundCover.insert(id, GroundCoverLayer{*settings}); }
-        else { result.convertedLayers = true; }
-    };
-    const auto addPockets = [&](const Object &definition, const QString &id) {
-        if (world.undergroundPockets.contains(id)) { return; }
-        auto pockets = readUndergroundPockets(definition);
-        if (pockets && !id.isEmpty()) { world.undergroundPockets.insert(id, std::move(*pockets)); }
-        else { result.convertedLayers = true; }
-    };
-    const std::function<void(const Object &)> addLayer = [&](const Object &definition) {
-        const auto id = customLayerId(definition);
-        if (isGroundCover(definition)) { addGroundCover(definition, id); }
-        else if (isUndergroundPockets(definition)) { addPockets(definition, id); }
-        else if (isCombinedLayer(definition) && !world.combinedLayers.contains(id)) {
-            CombinedLayer combined;
-            if (const auto *name = definition.get("name")) { combined.name = name->text; }
-            if (const auto *description = definition.get("description")) { combined.description = description->text; }
-            if (const auto *palette = definition.get("palette")) { combined.palette = palette->text; }
-            if (const auto *terrain = definition.get("terrain")) { combined.terrain = terrain->text; }
-            combined.biome = int(definition.number("biome", -1));
-            combined.color = QRgb(definition.number("colour", combined.color));
-            const auto opacity = std::bit_cast<float>(quint32(definition.number("opacity", 0x3f800000)));
-            if (std::isfinite(opacity)) { combined.opacity = std::clamp(opacity, 0.f, 1.f); }
-            combined.hidden = definition.number("hide");
-            combined.exportLayer = definition.number("export", 1);
-            combined.applyTerrainAndBiome = definition.number("applyTerrainAndBiomeOnExport", 1);
-            const auto *components = definition.get("layers");
-            const auto *factors = definition.get("factors");
-            QMap<QString, float> weights;
-            if (factors) {
-                for (std::size_t i = 1; i < factors->children.size(); i += 2) {
-                    const auto *key = factors->children[i - 1];
-                    const auto *value = factors->children[i];
-                    if (key && value) { weights.insert(customLayerId(*key), std::bit_cast<float>(quint32(value->number("value")))); }
-                }
-            }
-            if (components) {
-                for (const auto *component : components->children) {
-                    if (component) {
-                        const auto componentId = customLayerId(*component);
-                        const float weight = weights.value(componentId, 1);
-                        if (!std::isfinite(weight)) { result.convertedLayers = true; continue; }
-                        using Size = CombinedLayer::Component::Size;
-                        auto size = Size::Nibble;
-                        if (const auto *value = component->get("dataSize")) {
-                            if (value->text == "BIT") { size = Size::Bit; }
-                            else if (value->text == "BIT_PER_CHUNK") { size = Size::ChunkBit; }
-                            else if (value->text == "BYTE") { size = Size::Byte; }
-                        }
-                        combined.components.push_back({componentId, weight, size});
-                    }
-                }
-            }
-            world.combinedLayers.insert(id, std::move(combined));
-            if (components) {
-                for (const auto *component : components->children) {
-                    if (component) { addLayer(*component); }
-                }
-            }
-            if (definition.number("customTerrainPresent") && !definition.children.empty() && definition.children.back()) {
-                const auto &material = *definition.children.back();
-                const auto &terrainName = world.combinedLayers.constFind(id)->terrain;
-                for (int i = int(Terrain::CustomFirst); i < int(Terrain::Count); ++i) {
-                    const auto slot = Terrain(i);
-                    if (javaTerrainName(slot) == terrainName && !world.customTerrain.contains(slot)) {
-                        if (auto mixed = decodeMixedMaterial(material)) { world.customTerrain.insert(slot, std::move(*mixed)); }
-                        break;
-                    }
-                }
-            }
-        }
-    };
+    CustomLayerReader reader(world, result.convertedLayers);
+    const auto addLayer = [&](const Object &definition) { reader.addLayer(definition); };
+    const auto addPockets = [&](const Object &definition, const QString &id) { reader.addPockets(definition, id); };
+    const auto addGroundCover = [&](const Object &definition, const QString &id) { reader.addGroundCover(definition, id); };
     if (const auto *custom = surface.dimension->get("customLayers")) {
         for (const auto *definition : custom->children) {
             if (definition) { addLayer(*definition); }
@@ -838,8 +851,15 @@ std::pair<QString, CustomLayerPreset> readJavaLayerPreset(const QString &path) {
         if (auto settings = readGroundCover(layer)) { return {std::move(id), std::move(*settings)}; }
     } else if (isUndergroundPockets(layer)) {
         if (auto settings = readUndergroundPockets(layer)) { return {std::move(id), std::move(*settings)}; }
+    } else if (isCombinedLayer(layer)) {
+        World scratch;
+        bool converted = false;
+        CustomLayerReader(scratch, converted).addLayer(layer);
+        require(!converted && scratch.combinedLayers.contains(id), "This Combined Layer preset references layers this editor cannot read.");
+        return {std::move(id), CombinedLayerPreset{std::move(scratch.combinedLayers), std::move(scratch.groundCover),
+                                                   std::move(scratch.undergroundPockets), std::move(scratch.customTerrain)}};
     }
-    throw std::runtime_error("Choose a supported WorldPainter Ground Cover or Underground Pockets layer preset.");
+    throw std::runtime_error("Choose a supported WorldPainter Ground Cover, Underground Pockets or Combined Layer preset.");
 }
 
 QMap<Terrain, CustomTerrain> readLegacyTerrainPresets(const QString &path) {

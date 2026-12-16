@@ -642,6 +642,27 @@ public final class ProjectReference {
             case "authored-underground-pockets" -> authorUndergroundPockets(args[1], args[2]);
             case "paint-combined-layers" -> paintCombinedLayers(args[1], args[2]);
             case "check-combined-layer-paint" -> checkCombinedLayerPaint(args[1], args[2]);
+            case "combined-preset" -> {
+                final var surface = load(args[1]).getDimension(Dimension.Anchor.NORMAL_DETAIL);
+                try (var out = new ObjectOutputStream(new GZIPOutputStream(Files.newOutputStream(Path.of(args[3]))))) {
+                    out.writeObject(combinedLayer(surface, args[2]));
+                }
+            }
+            case "check-combined-preset" -> {
+                final CombinedLayer layer;
+                try (var in = new java.io.ObjectInputStream(new java.util.zip.GZIPInputStream(Files.newInputStream(Path.of(args[1]))))) {
+                    layer = (CombinedLayer) in.readObject();
+                }
+                final var expected = combinedLayer(load(args[2]).getDimension(Dimension.Anchor.NORMAL_DETAIL), layer.getId());
+                if (!layer.getName().equals(expected.getName()) || !layer.getLayers().equals(expected.getLayers())
+                        || layer.getBiome() != expected.getBiome() || layer.getTerrain() != expected.getTerrain()) {
+                    throw new IllegalStateException("The native Combined Layer preset differs from " + expected.getName());
+                }
+                for (final var component : layer.getLayers()) {
+                    if (!layer.getFactors().get(component).equals(expected.getFactors().get(component))) { throw new IllegalStateException("Weight differs for " + component); }
+                }
+                System.out.println("Java read " + layer.getName() + " with " + layer.getLayers().size() + " components");
+            }
             case "apply-combined" -> {
                 final var world = load(args[1]);
                 final var surface = world.getDimension(Dimension.Anchor.NORMAL_DETAIL);

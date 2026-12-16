@@ -78,7 +78,8 @@ private:
     void manageCombinedLayers();
     void placeText();
     bool importLayerPresets(QStringList paths = {});
-    void exportLayerPreset(const QString &id, bool pockets);
+    enum class PresetKind { GroundCover, UndergroundPockets, Combined };
+    void exportLayerPreset(const QString &id, PresetKind kind);
     void editTerrainLayers();
     bool importTerrainPresets(QStringList paths = {}, std::optional<Terrain> replace = std::nullopt);
     void importTerrainFromProject();
