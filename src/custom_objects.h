@@ -1,5 +1,8 @@
 #pragma once
 
+#include <limits>
+#include <memory>
+
 #include "java_random.h"
 #include "java_serialization.h"
 #include "nbt.h"
@@ -45,10 +48,24 @@ PlacedObject placeObject(const CustomObject &object);
 // mirror: 0 none, 1 in the X axis (mirrorYAxis false), 2 in the Y axis (mirrorYAxis true).
 PlacedObject transformObject(const PlacedObject &object, int mirror, int rotateSteps, bool nameBased);
 
+// WPObjectExporter.WPObjectFixup: an object that has room on its own side of a region border but extends past it.
+// WorldPainter places it after the surrounding regions have been written.
 struct ObjectPlacementFixup {
     int x, y, z;
     bool floating;
+    std::shared_ptr<const PlacedObject> object;
+    // Box with exclusive upper bounds (WPObjectExporter.getBounds).
+    int x1() const { return x + object->offset().x; }
+    int x2() const { return x1() + object->size.x; }
+    int y1() const { return y + object->offset().y; }
+    int y2() const { return y1() + object->size.y; }
+    int z1() const { return z + object->offset().z; }
+    int z2() const { return z1() + object->size.z; }
 };
+
+// WPObjectFixup.fixup without the post-processing: rechecks that there is room and renders the object. Returns
+// whether it was placed.
+bool applyObjectFixup(const World &world, const ObjectPlacementFixup &fixup, ObjectWorld &target, bool bottomless);
 
 // Bo2LayerExporter.addFeatures for one layer. area is the region plus its 16 block border, exported the region itself;
 // objects that do not fit in the exported region are returned as fixups like WorldPainter's WPObjectFixup.
@@ -62,6 +79,8 @@ QMap<QString, CustomObjectLayer> decodeObjectLayers(const QByteArray &bytes, qsi
 // The parts of WorldPainter's post processors (Java1_15PostProcessor, Java1_2PostProcessor) that apply to placed
 // objects: covered grass, mycelium and farmland turn to dirt, and leaves become persistent because the exporter does
 // not calculate leaf distances (WorldPainter's behaviour when the leaves step is skipped).
-void postProcessObjects(ObjectWorld &world, int x1, int x2, int y1, int y2);
+// minZ and maxZ limit the processed heights like Java's post-processing volume; by default every height is processed.
+void postProcessObjects(ObjectWorld &world, int x1, int x2, int y1, int y2,
+                        int minZ = std::numeric_limits<int>::min(), int maxZ = std::numeric_limits<int>::max());
 
 } // namespace wp

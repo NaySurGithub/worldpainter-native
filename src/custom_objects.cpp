@@ -1137,12 +1137,13 @@ std::vector<ObjectPlacementFixup> exportCustomObjects(const World &world, const 
     const bool nameBased = target.nameBased();
     const int minHeight = target.minHeight(), maxHeight = target.maxHeight();
     const int density = layer.density * 64, gridX = layer.gridX, gridY = layer.gridY, displacement = layer.randomDisplacement;
-    std::map<std::tuple<int, int, int>, PlacedObject> variants;
-    const auto variant = [&](int index, int mirror, int steps) -> const PlacedObject & {
+    std::map<std::tuple<int, int, int>, std::shared_ptr<const PlacedObject>> variants;
+    const auto variant = [&](int index, int mirror, int steps) -> const std::shared_ptr<const PlacedObject> & {
         auto key = std::tuple(index, mirror, steps);
         auto found = variants.find(key);
         if (found == variants.end()) {
-            found = variants.emplace(key, transformObject(placeObject(layer.objects[index]), mirror, steps, nameBased)).first;
+            found = variants.emplace(key, std::make_shared<const PlacedObject>(
+                transformObject(placeObject(layer.objects[index]), mirror, steps, nameBased))).first;
         }
         return found->second;
     };
@@ -1216,7 +1217,8 @@ std::vector<ObjectPlacementFixup> exportCustomObjects(const World &world, const 
                         mirror = (!rotateAndMirror && random.nextBoolean()) ? 2 : 1;
                     }
                     if (rotateAndMirror || base.randomRotationOnly) { steps = random.nextInt(4); }
-                    const auto &object = variant(index, mirror, steps);
+                    const auto &shared = variant(index, mirror, steps);
+                    const auto &object = *shared;
                     const int z = *floating ? water + 1 : height;
                     const auto dims = object.size;
                     const auto offset = object.offset();
@@ -1224,7 +1226,7 @@ std::vector<ObjectPlacementFixup> exportCustomObjects(const World &world, const 
                     if (!isRoom(context, object, x, y, z, *floating)) { continue; }
                     if (x + offset.x < exported.left() || x + offset.x + dims.x - 1 > exported.right() || y + offset.y < exported.top() ||
                         y + offset.y + dims.y - 1 > exported.bottom()) {
-                        fixups.push_back({x, y, z, *floating});
+                        fixups.push_back({x, y, z, *floating, shared});
                         continue;
                     }
                     render(context, object, x, y, z);
@@ -1235,17 +1237,32 @@ std::vector<ObjectPlacementFixup> exportCustomObjects(const World &world, const 
     return fixups;
 }
 
-void postProcessObjects(ObjectWorld &world, int x1, int x2, int y1, int y2) {
+bool applyObjectFixup(const World &world, const ObjectPlacementFixup &fixup, ObjectWorld &target, bool bottomless) {
+    ExportContext context{world, target, bottomless, {}};
+    for (const auto &objects : world.objectLayers) {
+        for (const auto &object : objects.objects) {
+            for (int i = 0; i < object.palette.size() && i < object.deserializedNames.size(); ++i) {
+                if (object.deserializedNames[i]) { context.deserialized.insert(materialKey(object.palette[i])); }
+            }
+        }
+    }
+    if (!isRoom(context, *fixup.object, fixup.x, fixup.y, fixup.z, fixup.floating)) { return false; }
+    render(context, *fixup.object, fixup.x, fixup.y, fixup.z);
+    return true;
+}
+
+void postProcessObjects(ObjectWorld &world, int x1, int x2, int y1, int y2, int minZ, int maxZ) {
     const bool modern = world.nameBased();
     const int worldMin = world.minHeight(), worldMax = world.maxHeight() - 1;
     const auto dirt = resolveTerrainMaterial("minecraft:dirt", {});
     const auto netherrack = resolveTerrainMaterial("minecraft:netherrack", {});
     for (int x = x1; x <= x2; ++x) {
         for (int y = y1; y <= y2; ++y) {
-            const int top = std::min(world.highestNonAirBlock(x, y), worldMax);
+            const int top = std::min({world.highestNonAirBlock(x, y), worldMax, maxZ});
             if (top == std::numeric_limits<int>::min()) { continue; }
-            ObjectBlock below = describeBlock(resolveTerrainMaterial("minecraft:air", {}));
-            for (int z = worldMin; z <= top; ++z) {
+            const int bottom = std::max(minZ, worldMin);
+            ObjectBlock below = bottom <= worldMin ? describeBlock(resolveTerrainMaterial("minecraft:air", {})) : world.blockAt(x, y, bottom - 1);
+            for (int z = bottom; z <= top; ++z) {
                 auto material = world.blockAt(x, y, z);
                 if (modern) {
                     const bool covered = material.containsWater || material.named(u"minecraft:ice") || material.opaque();

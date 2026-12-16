@@ -25,6 +25,9 @@ target_compile_features(worldpainter_mcp PUBLIC cxx_std_20)
 target_include_directories(worldpainter_mcp PUBLIC src)
 target_link_libraries(worldpainter_mcp PUBLIC Qt6::Core Qt6::Network)
 
+add_executable(wp_bench bench/wp_bench.cpp)
+target_link_libraries(wp_bench PRIVATE worldpainter_core)
+
 add_library(worldpainter_desktop STATIC src/editor.cpp src/canvas.cpp src/mcp_window.cpp src/relief_view.cpp src/theme.cpp
     src/custom_terrain_dialog.cpp src/custom_objects_dialog.cpp)
 target_link_libraries(worldpainter_desktop PUBLIC worldpainter_core worldpainter_mcp Qt6::Widgets Qt6::Concurrent)
@@ -38,6 +41,9 @@ set_target_properties(WorldPainterNative PROPERTIES
 
 include(CTest)
 if(BUILD_TESTING)
+    # The 512 x 512 benchmark map (terrain mix, plants, custom objects crossing the map edge) against Java's export.
+    add_test(NAME bench_parity COMMAND wp_bench verify "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/bench-512.world"
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/bench-512.sha256")
     find_package(Qt6 6.5 REQUIRED COMPONENTS Test)
     add_executable(desktop_checks tests/desktop_checks.cpp)
     target_link_libraries(desktop_checks PRIVATE worldpainter_desktop Qt6::Test)

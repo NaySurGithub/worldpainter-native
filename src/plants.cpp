@@ -477,16 +477,17 @@ bool floatingFire(ObjectWorld &world, int x, int y, int z, const ObjectBlock &be
 
 } // namespace
 
-void removeUnsupportedPlants(ObjectWorld &world, int x1, int x2, int y1, int y2) {
+void removeUnsupportedPlants(ObjectWorld &world, int x1, int x2, int y1, int y2, int minZ, int maxZ) {
     const bool modern = world.nameBased();
     const int worldMin = world.minHeight(), worldMax = world.maxHeight() - 1;
+    const int bottom = std::max(minZ, worldMin);
     for (int x = x1; x <= x2; ++x) {
         for (int y = y1; y <= y2; ++y) {
-            const int top = std::min(world.highestNonAirBlock(x, y), worldMax);
+            const int top = std::min({world.highestNonAirBlock(x, y), worldMax, maxZ});
             if (top == std::numeric_limits<int>::min()) { continue; }
-            ObjectBlock below = air();
-            ObjectBlock above = world.blockAt(x, y, worldMin);
-            for (int z = worldMin; z <= top; ++z) {
+            ObjectBlock below = bottom <= worldMin ? air() : world.blockAt(x, y, bottom - 1);
+            ObjectBlock above = world.blockAt(x, y, bottom);
+            for (int z = bottom; z <= top; ++z) {
                 ObjectBlock material = above;
                 above = z < worldMax ? world.blockAt(x, y, z + 1) : air();
                 // Covered grass, mycelium and farmland become dirt.

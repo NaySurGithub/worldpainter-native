@@ -847,7 +847,9 @@ static LegacyImport decode(const Surface &surface) {
             }
             else if (surface.key.id == Nether.id) { cell.biome = Biome::NetherWastes; }
             else if (surface.key.id == End.id) { cell.biome = Biome::TheEnd; }
-            else { cell.biome = cell.height < cell.water && !hasLayer(cell, Layer::Lava) ? Biome::Ocean : Biome::Plains; }
+            // Java picks an automatic biome at export from the current terrain and water depth. A guess stored here would
+            // override that choice (for example a column whose rounded height reaches the water surface), so leave it neutral.
+            else { cell.biome = Biome::Plains; }
         }
     }
     if (!world.combinedLayers.isEmpty()) {

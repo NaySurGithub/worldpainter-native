@@ -1,5 +1,7 @@
 #pragma once
 
+#include <limits>
+
 #include "java_random.h"
 #include "object_render.h"
 
@@ -74,6 +76,7 @@ void exportPlants(const World &world, const PlantLayer &layer, ObjectWorld &targ
 
 // The plant rules of WorldPainter's post processors (Java1_15PostProcessor for name based formats, Java1_2PostProcessor
 // for Minecraft 1.12): remove plants left on blocks that cannot support them, over the columns x1..x2, y1..y2.
-void removeUnsupportedPlants(ObjectWorld &world, int x1, int x2, int y1, int y2);
+void removeUnsupportedPlants(ObjectWorld &world, int x1, int x2, int y1, int y2,
+                             int minZ = std::numeric_limits<int>::min(), int maxZ = std::numeric_limits<int>::max());
 
 } // namespace wp

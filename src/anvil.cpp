@@ -1,3 +1,6 @@
+#include <functional>
+#include <list>
+#include <cstdio>
 #include "anvil.h"
 #include "builtin_terrain.h"
 #include "plants.h"
@@ -378,7 +381,7 @@ Block columnBlock(const Cell &cell, int ground, int y, int minimumY, bool bottom
     if (!cell.present || hasLayer(cell, Layer::Void)) { return Block::Air; }
     if (!bottomless && y == minimumY) { return Block::Bedrock; }
     if (y < ground) {
-        if (cell.terrain == Terrain::Grass) { return Block::Dirt; }
+        // Java's Grass terrain is grass all the way down its top layer; post-processing turns the covered blocks into dirt.
         return terrainBlock(cell.terrain);
     }
     if (y == ground) {
@@ -819,7 +822,6 @@ public:
                 return custom->second.sample(point, y, ground, settings_->subsurfaceLayersFollowTerrain);
             }
             if (terrain == Terrain::StoneMix) { return stoneMix(point, y); }
-            if (terrain == Terrain::Grass) { return Block::Dirt; }
             if (terrain >= Terrain::CustomEnd) { return builtinMaterial(terrain, point, float(y), ground); }
             return terrainBlock(terrain);
         }
@@ -867,7 +869,6 @@ public:
             return mixed->second.sample(point, y, ground, settings_ && settings_->topLayersFollowTerrain);
         }
         if (terrain == Terrain::StoneMix) { return stoneMix(point, y); }
-        if (terrain == Terrain::Grass && y < ground) { return Block::Dirt; }
         if (terrain >= Terrain::CustomEnd) { return builtinMaterial(terrain, point, float(y), ground); }
         return terrainBlock(terrain);
     }
@@ -1198,6 +1199,73 @@ void carveCaveColumn(const World &world, QPoint point, int column, int ground, c
     }
 }
 
+// --- java.util.HashMap iteration order -----------------------------------------------------------------------------
+// WorldPainter writes NBT compounds from HashMaps, so key order follows the table size and String.hashCode.
+
+quint32 javaHash(QStringView text) {
+    quint32 hash = 0;
+    for (const auto unit : text) { hash = 31 * hash + unit.unicode(); }
+    return hash;
+}
+
+int javaTableIndex(quint32 hash, int capacity) { return int((hash ^ (hash >> 16)) & quint32(capacity - 1)); }
+
+int javaTableSizeFor(int count) {
+    int capacity = 1;
+    while (capacity < count) { capacity <<= 1; }
+    return capacity;
+}
+
+// Capacity of a default HashMap after count puts.
+int javaGrownCapacity(int count) {
+    int capacity = 16;
+    while (count > capacity * 3 / 4) { capacity <<= 1; }
+    return capacity;
+}
+
+// Capacity of new HashMap(source) for a source of count entries, before any further puts.
+int javaCopyCapacity(int count) {
+    if (count == 0) { return 16; }
+    return javaTableSizeFor(int(float(count) / 0.75f + 1.0f));
+}
+
+QStringList javaIterationOrder(QStringList keys, int capacity) {
+    std::stable_sort(keys.begin(), keys.end(), [capacity](const QString &a, const QString &b) {
+        return javaTableIndex(javaHash(a), capacity) < javaTableIndex(javaHash(b), capacity);
+    });
+    return keys;
+}
+
+// Key order of a compound that jnbt's NBTInputStream read (puts into a new HashMap in file order) and CompoundTag then
+// copied (new HashMap(map)).
+QStringList javaRereadOrder(const QStringList &fileOrder) {
+    const int count = int(fileOrder.size());
+    return javaIterationOrder(javaIterationOrder(fileOrder, javaGrownCapacity(count)), javaCopyCapacity(count));
+}
+
+QStringList compoundKeys(const Tag &tag) {
+    if (!tag.keyOrder.isEmpty()) {
+        QStringList keys = tag.keyOrder;
+        for (const auto &[name, value] : tag.fields) {
+            if (!keys.contains(name)) { keys.push_back(name); }
+        }
+        return keys;
+    }
+    QStringList keys;
+    for (const auto &[name, value] : tag.fields) { keys.push_back(name); }
+    return keys;
+}
+
+// The whole tree as Java reads it back from a file.
+void applyJavaReread(Tag &tag) {
+    if (tag.type == Type::Compound) {
+        tag.keyOrder = javaRereadOrder(compoundKeys(tag));
+        for (auto &[name, value] : tag.fields) { applyJavaReread(value); }
+    } else if (tag.type == Type::List) {
+        for (auto &child : tag.children) { applyJavaReread(child); }
+    }
+}
+
 struct RenderedChunk {
     std::array<Cell, ChunkColumns> columns;
     std::array<int, ChunkColumns> ground{};
@@ -1209,6 +1277,11 @@ struct RenderedChunk {
     bool covered = false;
     std::optional<Biome> undergroundBiome;
     int undergroundTop = MinY;
+    // The chunk as last written to its region file, for WorldPainter's fixups, which read chunks back from disk.
+    // reread: written by a fixup, so its compounds have the key order of Java's NBT reader.
+    bool reread = false;
+    std::vector<int> diskSections;
+    std::size_t diskBlockEntities = 0;
 };
 
 void applyAnnotations(RenderedChunk &chunk, const World &world, QPoint origin, const std::array<Block, 16> &wool,
@@ -1665,6 +1738,294 @@ private:
     bool nameBased_;
     std::map<Block, ObjectBlock> described_;
 };
+
+// org.pepsoft.minecraft.RegionFile, for writing chunks into an existing region file: rewrites in place when the sector
+// count is unchanged, otherwise takes the first free run of sectors or grows the file. Freed sectors keep their bytes.
+class JavaRegionFile {
+public:
+    explicit JavaRegionFile(const QString &path) : file_(path) {
+        require(file_.open(QIODevice::ReadWrite), file_.errorString());
+        if (file_.size() < Sector) {
+            require(file_.resize(2 * Sector), file_.errorString());
+        }
+        if (file_.size() & 0xfff) {
+            // Java writes (length & 0xfff) zero bytes at the end.
+            const auto extra = file_.size() & 0xfff;
+            require(file_.seek(file_.size()) && file_.write(QByteArray(extra, '\0')) == extra, file_.errorString());
+        }
+        const qint64 length = file_.size();
+        const int sectors = (length & 0xfff) == 0 ? int(length / Sector) : int(((length >> 12) + 1));
+        free_.assign(sectors, true);
+        require(file_.seek(0), file_.errorString());
+        const auto header = file_.read(Sector);
+        if (!free_.empty()) {
+            free_[0] = false;
+            for (int i = 0; i < 1024; ++i) {
+                offsets_[i] = qFromBigEndian<quint32>(header.constData() + i * 4);
+                const int start = int(offsets_[i] >> 8), count = int(offsets_[i] & 0xff);
+                if (offsets_[i] && start + count <= int(free_.size())) {
+                    for (int sector = 0; sector < count; ++sector) { free_[start + sector] = false; }
+                }
+            }
+        }
+        if (free_.size() > 1) { free_[1] = false; }
+    }
+
+    void write(int x, int z, const QByteArray &data, quint32 timestamp) {
+        const int slot = wrap(x, RegionSize) + wrap(z, RegionSize) * RegionSize;
+        int sectorNumber = int(offsets_[slot] >> 8);
+        const int allocated = int(offsets_[slot] & 0xff);
+        const int needed = int((data.size() + 5) / Sector + 1);
+        require(needed < 256, "Maximum chunk size is 1MB");
+        if (sectorNumber != 0 && allocated == needed) {
+            writeAt(sectorNumber, data);
+        } else {
+            for (int i = 0; i < allocated; ++i) { free_[sectorNumber + i] = true; }
+            int runStart = -1, runLength = 0;
+            const auto first = std::find(free_.cbegin(), free_.cend(), true);
+            if (first != free_.cend()) {
+                runStart = int(first - free_.cbegin());
+                for (int i = runStart; i < int(free_.size()); ++i) {
+                    if (runLength != 0) {
+                        if (free_[i]) { ++runLength; } else { runLength = 0; }
+                    } else if (free_[i]) {
+                        runStart = i;
+                        runLength = 1;
+                    }
+                    if (runLength >= needed) { break; }
+                }
+            }
+            if (runLength >= needed) {
+                sectorNumber = runStart;
+                setOffset(slot, (quint32(sectorNumber) << 8) | quint32(needed));
+                for (int i = 0; i < needed; ++i) { free_[sectorNumber + i] = false; }
+                writeAt(sectorNumber, data);
+            } else {
+                sectorNumber = int(free_.size());
+                require(file_.seek(file_.size()) && file_.write(QByteArray(needed * Sector, '\0')) == needed * Sector, file_.errorString());
+                for (int i = 0; i < needed; ++i) { free_.push_back(false); }
+                writeAt(sectorNumber, data);
+                setOffset(slot, (quint32(sectorNumber) << 8) | quint32(needed));
+            }
+        }
+        QByteArray stamp(4, Qt::Uninitialized);
+        qToBigEndian<quint32>(timestamp, stamp.data());
+        require(file_.seek(Sector + slot * 4) && file_.write(stamp) == 4, file_.errorString());
+    }
+
+private:
+    void writeAt(int sector, const QByteArray &data) {
+        QByteArray header(5, Qt::Uninitialized);
+        qToBigEndian<quint32>(quint32(data.size() + 1), header.data());
+        header[4] = 2;
+        require(file_.seek(qint64(sector) * Sector) && file_.write(header) == 5 && file_.write(data) == data.size(), file_.errorString());
+    }
+    void setOffset(int slot, quint32 offset) {
+        offsets_[slot] = offset;
+        QByteArray value(4, Qt::Uninitialized);
+        qToBigEndian<quint32>(offset, value.data());
+        require(file_.seek(slot * 4) && file_.write(value) == 4, file_.errorString());
+    }
+
+    QFile file_;
+    std::array<quint32, 1024> offsets_{};
+    std::vector<bool> free_;
+};
+
+// java.awt.Point.hashCode.
+qint32 javaPointHash(int x, int y) {
+    qint64 bits = std::bit_cast<qint64>(double(x));
+    bits ^= qint64(quint64(std::bit_cast<qint64>(double(y))) * 31);
+    return qint32(bits) ^ qint32(bits >> 32);
+}
+
+// A java.util.HashMap or HashSet keyed by java.awt.Point, for its iteration order.
+template <typename Value>
+class JavaPointMap {
+public:
+    explicit JavaPointMap(int initialCapacity = 0) : requested_(initialCapacity) {}
+    bool contains(QPoint key) const { return find(key) != entries_.end(); }
+    Value &operator[](QPoint key) {
+        auto found = find(key);
+        if (found != entries_.end()) { return found->value; }
+        if (capacity_ == 0) { capacity_ = requested_ > 0 ? javaTableSizeFor(requested_) : 16; }
+        entries_.push_back({key, sequence_++, Value{}});
+        if (int(entries_.size()) > capacity_ * 3 / 4) { capacity_ <<= 1; }
+        return entries_.back().value;
+    }
+    void remove(QPoint key) {
+        auto found = find(key);
+        if (found != entries_.end()) { entries_.erase(found); }
+    }
+    bool empty() const { return entries_.empty(); }
+    std::size_t size() const { return entries_.size(); }
+    // Entries in iteration order.
+    std::vector<std::pair<QPoint, Value *>> ordered() {
+        std::vector<Entry *> sorted;
+        for (auto &entry : entries_) { sorted.push_back(&entry); }
+        const int capacity = std::max(capacity_, 1);
+        std::stable_sort(sorted.begin(), sorted.end(), [capacity](const Entry *a, const Entry *b) {
+            const auto ia = javaTableIndex(quint32(javaPointHash(a->key.x(), a->key.y())), capacity);
+            const auto ib = javaTableIndex(quint32(javaPointHash(b->key.x(), b->key.y())), capacity);
+            return ia != ib ? ia < ib : a->sequence < b->sequence;
+        });
+        std::vector<std::pair<QPoint, Value *>> result;
+        for (auto *entry : sorted) { result.emplace_back(entry->key, &entry->value); }
+        return result;
+    }
+
+private:
+    struct Entry { QPoint key; quint64 sequence; Value value; };
+    typename std::vector<Entry>::iterator find(QPoint key) {
+        return std::find_if(entries_.begin(), entries_.end(), [&](const Entry &entry) { return entry.key == key; });
+    }
+    typename std::vector<Entry>::const_iterator find(QPoint key) const {
+        return std::find_if(entries_.cbegin(), entries_.cend(), [&](const Entry &entry) { return entry.key == key; });
+    }
+    std::vector<Entry> entries_;
+    int requested_ = 0;
+    int capacity_ = 0;
+    quint64 sequence_ = 0;
+};
+
+// CachingMinecraftWorld as WorldPainter's fixups use it: chunks are read back from the region files, the ones that are
+// edited are marked dirty (even when nothing changes) and written back when evicted from the 512 chunk cache or when
+// the world is closed, in HashSet order. Chunks come from the exporter's retained copies of what it wrote.
+class FixupWorld : public CacheObjectWorld {
+public:
+    using Saver = std::function<void(QPoint chunk)>;
+    FixupWorld(RenderCache &retained, const std::set<std::pair<int, int>> &written, BlockCatalog &catalog, int minHeight, int maxHeight,
+               bool nameBased, Saver save)
+        : CacheObjectWorld(retained, catalog, minHeight, maxHeight, nameBased), retained_(retained), written_(written),
+          save_(std::move(save)) {}
+
+    ObjectBlock blockAt(int x, int y, int z) override {
+        chunk(floorDiv(x, ChunkSize), floorDiv(y, ChunkSize));
+        return CacheObjectWorld::blockAt(x, y, z);
+    }
+    void setBlock(int x, int y, int z, const TerrainMaterial &material) override {
+        if (editing(floorDiv(x, ChunkSize), floorDiv(y, ChunkSize))) { CacheObjectWorld::setBlock(x, y, z, material); }
+    }
+    int highestNonAirBlock(int x, int y) override {
+        chunk(floorDiv(x, ChunkSize), floorDiv(y, ChunkSize));
+        return CacheObjectWorld::highestNonAirBlock(x, y);
+    }
+    void addBlockEntity(int x, int y, const QByteArray &compound) override {
+        if (editing(floorDiv(x, ChunkSize), floorDiv(y, ChunkSize))) { CacheObjectWorld::addBlockEntity(x, y, compound); }
+    }
+    // MinecraftWorld.markForUpdateWorld with MC118AnvilChunk.addFluidTick.
+    void markForUpdate(int x, int y, int z, bool lava, JavaRandom &random) {
+        if (!editing(floorDiv(x, ChunkSize), floorDiv(y, ChunkSize))) { return; }
+        auto &ticks = retained_.at({floorDiv(x, ChunkSize), floorDiv(y, ChunkSize)}).fluidTicks;
+        const QString identity = id(lava ? "lava" : "water");
+        for (auto tick = ticks.begin(); tick != ticks.end(); ++tick) {
+            if (tick->get("x").number == x && tick->get("y").number == z && tick->get("z").number == y) {
+                if (tick->get("i").text == identity) { return; }
+                ticks.erase(tick);
+                break;
+            }
+        }
+        ticks.push_back(ordered({{"p", integer(0)}, {"t", integer(random.nextInt(30) + 1)}, {"x", integer(x)}, {"y", integer(z)},
+                                 {"i", string(identity)}, {"z", integer(y)}}));
+    }
+    void close() {
+        for (const auto &[point, value] : dirty_.ordered()) { save_(point); }
+        dirty_ = JavaPointMap<bool>(CacheSize);
+    }
+
+private:
+    static constexpr int CacheSize = 512;
+
+    bool chunk(int x, int z) {
+        if (x == cachedX_ && z == cachedZ_) { return cachedExists_; }
+        cachedX_ = x;
+        cachedZ_ = z;
+        cachedForEditing_ = false;
+        const QPoint point(x, z);
+        const auto cached = cache_.find(point);
+        if (cached == cache_.end()) {
+            const std::pair key(x, z);
+            const bool exists = retained_.contains(key) && !retained_.at(key).blocks.empty();
+            if (!exists && written_.contains(key)) {
+                throw std::logic_error("A fixup read a chunk that the exporter no longer holds.");
+            }
+            while (int(cache_.size()) >= CacheSize) {
+                const auto oldest = lru_.front();
+                lru_.pop_front();
+                cache_.erase(oldest);
+                if (dirty_.contains(oldest)) {
+                    save_(oldest);
+                    dirty_.remove(oldest);
+                }
+            }
+            cache_.emplace(point, exists);
+            cachedExists_ = exists;
+        } else {
+            cachedExists_ = cached->second;
+            lru_.remove(point);
+        }
+        lru_.push_back(point);
+        return cachedExists_;
+    }
+    bool editing(int x, int z) {
+        if (x == cachedX_ && z == cachedZ_) {
+            if (!cachedForEditing_ && cachedExists_) {
+                dirty_[QPoint(x, z)] = true;
+                cachedForEditing_ = true;
+            }
+            return cachedExists_;
+        }
+        const bool exists = chunk(x, z);
+        if (exists) { dirty_[QPoint(x, z)] = true; }
+        cachedForEditing_ = true;
+        return exists;
+    }
+
+    RenderCache &retained_;
+    const std::set<std::pair<int, int>> &written_;
+    Saver save_;
+    std::map<QPoint, bool, bool (*)(const QPoint &, const QPoint &)> cache_{[](const QPoint &a, const QPoint &b) {
+        return std::pair(a.x(), a.y()) < std::pair(b.x(), b.y());
+    }};
+    std::list<QPoint> lru_;
+    JavaPointMap<bool> dirty_{CacheSize};
+    int cachedX_ = std::numeric_limits<int>::min(), cachedZ_ = std::numeric_limits<int>::min();
+    bool cachedExists_ = false;
+    bool cachedForEditing_ = false;
+};
+
+// Pass 2 of Java1_15PostProcessor over a fixup's volume: uncontained water and lava are marked for update.
+void markFluidUpdates(FixupWorld &world, int x1, int x2, int y1, int y2, int minZ, int maxZ, JavaRandom &random) {
+    const int worldMin = world.minHeight(), worldMax = world.maxHeight() - 1;
+    const auto anyWater = [](const ObjectBlock &block) { return block.containsWater || block.named(u"minecraft:water"); };
+    for (int x = x1; x <= x2; ++x) {
+        for (int y = y1; y <= y2; ++y) {
+            ObjectBlock below = minZ + 1 <= worldMin ? describeBlock(resolveTerrainMaterial("minecraft:air", {})) : world.blockAt(x, y, minZ);
+            ObjectBlock above = world.blockAt(x, y, minZ + 1);
+            const int top = std::min(world.highestNonAirBlock(x, y), maxZ);
+            for (int z = minZ + 1; z <= top; ++z) {
+                const ObjectBlock material = above;
+                above = z < worldMax ? world.blockAt(x, y, z + 1) : describeBlock(resolveTerrainMaterial("minecraft:air", {}));
+                const auto contained = [&](auto matches) {
+                    if (matches(below)) { return true; }
+                    if (!below.solid()) { return false; }
+                    const auto north = world.blockAt(x, y - 1, z), east = world.blockAt(x + 1, y, z);
+                    const auto south = world.blockAt(x, y + 1, z), west = world.blockAt(x - 1, y, z);
+                    return (matches(north) || north.solid()) && (matches(east) || east.solid()) && (matches(south) || south.solid()) &&
+                           (matches(west) || west.solid());
+                };
+                if (anyWater(material) &&
+                    !(anyWater(below) || (!(!below.containsWater && !below.solid()) && contained(anyWater)))) {
+                    world.markForUpdate(x, y, z, false, random);
+                } else if (material.named(u"minecraft:lava") &&
+                           !contained([](const ObjectBlock &block) { return block.named(u"minecraft:lava"); })) {
+                    world.markForUpdate(x, y, z, true, random);
+                }
+                below = material;
+            }
+        }
+    }
+}
 
 bool plantLayerOrder(const PlantLayer &a, const QString &aId, const PlantLayer &b, const QString &bId) {
     if (a.exportIndex || b.exportIndex) {
@@ -2707,7 +3068,7 @@ void mergeCeiling(RenderedChunk &ground, const RenderedChunk &ceiling, const Wor
 }
 
 QByteArray chunkData(RenderedChunk &chunk, int chunkX, int chunkZ, qint64 now, const ExportSettings &settings, const BlockCatalog &catalog,
-                     const ChunkLight &lighting = {}) {
+                     const ChunkLight &lighting = {}, std::vector<int> *writtenSections = nullptr) {
     if (chunk.blocks.empty()) { return {}; }
     for (int section = 0; section < int(chunk.blocks.size()); ++section) {
         for (int i = 0; i < int(chunk.blocks[section].size()); ++i) {
@@ -2725,11 +3086,15 @@ QByteArray chunkData(RenderedChunk &chunk, int chunkX, int chunkZ, qint64 now, c
             }
         }
     }
-    auto &blockEntities = chunk.blockEntities;
+    // Chunks that a fixup may read back keep their entities and ticks, so copy rather than move them.
+    auto blockEntities = chunk.blockEntities;
+    if (chunk.reread) {
+        for (std::size_t i = 0; i < std::min(chunk.diskBlockEntities, blockEntities.size()); ++i) { applyJavaReread(blockEntities[i]); }
+    }
     if (usesOldBuildHeight(settings.edition)) {
         return legacyChunkData(chunkX, chunkZ, settings.edition, now, chunk.columns, chunk.ground, chunk.blocks,
                               std::move(blockEntities), chunk.covered, chunk.undergroundBiome, chunk.undergroundTop, catalog, lighting,
-                              chunk.caveBiomes, std::move(chunk.fluidTicks));
+                              chunk.caveBiomes, Tag::List(chunk.fluidTicks));
     }
     const int firstSection = chunk.firstSection;
     const bool referenceFormat = usesWorldPainterCodec(settings);
@@ -2775,7 +3140,21 @@ QByteArray chunkData(RenderedChunk &chunk, int chunkX, int chunkZ, qint64 now, c
             }
         }
         const bool hasBiomes = std::any_of(sectionBiomes.begin(), sectionBiomes.end(), [](Biome biome) { return biome != Biome::Plains; });
+        // A section that a fixup adds to a chunk read back from disk has no biomes (MC118AnvilChunk.Section(level)).
+        const bool addedSection = referenceFormat && chunk.reread &&
+            std::find(chunk.diskSections.cbegin(), chunk.diskSections.cend(), section) == chunk.diskSections.cend();
+        if (addedSection) {
+            if (hasBlocks) {
+                auto blocksTag = palette<Block, int(Block::Count)>(states, 4, Type::Compound, true,
+                    [&](Block block) { return catalog.state(block, referenceFormat); });
+                sections.push_back(ordered({{"block_states", std::move(blocksTag)}, {"Y", byte(section)}}));
+                if (writtenSections) { writtenSections->push_back(section); }
+            }
+            postProcessing.push_back(list(Type::Short));
+            continue;
+        }
         if (!referenceFormat || hasBlocks || hasBiomes || (light && (!light->sky.isEmpty() || !light->block.isEmpty()))) {
+            if (writtenSections) { writtenSections->push_back(section); }
             auto blocksTag = palette<Block, int(Block::Count)>(states, 4, Type::Compound, referenceFormat && hasBlocks,
                 [&](Block block) { return catalog.state(block, referenceFormat); });
             auto biomeTag = palette<Biome, int(Biome::Count)>(sectionBiomes, 1, Type::String, referenceFormat,
@@ -2795,17 +3174,20 @@ QByteArray chunkData(RenderedChunk &chunk, int chunkX, int chunkZ, qint64 now, c
                 sections.back().fields["BlockLight"] = byteArray(light->block);
                 if (referenceFormat) { sections.back().keyOrder.push_back("BlockLight"); }
             }
+            if (referenceFormat && chunk.reread) { sections.back().keyOrder = javaRereadOrder(sections.back().keyOrder); }
         }
         postProcessing.push_back(list(Type::Short));
     }
     if (referenceFormat) {
-        return zip(write(ordered({
+        auto root = ordered({
             {"Status", string("full")}, {"isLightOn", byte(1)}, {"block_entities", list(Type::Compound, std::move(blockEntities))},
             {"zPos", integer(chunkZ)}, {"yPos", integer(firstSection)}, {"LastUpdate", longInt(0)},
             {"InhabitedTime", longInt(0)}, {"xPos", integer(chunkX)}, {"DataVersion", integer(DataVersion118)},
-            {"Heightmaps", compound({})}, {"fluid_ticks", list(Type::Compound, std::move(chunk.fluidTicks))},
+            {"Heightmaps", compound({})}, {"fluid_ticks", list(Type::Compound, chunk.fluidTicks)},
             {"sections", list(Type::Compound, std::move(sections))}
-        })));
+        });
+        if (chunk.reread) { root.keyOrder = javaRereadOrder(root.keyOrder); }
+        return zip(write(root));
     }
     return zip(write(compound({
         {"DataVersion", integer(settings.edition == ExportSettings::Edition::Java261 ? DataVersion261 : DataVersion12111)}, {"xPos", integer(chunkX)}, {"zPos", integer(chunkZ)},
@@ -2816,7 +3198,7 @@ QByteArray chunkData(RenderedChunk &chunk, int chunkX, int chunkZ, qint64 now, c
                                  {"MOTION_BLOCKING_NO_LEAVES", longArray(pack(motionNoLeaves, 9))},
                                  {"OCEAN_FLOOR", longArray(pack(floorHeight, 9))}})},
         {"PostProcessing", list(Type::List, std::move(postProcessing))}, {"block_ticks", list(Type::Compound)},
-        {"fluid_ticks", list(Type::Compound, std::move(chunk.fluidTicks))}, {"block_entities", list(Type::Compound, std::move(blockEntities))},
+        {"fluid_ticks", list(Type::Compound, chunk.fluidTicks)}, {"block_entities", list(Type::Compound, std::move(blockEntities))},
         {"structures", compound({{"starts", compound({})}, {"References", compound({})}})}
     })));
 }
@@ -3063,7 +3445,8 @@ public:
             require(file_.write(header_) == header_.size(), file_.errorString());
         }
         const int slot = wrap(z, RegionSize) * RegionSize + wrap(x, RegionSize);
-        const int sectors = (chunk.size() + 5 + Sector - 1) / Sector;
+        // RegionFile.write: (length + 5) / 4096 + 1 sectors, one more than needed when the chunk fills its sectors.
+        const int sectors = int((chunk.size() + 5) / Sector + 1);
         const auto offset = file_.pos() / Sector;
         require(sectors < 256 && offset < (1 << 24), "Chunk exceeds the Anvil region limits.");
         qToBigEndian<quint32>((quint32(offset) << 8) | sectors, header_.data() + slot * 4);
@@ -3667,7 +4050,93 @@ static void exportDimension(const World &world, const World *ceiling, const QDir
     const bool legacyFlow = settings.scheduleFluids && (settings.edition == Edition::Java112 || settings.edition == Edition::McRegion);
     // Java post processes every export, so every region is rendered into a cache first.
     const bool cacheRegion = true;
+    // Objects that cross a region border are placed by WorldPainter's fixups after the surrounding regions have been
+    // written. The exporter keeps the chunks those objects can reach: a band along each region edge as wide as the
+    // largest object, plus the blocks the post-processing reads around it.
+    const bool objectFixups = std::any_of(featureLayers.cbegin(), featureLayers.cend(), [](const FeatureLayer &layer) { return layer.objects; });
+    int fixupReach = 0;
+    for (const auto &layer : featureLayers) {
+        if (!layer.objects) { continue; }
+        for (const auto &object : layer.objects->objects) { fixupReach = std::max({fixupReach, object.size.x, object.size.y}); }
+    }
+    // Objects are anchored up to 16 blocks outside the region (its border chunks) and reach one object width further;
+    // the post-processing reads one block around them.
+    const int fixupBand = (16 + fixupReach + 2 + ChunkSize - 1) / ChunkSize;
+    RenderCache retained;
+    std::set<std::pair<int, int>> written;
+    std::set<std::pair<int, int>> exportedRegions;
+    JavaPointMap<std::vector<ObjectPlacementFixup>> pendingFixups;
+    const int fixupMinHeight = key == Overworld && !usesOldBuildHeight(settings.edition) ? MinY : 0;
+    const int fixupMaxHeight = (key == Overworld || usesOldBuildHeight(settings.edition) ? lastBuildHeight(settings.edition) : 255) + 1;
+    const auto regionFile = [&](int chunkX, int chunkZ) {
+        const auto extension = settings.edition == Edition::McRegion ? "mcr" : "mca";
+        return output.filePath(QStringLiteral("%1/r.%2.%3.%4").arg(regionDirectory).arg(floorDiv(chunkX, RegionSize))
+                                   .arg(floorDiv(chunkZ, RegionSize)).arg(extension));
+    };
+    // AbstractWorldExporter.performFixups.
+    const auto performFixups = [&](const std::vector<std::pair<QPoint, std::vector<ObjectPlacementFixup> *>> &batches) {
+        std::map<QString, std::unique_ptr<JavaRegionFile>> files;
+        FixupWorld target(retained, written, catalog, fixupMinHeight, fixupMaxHeight, nameBasedFormat, [&](QPoint position) {
+            auto &chunk = retained.at({position.x(), position.y()});
+            chunk.reread = true;
+            std::vector<int> sections;
+            const auto data = chunkData(chunk, position.x(), position.y(), now, settings, catalog, {}, &sections);
+            chunk.diskSections = std::move(sections);
+            chunk.diskBlockEntities = chunk.blockEntities.size();
+            auto &file = files[regionFile(position.x(), position.y())];
+            if (!file) { file = std::make_unique<JavaRegionFile>(regionFile(position.x(), position.y())); }
+            file->write(position.x(), position.y(), data, quint32(now / 1000));
+        });
+        for (const auto &[region, fixups] : batches) {
+            for (const auto &fixup : *fixups) {
+                if (!applyObjectFixup(world, fixup, target, pattern.bottomless())) { continue; }
+                const int x1 = fixup.x1(), x2 = fixup.x2() - 1, y1 = fixup.y1(), y2 = fixup.y2() - 1;
+                const int minZ = std::max(fixup.z1() - 1, fixupMinHeight), maxZ = std::min(fixup.z2() + 1, fixupMaxHeight) - 1;
+                postProcessObjects(target, x1, x2, y1, y2, minZ, maxZ);
+                removeUnsupportedPlants(target, x1, x2, y1, y2, minZ, maxZ);
+                if (fluids && !legacyFlow) { markFluidUpdates(target, x1, x2, y1, y2, minZ, maxZ, fluidRandom); }
+            }
+        }
+        target.close();
+    };
+    // AbstractWorldExporter.performFixupsIfNecessary, then release the chunks no further fixup can reach.
+    const auto performReadyFixups = [&] {
+        const auto ready = [&](QPoint region) {
+            for (int dz = -1; dz <= 1; ++dz) {
+                for (int dx = -1; dx <= 1; ++dx) {
+                    if (dx == 0 && dz == 0) { continue; }
+                    const std::pair neighbor(region.y() + dz, region.x() + dx);
+                    if (regions.contains(neighbor) && !exportedRegions.contains(neighbor)) { return false; }
+                }
+            }
+            return true;
+        };
+        JavaPointMap<std::vector<ObjectPlacementFixup>> mine;
+        for (const auto &[region, fixups] : pendingFixups.ordered()) {
+            if (ready(region)) { mine[region] = std::move(*fixups); }
+        }
+        for (const auto &[region, fixups] : mine.ordered()) { pendingFixups.remove(region); }
+        if (!mine.empty()) {
+            std::vector<std::pair<QPoint, std::vector<ObjectPlacementFixup> *>> batches;
+            for (const auto &[region, fixups] : mine.ordered()) { batches.emplace_back(region, fixups); }
+            performFixups(batches);
+        }
+        for (auto it = retained.begin(); it != retained.end();) {
+            const int rx = floorDiv(it->first.first, RegionSize), rz = floorDiv(it->first.second, RegionSize);
+            bool done = true;
+            for (int dz = -1; dz <= 1 && done; ++dz) {
+                for (int dx = -1; dx <= 1 && done; ++dx) {
+                    const std::pair neighbor(rz + dz, rx + dx);
+                    if (regions.contains(neighbor) && (!exportedRegions.contains(neighbor) || pendingFixups.contains({rx + dx, rz + dz}))) {
+                        done = false;
+                    }
+                }
+            }
+            it = done ? retained.erase(it) : std::next(it);
+        }
+    };
     for (const auto [rz, rx] : regions) {
+        std::vector<ObjectPlacementFixup> regionFixups;
         const auto extension = settings.edition == Edition::McRegion ? "mcr" : "mca";
         RegionWriter region(output.filePath(QStringLiteral("%1/r.%2.%3.%4").arg(regionDirectory).arg(rx).arg(rz).arg(extension)), now / 1000);
         const int minX = std::max(left, rx * RegionSize), maxX = std::min(right, rx * RegionSize + RegionSize - 1);
@@ -3716,7 +4185,10 @@ static void exportDimension(const World &world, const World *ceiling, const QDir
                 const QRect regionArea(rx * 512 - 16, rz * 512 - 16, 544, 544), exportedArea(rx * 512, rz * 512, 512, 512);
                 for (const auto &layer : featureLayers) {
                     if (layer.plants) { exportPlants(world, *layer.plants, target, tiles, seed, plantsRandom, pattern.bottomless()); }
-                    else { exportCustomObjects(world, *layer.objects, target, regionArea, exportedArea, seed, pattern.bottomless()); }
+                    else {
+                        auto fixups = exportCustomObjects(world, *layer.objects, target, regionArea, exportedArea, seed, pattern.bottomless());
+                        std::move(fixups.begin(), fixups.end(), std::back_inserter(regionFixups));
+                    }
                 }
             }
             for (auto &[position, chunk] : cache) { addFeatures(chunk, position.first, position.second); }
@@ -3743,15 +4215,29 @@ static void exportDimension(const World &world, const World *ceiling, const QDir
             for (int j = 0; j < inner; ++j) {
                 const int x = minX + (xMajor ? i : j), z = minZ + (xMajor ? j : i);
                 report(progress, 99 * done / count);
-                if (light) {
+                if (cacheRegion) {
                     auto &center = render(x, z);
-                    if (!center.blocks.empty()) {
-                        const auto lighting = regionLighting ? regionLighting->forChunk(x, z)
-                            : LightVolume(QRect(x - 1, z - 1, 3, 3), int(center.blocks.size()), settings.edition, catalog, render).forChunk(x, z);
-                        region.add(x, z, chunkData(center, x, z, now, settings, catalog, lighting));
+                    std::vector<int> sections;
+                    QByteArray data;
+                    if (light) {
+                        if (!center.blocks.empty()) {
+                            const auto lighting = regionLighting ? regionLighting->forChunk(x, z)
+                                : LightVolume(QRect(x - 1, z - 1, 3, 3), int(center.blocks.size()), settings.edition, catalog, render).forChunk(x, z);
+                            data = chunkData(center, x, z, now, settings, catalog, lighting, &sections);
+                        }
+                    } else {
+                        data = chunkData(center, x, z, now, settings, catalog, {}, &sections);
                     }
-                } else if (cacheRegion) {
-                    region.add(x, z, chunkData(render(x, z), x, z, now, settings, catalog));
+                    region.add(x, z, data);
+                    if (objectFixups && !data.isEmpty()) {
+                        written.insert({x, z});
+                        const int localX = x - rx * RegionSize, localZ = z - rz * RegionSize;
+                        if (localX < fixupBand || localX >= RegionSize - fixupBand || localZ < fixupBand || localZ >= RegionSize - fixupBand) {
+                            center.diskSections = std::move(sections);
+                            center.diskBlockEntities = center.blockEntities.size();
+                            retained[{x, z}] = center;
+                        }
+                    }
                 } else {
                     auto chunk = renderTerrain(x, z);
                     addFeatures(chunk, x, z);
@@ -3761,6 +4247,16 @@ static void exportDimension(const World &world, const World *ceiling, const QDir
             }
         }
         region.finish();
+        if (objectFixups) {
+            if (!regionFixups.empty()) { pendingFixups[QPoint(rx, rz)] = std::move(regionFixups); }
+            exportedRegions.insert({rz, rx});
+            performReadyFixups();
+        }
+    }
+    if (!pendingFixups.empty()) {
+        std::vector<std::pair<QPoint, std::vector<ObjectPlacementFixup> *>> batches;
+        for (const auto &[region, fixups] : pendingFixups.ordered()) { batches.emplace_back(region, fixups); }
+        performFixups(batches);
     }
 }
 
