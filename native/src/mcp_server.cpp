@@ -26,7 +26,7 @@ constexpr auto Modern = "2026-07-28";
 constexpr auto ProtocolKey = "io.modelcontextprotocol/protocolVersion";
 const QJsonObject ServerInfo{{"name", "worldpainter-native"}, {"version", "0.1.0"}};
 constexpr std::array paintLayers{Layer::Trees, Layer::Snow, Layer::Frost, Layer::Sand, Layer::Void, Layer::Lava,
-                                 Layer::Resources, Layer::Caverns, Layer::Chasms, Layer::Caves};
+                                 Layer::Resources, Layer::Caverns, Layer::Chasms, Layer::Caves, Layer::ReadOnly};
 const QStringList editions{"1.21.11", "26.1", "1.20.5", "1.19", "1.18", "1.17", "1.15", "1.12", "mcregion"};
 
 QByteArray fingerprint(const QString &path) {
@@ -225,7 +225,7 @@ private:
             const auto &cell = world.at(point);
             QJsonObject layers{{"Resources", cell.resourceLevel}, {"Caverns", cell.cavernLevel}, {"Chasms", cell.chasmLevel}, {"Caves", cell.caveLevel}};
             for (const auto layer : paintLayers) {
-                if (layer >= Layer::Resources) { continue; }
+                if (layer >= Layer::Resources && layer <= Layer::Caves) { continue; }
                 if (hasLayer(cell, layer)) { layers[QString::fromLatin1(name(layer))] = true; }
             }
             return {{"x", point.x()}, {"z", point.y()}, {"height", cell.height}, {"rawHeight", cell.rawHeight()},

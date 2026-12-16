@@ -28,6 +28,7 @@ import org.pepsoft.worldpainter.layers.Caverns;
 import org.pepsoft.worldpainter.layers.Caves;
 import org.pepsoft.worldpainter.layers.Chasms;
 import org.pepsoft.worldpainter.layers.Frost;
+import org.pepsoft.worldpainter.layers.ReadOnly;
 import org.pepsoft.worldpainter.layers.exporters.AbstractCavesExporter.CaveDecorationSettings;
 import org.pepsoft.worldpainter.layers.exporters.CavernsExporter.CavernsSettings;
 import org.pepsoft.worldpainter.layers.exporters.CavesExporter.CavesSettings;
@@ -173,6 +174,10 @@ public final class ExportReference {
         surface.setTopLayerVariation(0);
         final var tile = factory.createTile(0, 0);
         surface.addTile(tile);
+        if (args[0].equals("controlledReadOnly")) {
+            tile.setBitLayerValue(ReadOnly.INSTANCE, 16, 16, true);
+            tile.setBitLayerValue(ReadOnly.INSTANCE, 112, 80, true);
+        }
         final var border = switch (args[0]) {
             case "controlledWaterBorder" -> Dimension.Border.WATER;
             case "controlledLavaBorder" -> Dimension.Border.LAVA;

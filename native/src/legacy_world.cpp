@@ -119,7 +119,7 @@ QByteArrayView array(const Object &tile, const QString &name) {
 
 struct Masks {
     QByteArrayView lava, frost, empty, absent, biomes, resources, caverns, chasms, caves;
-    QByteArrayView selectedBlocks, selectedChunks;
+    QByteArrayView selectedBlocks, selectedChunks, readOnly;
     std::vector<QByteArrayView> forests;
 };
 
@@ -140,6 +140,7 @@ Masks layers(const Object &tile, bool &converted) {
             else if (layer == "NotPresent") { masks.absent = array(*value, "bits"); }
             else if (layer == "SelectionBlock") { masks.selectedBlocks = array(*value, "bits"); }
             else if (layer == "SelectionChunk") { masks.selectedChunks = array(*value, "bits"); }
+            else if (layer == "ReadOnly") { masks.readOnly = array(*value, "bits"); }
             else if (layer == "Biome") { masks.biomes = value->data; }
             else if (layer == "Resources") { masks.resources = value->data; }
             else if (layer == "Caverns") { masks.caverns = value->data; }
@@ -370,6 +371,7 @@ static LegacyImport decode(const Surface &surface) {
             const int chunk = ((i / TileSize) / 16) * 8 + ((i % TileSize) / 16);
             cell.present = !bit(masks.absent, chunk);
             cell.selected = bit(masks.selectedBlocks, i) || bit(masks.selectedChunks, chunk);
+            cell.readOnly = bit(masks.readOnly, chunk);
             cell.hasHiddenHeightSample = !cell.present;
             if (!cell.present) { continue; }
             const int water = tall ? qFromBigEndian<quint16>(waters.constData() + i * 2) : quint8(waters[i]);
@@ -495,6 +497,10 @@ void writeLegacyCopy(QByteArrayView source, const Project &project, const QStrin
                 if (old == edited) { continue; }
                 ++changedColumns;
                 require(old.present && edited.present, "The Java project cannot save added or removed chunks yet.");
+                if (old.readOnly != edited.readOnly) {
+                    const int chunk = ((i / TileSize) / 16) * 8 + ((i % TileSize) / 16);
+                    patchBit(masks.readOnly, chunk, edited.readOnly);
+                }
                 if (old.selected != edited.selected) {
                     const int chunk = ((i / TileSize) / 16) * 8 + ((i % TileSize) / 16);
                     require(!bit(masks.selectedChunks, chunk), "This selection edit needs a native project because the Java project stores the selection by chunk.");

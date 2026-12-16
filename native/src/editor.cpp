@@ -390,7 +390,8 @@ QWidget *Editor::buildInspector() {
     connect(biome, &QComboBox::currentIndexChanged, this, [this](int i) { canvas_->brush().biome = Biome(i); });
     paintPages_->addWidget(biome);
     auto *layers = new QComboBox;
-    for (auto layer : {Layer::Trees, Layer::Snow, Layer::Frost, Layer::Sand, Layer::Void, Layer::Lava, Layer::Resources, Layer::Caverns, Layer::Chasms, Layer::Caves}) {
+    for (auto layer : {Layer::Trees, Layer::Snow, Layer::Frost, Layer::Sand, Layer::Void, Layer::Lava, Layer::Resources,
+                       Layer::Caverns, Layer::Chasms, Layer::Caves, Layer::ReadOnly}) {
         layers->addItem(swatch(color(layer)), QString::fromLatin1(name(layer)), int(layer));
     }
     connect(layers, &QComboBox::currentIndexChanged, this, [this, layers](int i) {
@@ -1211,7 +1212,7 @@ void Editor::manageBrushFilters() {
         names.append(QStringLiteral("Biome · %1").arg(QString::fromLatin1(name(Biome(i)))));
     }
     for (const auto layer : {Layer::Trees, Layer::Snow, Layer::Frost, Layer::Sand, Layer::Void, Layer::Lava, Layer::Resources,
-                            Layer::Caverns, Layer::Chasms, Layer::Caves}) {
+                            Layer::Caverns, Layer::Chasms, Layer::Caves, Layer::ReadOnly}) {
         targets.append(layer);
         names.append(QStringLiteral("Layer · %1").arg(QString::fromLatin1(name(layer))));
     }

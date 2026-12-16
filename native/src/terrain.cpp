@@ -201,6 +201,7 @@ const char *name(Layer layer) {
         case Layer::Caverns: return "Caverns";
         case Layer::Chasms: return "Chasms";
         case Layer::Caves: return "Caves";
+        case Layer::ReadOnly: return "Read-only";
     }
     Q_UNREACHABLE();
 }
@@ -226,10 +227,12 @@ QColor color(Layer layer) {
         case Layer::Caverns: return QColor(191, 131, 213);
         case Layer::Chasms: return QColor(143, 126, 218);
         case Layer::Caves: return QColor(116, 144, 209);
+        case Layer::ReadOnly: return QColor(217, 171, 100);
     }
     Q_UNREACHABLE();
 }
 bool hasLayer(const Cell &cell, Layer layer) {
+    if (layer == Layer::ReadOnly) { return cell.readOnly; }
     if (const auto intensity = intensityField(layer)) { return cell.*intensity != 0; }
     return cell.layers & static_cast<quint8>(layer);
 }
@@ -854,7 +857,8 @@ void Document::applyStamp(QPointF point) {
     const int radius = brush_.radius;
     const bool timed = usesTimedBrush(brush_.tool);
     const auto intensity = brush_.tool == Tool::Layer ? intensityField(brush_.layer) : nullptr;
-    if (timed || intensity) { point = point.toPoint(); }
+    const bool chunkLayer = brush_.tool == Tool::Layer && brush_.layer == Layer::ReadOnly;
+    if (timed || intensity || chunkLayer) { point = point.toPoint(); }
     const QRect area = QRect(point.toPoint() - QPoint(radius, radius), QSize(radius * 2 + 1, radius * 2 + 1))
         .intersected(world_.bounds);
     if (area.isEmpty()) { return; }
@@ -893,7 +897,7 @@ void Document::applyStamp(QPointF point) {
                 }
                 continue;
             }
-            const float strength = !timed && !intensity && brush_.shape == BrushShape::Soft ? 1 - distance * distance
+            const float strength = !timed && !intensity && !chunkLayer && brush_.shape == BrushShape::Soft ? 1 - distance * distance
                 : radialStrength(brush_.shape, x - center.x(), z - center.y(), radius);
             const float weight = filterStrength({x, z}, strength);
             if (!(weight > 0)) { continue; }
@@ -943,6 +947,19 @@ void Document::applyStamp(QPointF point) {
                             next.*intensity = std::max(int(current.*intensity), target);
                         }
                         break;
+                    }
+                    if (chunkLayer) {
+                        if (pressure_ * weight > 0.75f && current.readOnly == inverted_) {
+                            const auto chunk = QRect(x & ~15, z & ~15, 16, 16).intersected(world_.bounds);
+                            for (int mz = chunk.top(); mz <= chunk.bottom(); ++mz) {
+                                for (int mx = chunk.left(); mx <= chunk.right(); ++mx) {
+                                    auto cell = world_.at({mx, mz});
+                                    cell.readOnly = !inverted_;
+                                    changeCell({mx, mz}, cell, dirty);
+                                }
+                            }
+                        }
+                        continue;
                     }
                     if (amount < 0.99f && (locationHash(x, z, world_.seed) / 4294967296.0 >= amount * 1.55f)) { break; }
                     if (brush_.tool == Tool::Paint) {
@@ -1075,7 +1092,7 @@ static void writeWorld(const World &world, QIODevice &file) {
     cells.setFloatingPointPrecision(QDataStream::SinglePrecision);
     for (const auto &cell : world.cells) {
         const quint8 presence = (cell.present ? 1 : cell.hasHiddenHeightSample ? 2 : 0) |
-            (cell.biomeExplicit ? 4 : 0) | (cell.selected ? 8 : 0);
+            (cell.biomeExplicit ? 4 : 0) | (cell.selected ? 8 : 0) | (cell.readOnly ? 16 : 0);
         cells << cell.height << cell.water << quint8(cell.terrain) << quint8(cell.biome) << cell.layers
               << presence << cell.rawHeightOverride << quint8(cell.resourceLevel | (cell.cavernLevel << 4))
               << quint8(cell.chasmLevel | (cell.caveLevel << 4));
@@ -1085,7 +1102,7 @@ static void writeWorld(const World &world, QIODevice &file) {
     stream.setVersion(StreamVersion);
     stream.writeRawData(Magic, 8);
     // Store bounded byte lengths so file input never allocates through QDataStream's container deserializers.
-    stream << quint16(14) << world.seed << qint16(world.seaLevel) << world.bounds << world.spawn << quint16(title.size());
+    stream << quint16(15) << world.seed << qint16(world.seaLevel) << world.bounds << world.spawn << quint16(title.size());
     require(stream.writeRawData(title.constData(), title.size()) == title.size(), file.errorString());
     stream << quint8(world.surfaceSettings.has_value());
     if (world.surfaceSettings) {
@@ -1150,7 +1167,7 @@ static World readWorld(QIODevice &file, qint64 length) {
     quint16 version, titleSize;
     qint16 sea;
     stream >> version >> world.seed >> sea >> world.bounds >> world.spawn >> titleSize;
-    require(stream.status() == QDataStream::Ok && version >= 1 && version <= 14, "Unsupported Native project format.");
+    require(stream.status() == QDataStream::Ok && version >= 1 && version <= 15, "Unsupported Native project format.");
     validateBounds(world.bounds);
     require(sea >= MinY && sea <= MaxY && titleSize <= 4096 && world.bounds.contains(world.spawn),
             "Invalid project metadata.");
@@ -1328,7 +1345,7 @@ static World readWorld(QIODevice &file, qint64 length) {
         }
         require(std::isfinite(cell.height) && cell.height >= MinY && cell.height <= MaxY &&
                 cell.water >= MinY && cell.water <= MaxY && material < quint8(Terrain::Count) &&
-                biome < quint8(Biome::Count) && present <= (version >= 13 ? 14 : version >= 9 ? 6 : version >= 4 ? 2 : 1) &&
+                biome < quint8(Biome::Count) && present <= (version >= 15 ? 30 : version >= 13 ? 14 : version >= 9 ? 6 : version >= 4 ? 2 : 1) &&
                 (present & 3) <= 2 &&
                 cell.resourceLevel <= 15 && cell.chasmLevel <= 15,
                 "Project contains an invalid terrain column.");
@@ -1339,6 +1356,7 @@ static World readWorld(QIODevice &file, qint64 length) {
         cell.hasHiddenHeightSample = (present & 3) == 2;
         cell.biomeExplicit = present & 4;
         cell.selected = present & 8;
+        cell.readOnly = present & 16;
     }
     return world;
 }

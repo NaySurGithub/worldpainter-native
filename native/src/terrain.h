@@ -28,7 +28,8 @@ enum class Biome : quint8 {
     River, FrozenOcean, FrozenRiver, DeepOcean, SnowyTaiga, TheVoid, Count
 };
 enum class Layer : quint16 {
-    Trees = 1, Snow = 2, Frost = 4, Sand = 8, Void = 16, Lava = 32, Resources = 64, Caverns = 128, Chasms = 256, Caves = 512
+    Trees = 1, Snow = 2, Frost = 4, Sand = 8, Void = 16, Lava = 32, Resources = 64, Caverns = 128, Chasms = 256, Caves = 512,
+    ReadOnly = 1024
 };
 enum class Tool { Raise, Lower, Smooth, Flatten, Ridge, Erode, Paint, Biome, Layer, Flood, Drain, Pick, Spawn, Pan, Pyramid, RotatedPyramid, Select };
 enum class BrushShape {
@@ -54,6 +55,7 @@ struct Cell {
     bool hasHiddenHeightSample = false;
     bool biomeExplicit = false;
     bool selected = false;
+    bool readOnly = false;
     static constexpr qint32 NoRawOverride = std::numeric_limits<qint32>::max();
     qint32 rawHeightOverride = NoRawOverride;
     qint32 rawHeight() const;

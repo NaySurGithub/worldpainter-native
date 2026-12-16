@@ -197,6 +197,12 @@ int main(int argc, char **argv) {
         require(afterMerge.at({18, 20}).height == 72 && afterMerge.at({18, 20}).terrain == Terrain::Sand,
                 "merged terrain round trip");
         require(importAnvil(minecraft).at({18, 20}).height != 72, "merge preserves source world");
+        Document protectedTerrain;
+        protectedTerrain.replace(mergedTerrain);
+        protectedTerrain.applyBrush({.tool = Tool::Layer, .shape = BrushShape::Square, .radius = 1, .layer = Layer::ReadOnly}, {20, 20});
+        const auto readOnlyTarget = dir.filePath("read-only-merge");
+        require(mergeAnvil(protectedTerrain.project(), minecraft, readOnlyTarget).changedChunks == 0 &&
+                importAnvil(readOnlyTarget).at({18, 20}).height != 72, "merge preserves read-only chunks");
         QFile oldRegion(QDir(minecraft).filePath("region/r.-1.-1.mca"));
         QFile newRegion(QDir(mergeTarget).filePath("region/r.-1.-1.mca"));
         require(oldRegion.open(QIODevice::ReadOnly) && newRegion.open(QIODevice::ReadOnly) &&

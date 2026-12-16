@@ -1091,6 +1091,8 @@ RenderedChunk renderChunk(const World &world, int chunkX, int chunkZ, const Expo
     const bool referenceFormat = usesWorldPainterCodec(settings);
     const QPoint origin(chunkX * ChunkSize, chunkZ * ChunkSize);
     const QRect chunkBounds(origin, QSize(ChunkSize, ChunkSize));
+    const auto overlap = chunkBounds.intersected(world.bounds);
+    if (overlap.isEmpty() || world.at(overlap.topLeft()).readOnly) { return {}; }
     constexpr int ColumnCount = ChunkColumns;
     auto &columns = chunk.columns;
     auto &ground = chunk.ground;
@@ -1961,7 +1963,7 @@ bool mergeChunk(Tag &chunk, const World &terrain, QPoint origin, DimensionKey ke
     if (sourceSections.type != Type::List || chunk.get("DataVersion").number < 2860) { return false; }
     const QRect bounds(origin, QSize(16, 16));
     const auto overlap = bounds.intersected(terrain.bounds);
-    if (overlap.isEmpty()) { return false; }
+    if (overlap.isEmpty() || terrain.at(overlap.topLeft()).readOnly) { return false; }
     World original{terrain.name, terrain.seed, terrain.seaLevel, bounds, bounds.center(), {}};
     original.cells.fill(Cell{.present = false}, 256);
     importChunk(original, origin, chunk, key);

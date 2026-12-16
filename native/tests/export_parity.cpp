@@ -4,8 +4,10 @@
 #include <QCoreApplication>
 #include <QCryptographicHash>
 #include <QDir>
+#include <QDirIterator>
 #include <QFile>
 #include <QFileInfo>
+#include <QSet>
 #include <QTemporaryDir>
 #include <iostream>
 
@@ -31,6 +33,7 @@ int main(int argc, char **argv) {
             bool decorated = false;
             bool waterlogged = false;
             std::optional<Terrain> subsurface;
+            bool readOnly = false;
         };
         const Case cases[]{
             {"1.21.11", ExportSettings::Edition::Java12111, {
@@ -216,6 +219,10 @@ int main(int argc, char **argv) {
                 {"level.dat", "4d7fa5c62b0ad396e66230c43ef62f8085e29767fff6255e05275165ee6592d1"},
                 {"session.lock", "121bd109d766c8df8316f3924cbb3023e02ae3d4e0fdd3174dd7736eba53ac0f"},
                 {"region/r.0.0.mca", "0b6ba508c1d599f3568085dadacdcd78890a3ee390c186525e681824a824a5b0"}}, Pass::Terrain, {}, false, false, Terrain::Sandstone},
+            {"1.21.11-read-only-chunks", ExportSettings::Edition::Java12111, {
+                {"level.dat", "4d7fa5c62b0ad396e66230c43ef62f8085e29767fff6255e05275165ee6592d1"},
+                {"session.lock", "121bd109d766c8df8316f3924cbb3023e02ae3d4e0fdd3174dd7736eba53ac0f"},
+                {"region/r.0.0.mca", "4ea9463da5792a40b93aeafda655adb107387026bcc6e23f9335898ccc0a6015"}}, Pass::Terrain, {}, false, false, {}, true},
         };
         int failures = 0;
         int argument = 1;
@@ -231,6 +238,29 @@ int main(int argc, char **argv) {
                 .selectedOverworldTiles = test.pass == Pass::Selection ? std::optional<QRect>(QRect(1, 0, 1, 1)) : std::nullopt,
                 .clockMillis = 1700000000000LL};
             auto input = world;
+            if (test.readOnly) {
+                if (argc > argument) {
+                    const QFileInfo save(QString::fromLocal8Bit(argv[argument]));
+                    input = readLegacyWorld(save.dir().filePath(save.fileName() + ".world")).world;
+                } else {
+                    Document document;
+                    document.replace(input);
+                    Brush brush{.tool = Tool::Layer, .shape = BrushShape::Square, .radius = 3, .layer = Layer::ReadOnly};
+                    document.applyBrush(brush, {23, 24});
+                    document.applyBrush(brush, {119, 88});
+                    document.history().undo();
+                    if (document.world().at({119, 88}).readOnly) { throw std::runtime_error("Undo did not unprotect a whole chunk."); }
+                    document.history().redo();
+                    input = document.world();
+                }
+                const auto projectPath = path + ".wpnative";
+                writeProject(input, projectPath);
+                input = readProject(projectPath);
+                if (!input.at({16, 16}).readOnly || !input.at({112, 80}).readOnly ||
+                    std::count_if(input.cells.cbegin(), input.cells.cend(), [](const Cell &cell) { return cell.readOnly; }) != 512) {
+                    throw std::runtime_error("Read-only chunks changed during the project round trip.");
+                }
+            }
             if (test.subsurface) {
                 if (argc > argument) {
                     const QFileInfo save(QString::fromLocal8Bit(argv[argument]));
@@ -340,6 +370,21 @@ int main(int argc, char **argv) {
                 roof.ceilingHeight = 281;
                 exportAnvil(Project{{{Overworld, input}, {DimensionKey{.inverted = true}, roof}}}, path, options);
             } else { exportAnvil(input, path, options); }
+            QSet<QString> expectedFiles;
+            for (const auto &fixture : test.files) { expectedFiles.insert(QString::fromLatin1(fixture.path)); }
+            const auto paths = [](const QString &directory) {
+                const QDir root(directory);
+                QSet<QString> files;
+                QDirIterator entries(directory, QDir::Files | QDir::Hidden, QDirIterator::Subdirectories);
+                while (entries.hasNext()) { files.insert(root.relativeFilePath(entries.next())); }
+                return files;
+            };
+            const auto nativeFiles = paths(path);
+            if (nativeFiles != expectedFiles ||
+                (argc > argument && nativeFiles != paths(QString::fromLocal8Bit(argv[argument])))) {
+                ++failures;
+                std::cerr << test.directory << " has different save files from the Java reference\n";
+            }
             for (const auto &fixture : test.files) {
                 QFile native(QDir(path).filePath(QString::fromLatin1(fixture.path)));
                 if (!native.open(QIODevice::ReadOnly)) { throw std::runtime_error(native.errorString().toStdString()); }
