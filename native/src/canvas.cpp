@@ -110,6 +110,7 @@ void Canvas::rebuild(QRect area) {
                     if (hasLayer(cell, Layer::Resources)) { pixel = blend(pixel, color(Layer::Resources), cell.resourceLevel / 24.0f); }
                     if (hasLayer(cell, Layer::Caverns)) { pixel = blend(pixel, color(Layer::Caverns), cell.cavernLevel / 24.0f); }
                     if (hasLayer(cell, Layer::Chasms)) { pixel = blend(pixel, color(Layer::Chasms), cell.chasmLevel / 24.0f); }
+                    if (hasLayer(cell, Layer::Caves)) { pixel = blend(pixel, color(Layer::Caves), cell.caveLevel / 24.0f); }
                 }
                 const float east = surface(x + 1, z, cell.height), west = surface(x - 1, z, cell.height);
                 const float south = surface(x, z + 1, cell.height), north = surface(x, z - 1, cell.height);

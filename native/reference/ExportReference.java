@@ -25,9 +25,11 @@ import org.pepsoft.worldpainter.exporting.JavaWorldExporter;
 import org.pepsoft.worldpainter.exporting.WorldExportSettings;
 import org.pepsoft.worldpainter.layers.Resources;
 import org.pepsoft.worldpainter.layers.Caverns;
+import org.pepsoft.worldpainter.layers.Caves;
 import org.pepsoft.worldpainter.layers.Chasms;
 import org.pepsoft.worldpainter.layers.exporters.AbstractCavesExporter.CaveDecorationSettings;
 import org.pepsoft.worldpainter.layers.exporters.CavernsExporter.CavernsSettings;
+import org.pepsoft.worldpainter.layers.exporters.CavesExporter.CavesSettings;
 import org.pepsoft.worldpainter.layers.exporters.ChasmsExporter.ChasmsSettings;
 import org.pepsoft.worldpainter.layers.exporters.ResourcesExporter.ResourcesExporterSettings;
 import org.pepsoft.worldpainter.plugins.PlatformManager;
@@ -134,6 +136,7 @@ public final class ExportReference {
         final boolean mineral = args[0].equals("controlledOre");
         final boolean cavern = args[0].equals("controlledCaverns");
         final boolean chasm = args[0].equals("controlledChasms");
+        final boolean tunnels = args[0].equals("controlledCaves");
         final boolean lighting = args[0].equals("controlledLights") || args[0].equals("controlledLightsCave");
         final boolean lightCave = args[0].equals("controlledLightsCave");
         final File folder = Files.createDirectories(Path.of(args[1])).toFile();
@@ -204,6 +207,18 @@ public final class ExportReference {
                 for (int z = 29; z < 44; z++) { tile.setLayerValue(Chasms.INSTANCE, x, z, 15); }
             }
         }
+        if (tunnels) {
+            final var settings = new CavesSettings();
+            settings.setMinimumLevel(-58);
+            settings.setMaximumLevel(49);
+            settings.setCavesEverywhereLevel(2);
+            settings.setSurfaceBreaking(false);
+            settings.setCaveDecorationSettings(new CaveDecorationSettings(false, false, false, false));
+            surface.setLayerSettings(Caves.INSTANCE, settings);
+            for (int x = 26; x < 42; x++) {
+                for (int z = 29; z < 44; z++) { tile.setLayerValue(Caves.INSTANCE, x, z, 15); }
+            }
+        }
         if (args[0].equals("dimensions")) {
             final var netherFactory = TileFactoryFactory.createFlatTileFactory(123L, Terrain.NETHERRACK,
                     0, 256, 45, 31, true, false);
@@ -216,7 +231,7 @@ public final class ExportReference {
         final var skip = new java.util.HashSet<>(Set.of(WorldExportSettings.Step.CAVES,
                 WorldExportSettings.Step.LIGHTING, WorldExportSettings.Step.LEAVES));
         if (!mineral) { skip.add(WorldExportSettings.Step.RESOURCES); }
-        if (cavern || chasm || lightCave) { skip.remove(WorldExportSettings.Step.CAVES); }
+        if (cavern || chasm || tunnels || lightCave) { skip.remove(WorldExportSettings.Step.CAVES); }
         if (lighting) { skip.remove(WorldExportSettings.Step.LIGHTING); }
         if (lightCave) {
             final var fluidRandom = MC118AnvilChunk.class.getDeclaredField("RANDOM");

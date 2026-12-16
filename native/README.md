@@ -25,7 +25,7 @@ On Linux or Windows, use the same CMake configure and build steps with `CMAKE_PR
 - Switch dimensions in the header. **Edit → Add dimension** creates a Nether, End, or ceiling. Save the whole project in one `.wpnative` file.
 - Import Minecraft Java terrain from McRegion and Anvil saves. Anvil imports cover the numeric, flattened, and modern chunk layouts. Imports sample terrain, water and lava levels, and biomes. Export the Overworld, Nether, and End using any of the nine Java format targets in WorldPainter 2.27.1. Exporting to a legacy format uses its lower build-height limits and converts block IDs where needed.
 - **Generate underground resources** uses resource layer intensity, vertical ranges, and per-material placement settings from an imported Java project. Paint the Resources layer to change local intensity.
-- **Carve Caverns and Chasms** applies the two painted layers with the depth limits and intensity from an imported Java project. The editor supports painting both layers and keeping their settings in a native project.
+- **Carve Caverns, Chasms and Caves** applies the painted layers with the depth limits and intensity from an imported Java project. The editor supports painting these layers and keeping their settings in a native project.
 - **Calculate skylight and block light** and **Schedule water and lava flow** are available for the 1.18 or later formats. Lighting propagates between neighboring chunks. Fluid scheduling writes ticks for exposed water and lava sources.
 - **File → Merge terrain into a Minecraft copy** edits existing chunks in a separate Java 1.18 or later save. It transfers elevation, terrain, fluids, and biomes where they differ. Unedited region files are copied byte for byte. The original save stays available.
 
@@ -67,19 +67,22 @@ java -Djava.awt.headless=true -Duser.home="$ref" -cp '/path/to/worldpainter/lib/
   native/reference/ExportReference.java controlledLights "$ref/skylight"
 java -Djava.awt.headless=true -Duser.home="$ref" -cp '/path/to/worldpainter/lib/*' \
   native/reference/ExportReference.java controlledLightsCave "$ref/lava-light"
+java -Djava.awt.headless=true -Duser.home="$ref" -cp '/path/to/worldpainter/lib/*' \
+  native/reference/ExportReference.java controlledCaves "$ref/tunnels"
 native/build/terrain_parity "$ref/tiles"
 native/build/export_parity "$ref/exports/Controlled Flat" "$ref/exports26/Controlled Flat" \
   "$ref/ores/Controlled Flat" "$ref/caverns/Controlled Flat" "$ref/chasms/Controlled Flat" \
   "$ref/exports205/Controlled Flat" "$ref/exports19/Controlled Flat" "$ref/exports18/Controlled Flat" \
   "$ref/exports17/Controlled Flat" "$ref/exports15/Controlled Flat" "$ref/exports12/Controlled Flat" \
-  "$ref/exportsRegion/Controlled Flat" "$ref/skylight/Controlled Flat" "$ref/lava-light/Controlled Flat"
+  "$ref/exportsRegion/Controlled Flat" "$ref/skylight/Controlled Flat" "$ref/lava-light/Controlled Flat" \
+  "$ref/tunnels/Controlled Flat"
 native/build/height_map_parity "$ref/heightmaps"
 ```
 
-Six terrain fixtures compare every column's fixed-point elevation, water level, terrain ID, lava flag, and frost flag. Seven brush fixtures cover 12 shapes, raise and lower, smoothing and flattening, erosion, water and lava fills, the sponge, mountain, both pyramids, and painting and erasing the Resources, Caverns, and Chasms layers. They include negative coordinates, pressure, and multiple ticks. Fourteen controlled Minecraft exports compare the complete level metadata, `session.lock`, and region file, including the starter chest. The resources fixture covers iron, coal, diamonds, gravel, and locally painted resource intensity. The cave fixtures have decorations disabled. Two exports check skylight, lighting from lava in caverns, and scheduled lava ticks. The fixtures fix the clock and the lava tick fixture also fixes Java's random seed.
+Six terrain fixtures compare every column's fixed-point elevation, water level, terrain ID, lava flag, and frost flag. Seven brush fixtures cover 12 shapes, raise and lower, smoothing and flattening, erosion, water and lava fills, the sponge, mountain, both pyramids, and painting and erasing the Resources, Caverns, and Chasms layers. They include negative coordinates, pressure, and multiple ticks. Fifteen controlled Minecraft exports compare the complete level metadata, `session.lock`, and region file, including the starter chest. The resources fixture covers iron, coal, diamonds, gravel, and locally painted resource intensity. The cave fixtures include all three carving layers with decorations disabled. Two exports check skylight, lighting from lava in caverns, and scheduled lava ticks. The fixtures fix the clock and the lava tick fixture also fixes Java's random seed.
 
 Eight height-map export fixtures compare the complete PNG or TIFF bytes, including missing tiles, negative tile coordinates, hidden chunks, and a legacy project with a different build-height baseline. Two height-map import fixtures compare raw heights, water, terrain IDs, and void flags after PNG or 32-bit TIFF import. The official portable distribution's TIFF writer throws when asked to write 32-bit floating-point pixels. The native editor currently offers the integer sample formats for export.
 
 ## Remaining parity work
 
-General export still needs the Caves tunnel layer, cave decorations, legacy lighting, detailed terrain and object placement, leaf processing, and broader fluid post-processing. Java projects still need arbitrary layer and custom material data and general-purpose `.world` creation. Export for master, ceiling, and cave dimensions still needs porting. Other gaps include full Minecraft merge behavior, additional brush and paint modes, WorldPainter scripting and plugin migration, and native coverage for the full import and export settings. For 1.21.11 or 26.1, select **Use WorldPainter terrain-only encoding** in the export dialog to use the tested Minecraft codec. The other targets always use that codec.
+General export still needs cave decorations, legacy lighting, detailed terrain and object placement, leaf processing, and broader fluid post-processing. Java projects still need arbitrary layer and custom material data and general-purpose `.world` creation. Export for master, ceiling, and cave dimensions still needs porting. Other gaps include full Minecraft merge behavior, additional brush and paint modes, WorldPainter scripting and plugin migration, and native coverage for the full import and export settings. For 1.21.11 or 26.1, select **Use WorldPainter terrain-only encoding** in the export dialog to use the tested Minecraft codec. The other targets always use that codec.

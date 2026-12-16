@@ -110,7 +110,7 @@ QByteArrayView array(const Object &tile, const QString &name) {
 }
 
 struct Masks {
-    QByteArrayView lava, frost, empty, absent, biomes, resources, caverns, chasms;
+    QByteArrayView lava, frost, empty, absent, biomes, resources, caverns, chasms, caves;
     std::vector<QByteArrayView> forests;
 };
 
@@ -133,6 +133,7 @@ Masks layers(const Object &tile, bool &converted) {
             else if (layer == "Resources") { masks.resources = value->data; }
             else if (layer == "Caverns") { masks.caverns = value->data; }
             else if (layer == "Chasms") { masks.chasms = value->data; }
+            else if (layer == "Caves") { masks.caves = value->data; }
             else if (layer == "DeciduousForest" || layer == "PineForest" || layer == "Jungle" || layer == "SwampLand") {
                 masks.forests.push_back(value->data);
                 converted = true;
@@ -188,19 +189,21 @@ static SurfaceSettings surfaceSettings(const Object &dimension) {
     return settings;
 }
 
-static std::optional<CaveLayerSettings> caveLayerSettings(const Object &dimension, bool chasms) {
+static std::optional<CaveLayerSettings> caveLayerSettings(const Object &dimension, Layer layer) {
     const auto *layers = dimension.get("layerSettings");
     if (!layers) { return std::nullopt; }
+    const auto type = QStringLiteral("org.pepsoft.worldpainter.layers.") + QString::fromLatin1(name(layer));
+    const auto minimum = QString::fromLatin1(name(layer)).toLower() + "EverywhereLevel";
     for (std::size_t i = 1; i < layers->children.size(); i += 2) {
         const auto *key = layers->children[i - 1];
         const auto *value = layers->children[i];
-        if (!key || !value || !key->is(chasms ? "org.pepsoft.worldpainter.layers.Chasms" : "org.pepsoft.worldpainter.layers.Caverns")) { continue; }
+        if (!key || !value || !key->is(type)) { continue; }
         const CaveLayerSettings defaults;
         return CaveLayerSettings{.minimumY = int(value->number("minimumLevel", defaults.minimumY)),
             .maximumY = int(value->number("maximumLevel", defaults.maximumY)),
             .waterLevel = int(value->number("waterLevel", defaults.waterLevel)),
-            .minimumIntensity = quint8(std::clamp<qint64>(value->number(chasms ? "chasmsEverywhereLevel" : "cavernsEverywhereLevel"), 0, 15)),
-            .floodWithLava = bool(value->number("floodWithLava")), .surfaceBreaking = bool(value->number("surfaceBreaking")),
+            .minimumIntensity = quint8(std::clamp<qint64>(value->number(minimum), 0, 15)),
+            .floodWithLava = bool(value->number("floodWithLava")), .surfaceBreaking = bool(value->number("surfaceBreaking", layer == Layer::Caves)),
             .leaveWater = bool(value->number("leaveWater", 1)), .glassCeiling = bool(value->number("glassCeiling"))};
     }
     return std::nullopt;
@@ -254,8 +257,9 @@ static LegacyImport decode(const Surface &surface) {
     if (const auto *name = surface.root->get("name")) { world.name = name->text; }
     world.seed = surface.dimension->number("minecraftSeed", surface.dimension->number("seed"));
     world.surfaceSettings = surfaceSettings(*surface.dimension);
-    world.cavernSettings = caveLayerSettings(*surface.dimension, false);
-    world.chasmSettings = caveLayerSettings(*surface.dimension, true);
+    world.cavernSettings = caveLayerSettings(*surface.dimension, Layer::Caverns);
+    world.chasmSettings = caveLayerSettings(*surface.dimension, Layer::Chasms);
+    world.caveSettings = caveLayerSettings(*surface.dimension, Layer::Caves);
     world.heightMapBase = surface.dimension->number("minHeight", surface.tiles.front().tile->number("minHeight"));
     const auto *factory = surface.dimension->get("tileFactory");
     const auto *theme = factory ? factory->get("theme") : nullptr;
@@ -293,6 +297,7 @@ static LegacyImport decode(const Surface &surface) {
             cell.resourceLevel = nibble(masks.resources, i);
             cell.cavernLevel = nibble(masks.caverns, i);
             cell.chasmLevel = nibble(masks.chasms, i);
+            cell.caveLevel = nibble(masks.caves, i);
             if (i < masks.biomes.size()) { cell.biome = convertBiome(quint8(masks.biomes[i]), result.convertedLayers); }
             else if (surface.key.id == Nether.id) { cell.biome = Biome::NetherWastes; }
             else if (surface.key.id == End.id) { cell.biome = Biome::TheEnd; }
@@ -369,7 +374,7 @@ void writeLegacyCopy(QByteArrayView source, const Project &project, const QStrin
         require(world.bounds == initial.bounds && world.seed == initial.seed && world.seaLevel == initial.seaLevel &&
                 world.name == initial.name && world.surfaceSettings == initial.surfaceSettings &&
                 world.heightMapBase == initial.heightMapBase && world.cavernSettings == initial.cavernSettings &&
-                world.chasmSettings == initial.chasmSettings,
+                world.chasmSettings == initial.chasmSettings && world.caveSettings == initial.caveSettings,
                 "Changed bounds, generator settings or name cannot be written to this Java dimension yet.");
         if (world.cells == initial.cells && world.spawn == initial.spawn) { continue; }
         altered = true;
@@ -430,6 +435,7 @@ void writeLegacyCopy(QByteArrayView source, const Project &project, const QStrin
                 patchNibble(old.resourceLevel, edited.resourceLevel, masks.resources, "The Java project has no writable resource array for this tile.");
                 patchNibble(old.cavernLevel, edited.cavernLevel, masks.caverns, "The Java project has no writable caverns array for this tile.");
                 patchNibble(old.chasmLevel, edited.chasmLevel, masks.chasms, "The Java project has no writable chasms array for this tile.");
+                patchNibble(old.caveLevel, edited.caveLevel, masks.caves, "The Java project has no writable caves array for this tile.");
                 const auto changed = quint8(old.layers ^ edited.layers);
                 constexpr quint8 supported = quint8(Layer::Lava) | quint8(Layer::Frost) | quint8(Layer::Void);
                 require((changed & ~supported) == 0, "An edited layer cannot be written to the original Java project yet.");

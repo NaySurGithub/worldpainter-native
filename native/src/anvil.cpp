@@ -621,17 +621,161 @@ struct FluidUpdate {
     auto operator<=>(const FluidUpdate &) const = default;
 };
 
-Block blockAt(const RenderCache &chunks, int x, int z, int y) {
+Block *blockForEditing(RenderCache &chunks, int x, int z, int y) {
     const auto found = chunks.find({floorDiv(x, ChunkSize), floorDiv(z, ChunkSize)});
-    if (found == chunks.end()) { return Block::Air; }
-    const auto &chunk = found->second;
+    if (found == chunks.end()) { return nullptr; }
+    auto &chunk = found->second;
     const int section = floorDiv(y, ChunkSize) - chunk.firstSection;
-    if (section < 0 || section >= int(chunk.blocks.size())) { return Block::Air; }
-    return chunk.blocks[section][(y & 15) * ChunkColumns + (z & 15) * ChunkSize + (x & 15)];
+    if (section < 0 || section >= int(chunk.blocks.size())) { return nullptr; }
+    return &chunk.blocks[section][(y & 15) * ChunkColumns + (z & 15) * ChunkSize + (x & 15)];
+}
+
+Block blockAt(RenderCache &chunks, int x, int z, int y) {
+    const auto *block = blockForEditing(chunks, x, z, y);
+    return block ? *block : Block::Air;
 }
 
 bool solidForFluids(Block block) {
     return block != Block::Air && block != Block::Water && block != Block::Lava && block != Block::Snow && block != Block::OakLeaves;
+}
+
+struct TunnelPoint {
+    double x, z, y;
+
+    double length() const { return std::sqrt(x * x + z * z + y * y); }
+    void add(TunnelPoint point) { x += point.x; z += point.z; y += point.y; }
+    void scale(double factor) { x *= factor; z *= factor; y *= factor; }
+};
+
+TunnelPoint tunnelDirection(JavaRandom &random) {
+    double x, z;
+    do {
+        x = random.nextDouble() * 2 - 1;
+        z = random.nextDouble() * 2 - 1;
+    } while (x * x + z * z >= 1);
+    const auto plane = std::sqrt(1 - x * x - z * z);
+    return {2 * x * plane, 2 * z * plane, 1 - 2 * (x * x + z * z)};
+}
+
+template <class Visit> void visitTunnelBall(TunnelPoint point, float radius, Visit visit) {
+    const int centerX = int(std::floor(point.x + 0.5)), centerZ = int(std::floor(point.z + 0.5)), centerY = int(std::floor(point.y + 0.5));
+    const int limit = int(std::ceil(radius)) + 1;
+    for (int dy = 0; dy <= limit; ++dy) {
+        const int circle = int(std::lround(std::sqrt(double(limit * limit - dy * dy))));
+        for (const int vertical : {dy, -dy}) {
+            const auto consider = [&](int dx, int dz) {
+                const int x = centerX + dx, z = centerZ + dz, y = centerY + vertical;
+                const double a = point.x - x, b = point.z - z, c = point.y - y;
+                const float distance = float(std::sqrt(a * a + b * b + c * c));
+                if (distance <= radius) { visit(x, z, y, distance); }
+            };
+            int wide = circle, narrow = 0, error = 1 - wide;
+            while (wide >= narrow) {
+                const auto row = [&](int width, int offset) {
+                    consider(0, -offset);
+                    if (offset > 0) { consider(0, offset); }
+                    for (int i = 1; i <= width; ++i) {
+                        consider(-i, -offset);
+                        consider(-i, offset);
+                        consider(i, -offset);
+                        consider(i, offset);
+                    }
+                };
+                row(wide, narrow);
+                if (wide > 0) { row(narrow, wide); }
+                ++narrow;
+                if (error < 0) { error += 2 * narrow + 1; }
+                else { error += 2 * (narrow - --wide + 1); }
+            }
+            if (dy == 0) { break; }
+        }
+    }
+}
+
+void excavateTunnel(RenderCache &chunks, const World &world, const SurfacePattern &pattern, QRect area, QRect exported,
+                    const CaveLayerSettings &settings, int floor, TunnelPoint point, float radius) {
+    if (point.x + radius < exported.left() || point.x - radius > exported.right() + 1 ||
+        point.z + radius < exported.top() || point.z - radius > exported.bottom() + 1) { return; }
+    visitTunnelBall(point, radius, [&](int x, int z, int y, float distance) {
+        const QPoint column(x, z);
+        if (y < floor || !area.contains(column) || !world.contains(column)) { return; }
+        const int terrain = int(std::floor(double(world.at(column).height) + 0.5));
+        const int ceiling = terrain - (settings.surfaceBreaking ? 0 : pattern.depth(world, column, terrain));
+        if (y > ceiling) { return; }
+        auto *block = blockForEditing(chunks, x, z, y);
+        if (!block) { return; }
+        const auto cut = [&](int elevation) {
+            return elevation > settings.waterLevel ? Block::Air : settings.floodWithLava ? Block::Lava : Block::Water;
+        };
+        *block = cut(y);
+        if (radius - distance > 2) { return; }
+        const auto checkFloating = [&](int xx, int zz, int yy) {
+            auto *candidate = blockForEditing(chunks, xx, zz, yy);
+            if (!candidate || *candidate == Block::Air || *candidate == Block::Lava || *candidate == Block::Water ||
+                *candidate == Block::OakLeaves || yy <= floor || yy > ceiling || solidForFluids(blockAt(chunks, xx, zz, yy - 1)) ||
+                solidForFluids(blockAt(chunks, xx, zz, yy + 1))) { return; }
+            const bool thinSoil = *candidate == Block::Grass || *candidate == Block::Dirt || *candidate == Block::Sand || *candidate == Block::Gravel;
+            if (thinSoil || (!solidForFluids(blockAt(chunks, xx - 1, zz, yy)) && !solidForFluids(blockAt(chunks, xx, zz - 1, yy)) &&
+                             !solidForFluids(blockAt(chunks, xx + 1, zz, yy)) && !solidForFluids(blockAt(chunks, xx, zz + 1, yy)))) {
+                *candidate = cut(yy);
+            }
+        };
+        checkFloating(x - 1, z, y);
+        checkFloating(x, z - 1, y);
+        checkFloating(x + 1, z, y);
+        checkFloating(x, z + 1, y);
+        if (y > 1) { checkFloating(x, z, y - 1); }
+        if (y < ceiling) { checkFloating(x, z, y + 1); }
+    });
+}
+
+void carveTunnels(RenderCache &chunks, const World &world, const SurfacePattern &pattern, QRect exported, int minimumY, int maximumY) {
+    const auto settings = world.caveSettings.value_or(CaveLayerSettings{.surfaceBreaking = true});
+    const auto area = exported.adjusted(-16, -16, 16, 16);
+    const auto spawnArea = exported.adjusted(-132, -132, 132, 132).intersected(world.bounds);
+    if (spawnArea.isEmpty()) { return; }
+    const int floor = std::max(settings.minimumY, minimumY + int(!pattern.bottomless()));
+    const int maxSpawnY = std::min(settings.maximumY, maximumY);
+    const quint64 seed = quint64(world.surfaceSettings ? world.surfaceSettings->terrainSeed : world.seed);
+    for (int tx = spawnArea.left() >> 7; tx <= spawnArea.right() >> 7; ++tx) {
+        for (int tz = spawnArea.top() >> 7; tz <= spawnArea.bottom() >> 7; ++tz) {
+            const QRect tile = QRect(tx * 128, tz * 128, 128, 128).intersected(world.bounds);
+            for (int x = tile.left(); x <= tile.right(); ++x) {
+                for (int z = tile.top(); z <= tile.bottom(); ++z) {
+                    if (!world.contains({x, z})) { continue; }
+                    const auto &cell = world.at({x, z});
+                    const int value = std::max(settings.minimumIntensity, cell.caveLevel);
+                    if (value == 0) { continue; }
+                    const int terrain = int(std::floor(double(cell.height) + 0.5));
+                    const int ceiling = std::min(maxSpawnY, terrain - (settings.surfaceBreaking ? 0 : pattern.depth(world, {x, z}, terrain)));
+                    JavaRandom select(qint64(seed + quint64(qint64(x) * 65537 + z)));
+                    for (int y = floor; y <= ceiling; ++y) {
+                        if (select.nextInt(131072) >= value) { continue; }
+                        const int steps = std::clamp(int(std::floor((select.nextGaussian() + 2.0) * (128.0 / 3.0) + 0.5)), 0, 128);
+                        JavaRandom directionRandom(select.nextLong());
+                        TunnelPoint point{x + directionRandom.nextDouble() - 0.5, z + directionRandom.nextDouble() - 0.5,
+                                          y + directionRandom.nextDouble() - 0.5};
+                        auto direction = tunnelDirection(directionRandom);
+                        directionRandom.nextLong(); // The reference draws a seed for each tunnel's wall variation.
+                        float radius = 2.375f, radiusChange = 0;
+                        for (float distance = 0; distance < steps;) {
+                            const QPoint block(int(point.x), int(point.z));
+                            if (settings.minimumIntensity == 0 && (!world.contains(block) || world.at(block).caveLevel == 0)) { break; }
+                            excavateTunnel(chunks, world, pattern, area, exported, settings, floor, point, radius);
+                            distance += direction.length();
+                            point.add(direction);
+                            auto change = tunnelDirection(directionRandom);
+                            change.scale(directionRandom.nextDouble() / 2);
+                            direction.add(change);
+                            direction.scale(1 / direction.length());
+                            radius = std::clamp(radius + radiusChange, 1.5f, 3.25f);
+                            radiusChange += directionRandom.nextDouble() * 2 * 0.2f - 0.2f;
+                        }
+                    }
+                }
+            }
+        }
+    }
 }
 
 void scheduleFluidUpdates(RenderCache &chunks, const QRect &target, JavaRandom &random) {
@@ -1435,6 +1579,8 @@ static void exportDimension(const World &world, const QDir &output, DimensionKey
     int done = 0;
     const SurfacePattern pattern(world, settings, key);
     JavaRandom fluidRandom(now);
+    const bool tunnels = settings.includeCaverns && ((world.caveSettings && world.caveSettings->minimumIntensity > 0) ||
+        std::any_of(world.cells.begin(), world.cells.end(), [](const Cell &cell) { return cell.caveLevel != 0; }));
     for (int rz = floorDiv(top, RegionSize); rz <= floorDiv(bottom, RegionSize); ++rz) {
         for (int rx = floorDiv(left, RegionSize); rx <= floorDiv(right, RegionSize); ++rx) {
             const auto extension = settings.edition == Edition::McRegion ? "mcr" : "mca";
@@ -1450,11 +1596,16 @@ static void exportDimension(const World &world, const QDir &output, DimensionKey
                 if (added) { it->second = renderChunk(world, x, z, settings, key, pattern); }
                 return it->second;
             };
-            if (fluids) {
+            if (fluids || tunnels) {
                 for (int z = minZ - 1; z <= maxZ + 1; ++z) {
                     for (int x = minX - 1; x <= maxX + 1; ++x) { render(x, z); }
                 }
-                scheduleFluidUpdates(cache, QRect(QPoint(minX, minZ), QPoint(maxX, maxZ)), fluidRandom);
+                if (tunnels) {
+                    const bool oldHeight = usesOldBuildHeight(settings.edition);
+                    carveTunnels(cache, world, pattern, QRect(rx * 512, rz * 512, 512, 512), key == Overworld && !oldHeight ? MinY : 0,
+                                 key == Overworld || oldHeight ? lastBuildHeight(settings.edition) : 255);
+                }
+                if (fluids) { scheduleFluidUpdates(cache, QRect(QPoint(minX, minZ), QPoint(maxX, maxZ)), fluidRandom); }
             }
             const int inner = xMajor ? maxZ - minZ + 1 : maxX - minX + 1;
             const int outer = xMajor ? maxX - minX + 1 : maxZ - minZ + 1;
@@ -1471,7 +1622,7 @@ static void exportDimension(const World &world, const QDir &output, DimensionKey
                             }
                             region.add(x, z, chunkData(center, x, z, now, settings, LightVolume(neighbors).center()));
                         }
-                    } else if (fluids) {
+                    } else if (fluids || tunnels) {
                         region.add(x, z, chunkData(render(x, z), x, z, now, settings));
                     } else {
                         auto chunk = renderChunk(world, x, z, settings, key, pattern);

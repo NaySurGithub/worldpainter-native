@@ -17,7 +17,7 @@ int main(int argc, char **argv) {
         World world{.name = "Controlled Flat", .seed = 123, .seaLevel = MinY, .bounds = bounds, .spawn = {64, 64}};
         world.cells.fill(Cell{.height = 58, .terrain = Terrain::Stone}, 128 * 128);
         struct Fixture { const char *path; const char *sha256; };
-        enum class Pass { Terrain, Resources, Caverns, Chasms, Lighting, LitCaverns };
+        enum class Pass { Terrain, Resources, Caverns, Chasms, Lighting, LitCaverns, Caves };
         struct Case { const char *directory; ExportSettings::Edition edition; std::initializer_list<Fixture> files; Pass pass = Pass::Terrain; };
         const Case cases[]{
             {"1.21.11", ExportSettings::Edition::Java12111, {
@@ -77,6 +77,10 @@ int main(int argc, char **argv) {
                 {"level.dat", "4d7fa5c62b0ad396e66230c43ef62f8085e29767fff6255e05275165ee6592d1"},
                 {"session.lock", "121bd109d766c8df8316f3924cbb3023e02ae3d4e0fdd3174dd7736eba53ac0f"},
                 {"region/r.0.0.mca", "e43fe7f85218b83f9b2445e45af6e862a2e23a7671c2d3f746eb36f7238fc68f"}}, Pass::LitCaverns},
+            {"1.21.11-caves", ExportSettings::Edition::Java12111, {
+                {"level.dat", "4d7fa5c62b0ad396e66230c43ef62f8085e29767fff6255e05275165ee6592d1"},
+                {"session.lock", "121bd109d766c8df8316f3924cbb3023e02ae3d4e0fdd3174dd7736eba53ac0f"},
+                {"region/r.0.0.mca", "54b36aeafbfbd8b60217ce8582115e14dc92dcd95e579567cfc4cc9a39c29d39"}}, Pass::Caves},
         };
         int failures = 0;
         int argument = 1;
@@ -86,7 +90,7 @@ int main(int argc, char **argv) {
                 .edition = test.edition, .layout = ExportSettings::Layout::WorldPainter,
                 .subsurface = ExportSettings::Subsurface::Stone, .starterChest = true,
                 .includeResources = test.pass == Pass::Resources,
-                .includeCaverns = test.pass == Pass::Caverns || test.pass == Pass::Chasms || test.pass == Pass::LitCaverns,
+                .includeCaverns = test.pass == Pass::Caverns || test.pass == Pass::Chasms || test.pass == Pass::LitCaverns || test.pass == Pass::Caves,
                 .includeLighting = test.pass == Pass::Lighting || test.pass == Pass::LitCaverns,
                 .scheduleFluids = test.pass == Pass::LitCaverns,
                 .clockMillis = 1700000000000LL};
@@ -106,8 +110,9 @@ int main(int argc, char **argv) {
             if (options.includeCaverns) {
                 input.surfaceSettings = SurfaceSettings{.terrainSeed = 123, .minimumTopDepth = 3, .coverSteepTerrain = true};
                 const bool chasms = test.pass == Pass::Chasms;
-                auto &caveSettings = chasms ? input.chasmSettings : input.cavernSettings;
-                caveSettings = CaveLayerSettings{.minimumY = -58, .maximumY = 49, .minimumIntensity = 6};
+                const bool caves = test.pass == Pass::Caves;
+                auto &caveSettings = chasms ? input.chasmSettings : caves ? input.caveSettings : input.cavernSettings;
+                caveSettings = CaveLayerSettings{.minimumY = -58, .maximumY = 49, .minimumIntensity = quint8(caves ? 2 : 6)};
                 if (test.pass == Pass::LitCaverns) {
                     caveSettings->waterLevel = -30;
                     caveSettings->floodWithLava = true;
@@ -116,7 +121,7 @@ int main(int argc, char **argv) {
                 for (int z = 29; z < 44; ++z) {
                     for (int x = 26; x < 42; ++x) {
                         auto &cell = input.at({x, z});
-                        (chasms ? cell.chasmLevel : cell.cavernLevel) = 15;
+                        (chasms ? cell.chasmLevel : caves ? cell.caveLevel : cell.cavernLevel) = 15;
                     }
                 }
             }
@@ -142,7 +147,7 @@ int main(int argc, char **argv) {
             }
             ++argument;
         }
-        if (!failures) { std::cout << "All fourteen controlled Minecraft exports match the Java reference.\n"; }
+        if (!failures) { std::cout << "All fifteen controlled Minecraft exports match the Java reference.\n"; }
         return failures ? 1 : 0;
     } catch (const std::exception &error) {
         std::cerr << error.what() << '\n';

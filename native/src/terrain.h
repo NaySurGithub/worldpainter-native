@@ -24,7 +24,7 @@ inline constexpr int MaxExtent = 4096;
 enum class Terrain : quint8 { Grass, Sand, Stone, Dirt, Gravel, Snow, Terracotta, Deepslate, Mud, Beach, CoarseDirt, StoneMix, Netherrack, EndStone, Sandstone, Count };
 enum class Biome : quint8 { Plains, Forest, Desert, Ocean, SnowyPlains, Taiga, Badlands, Jungle, Swamp, NetherWastes, TheEnd, Count };
 enum class Layer : quint16 {
-    Trees = 1, Snow = 2, Frost = 4, Sand = 8, Void = 16, Lava = 32, Resources = 64, Caverns = 128, Chasms = 256
+    Trees = 1, Snow = 2, Frost = 4, Sand = 8, Void = 16, Lava = 32, Resources = 64, Caverns = 128, Chasms = 256, Caves = 512
 };
 enum class Tool { Raise, Lower, Smooth, Flatten, Ridge, Erode, Paint, Biome, Layer, Flood, Drain, Pick, Spawn, Pan, Pyramid, RotatedPyramid };
 enum class BrushShape {
@@ -44,6 +44,7 @@ struct Cell {
     quint8 resourceLevel = 0;
     quint8 cavernLevel = 0;
     quint8 chasmLevel = 0;
+    quint8 caveLevel = 0;
     bool hasHiddenHeightSample = false;
     static constexpr qint32 NoRawOverride = std::numeric_limits<qint32>::max();
     qint32 rawHeightOverride = NoRawOverride;
@@ -110,6 +111,7 @@ struct World {
     int heightMapBase = MinY;
     std::optional<CaveLayerSettings> cavernSettings;
     std::optional<CaveLayerSettings> chasmSettings;
+    std::optional<CaveLayerSettings> caveSettings;
 
     qsizetype index(QPoint point) const;
     const Cell &at(QPoint point) const;

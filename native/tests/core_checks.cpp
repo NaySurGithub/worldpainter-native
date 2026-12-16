@@ -22,16 +22,20 @@ int main(int argc, char **argv) {
         using namespace wp;
         const auto arguments = app.arguments();
         if (arguments.size() == 4 && (arguments[1] == "--export-reference-ores" || arguments[1] == "--export-reference-caverns" ||
-                                      arguments[1] == "--export-reference-chasms")) {
+                                      arguments[1] == "--export-reference-chasms" || arguments[1] == "--export-reference-caves")) {
             const auto imported = readLegacyWorld(arguments[2]);
             const bool caverns = arguments[1] == "--export-reference-caverns";
             const bool chasms = arguments[1] == "--export-reference-chasms";
+            const bool caves = arguments[1] == "--export-reference-caves";
             if (caverns) {
                 require(imported.world.cavernSettings && imported.world.cavernSettings->minimumIntensity == 6 &&
                         imported.world.at({28, 30}).cavernLevel == 15, "WorldPainter cavern settings and layer import");
             } else if (chasms) {
                 require(imported.world.chasmSettings && imported.world.chasmSettings->minimumIntensity == 6 &&
                         imported.world.at({28, 30}).chasmLevel == 15, "WorldPainter chasm settings and layer import");
+            } else if (caves) {
+                require(imported.world.caveSettings && imported.world.caveSettings->minimumIntensity == 2 &&
+                        imported.world.at({28, 30}).caveLevel == 15, "WorldPainter cave settings and layer import");
             } else {
                 require(imported.world.surfaceSettings && imported.world.surfaceSettings->deposits.size() >= 4 &&
                         imported.world.at({28, 30}).resourceLevel == 15, "WorldPainter ore settings and layer import");
@@ -41,11 +45,12 @@ int main(int argc, char **argv) {
             writeWorkspace(imported.project(), nativePath);
             const auto world = readProject(nativePath);
             require(world.surfaceSettings == imported.world.surfaceSettings && world.cavernSettings == imported.world.cavernSettings &&
-                    world.chasmSettings == imported.world.chasmSettings && world.cells == imported.world.cells,
+                    world.chasmSettings == imported.world.chasmSettings && world.caveSettings == imported.world.caveSettings &&
+                    world.cells == imported.world.cells,
                     "Native generation settings and layer round trip");
             exportAnvil(world, arguments[3], {.mode = ExportSettings::Mode::Survival, .allowCommands = false,
                 .layout = ExportSettings::Layout::WorldPainter, .subsurface = ExportSettings::Subsurface::Stone,
-                .starterChest = true, .includeResources = !caverns && !chasms, .includeCaverns = caverns || chasms,
+                .starterChest = true, .includeResources = !caverns && !chasms && !caves, .includeCaverns = caverns || chasms || caves,
                 .clockMillis = 1700000000000LL});
             return 0;
         }

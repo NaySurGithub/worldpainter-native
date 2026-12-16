@@ -383,7 +383,7 @@ QWidget *Editor::buildInspector() {
     connect(biome, &QComboBox::currentIndexChanged, this, [this](int i) { canvas_->brush().biome = Biome(i); });
     paintPages_->addWidget(biome);
     auto *layers = new QComboBox;
-    for (auto layer : {Layer::Trees, Layer::Snow, Layer::Frost, Layer::Sand, Layer::Void, Layer::Lava, Layer::Resources, Layer::Caverns, Layer::Chasms}) {
+    for (auto layer : {Layer::Trees, Layer::Snow, Layer::Frost, Layer::Sand, Layer::Void, Layer::Lava, Layer::Resources, Layer::Caverns, Layer::Chasms, Layer::Caves}) {
         layers->addItem(swatch(color(layer)), QString::fromLatin1(name(layer)), int(layer));
     }
     connect(layers, &QComboBox::currentIndexChanged, this, [this, layers](int i) {
@@ -868,7 +868,7 @@ void Editor::exportMinecraft() {
     auto *structures = new QCheckBox("Generate structures beyond painted chunks", &dialog);
     auto *starter = new QCheckBox("Place a starter chest near spawn", &dialog);
     auto *resources = new QCheckBox("Generate underground resources", &dialog);
-    auto *caverns = new QCheckBox("Carve Caverns and Chasms", &dialog);
+    auto *caverns = new QCheckBox("Carve Caverns, Chasms and Caves", &dialog);
     caverns->setChecked(true);
     auto *lighting = new QCheckBox("Calculate skylight and block light", &dialog);
     auto *fluids = new QCheckBox("Schedule water and lava flow", &dialog);

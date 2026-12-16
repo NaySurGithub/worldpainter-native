@@ -142,6 +142,7 @@ quint8 Cell::* intensityField(Layer layer) {
         case Layer::Resources: return &Cell::resourceLevel;
         case Layer::Caverns: return &Cell::cavernLevel;
         case Layer::Chasms: return &Cell::chasmLevel;
+        case Layer::Caves: return &Cell::caveLevel;
         default: return nullptr;
     }
 }
@@ -191,6 +192,7 @@ const char *name(Layer layer) {
         case Layer::Resources: return "Resources";
         case Layer::Caverns: return "Caverns";
         case Layer::Chasms: return "Chasms";
+        case Layer::Caves: return "Caves";
     }
     Q_UNREACHABLE();
 }
@@ -215,6 +217,7 @@ QColor color(Layer layer) {
         case Layer::Resources: return QColor(203, 140, 80);
         case Layer::Caverns: return QColor(191, 131, 213);
         case Layer::Chasms: return QColor(143, 126, 218);
+        case Layer::Caves: return QColor(116, 144, 209);
     }
     Q_UNREACHABLE();
 }
@@ -527,6 +530,7 @@ void Document::resizeWorld(QRect bounds) {
     next.heightMapBase = world_.heightMapBase;
     next.cavernSettings = world_.cavernSettings;
     next.chasmSettings = world_.chasmSettings;
+    next.caveSettings = world_.caveSettings;
     const QRect overlap = bounds.intersected(world_.bounds);
     for (int z = overlap.top(); z <= overlap.bottom(); ++z) {
         for (int x = overlap.left(); x <= overlap.right(); ++x) { next.at({x, z}) = world_.at({x, z}); }
@@ -874,14 +878,15 @@ static void writeWorld(const World &world, QIODevice &file) {
     for (const auto &cell : world.cells) {
         const quint8 presence = cell.present ? 1 : cell.hasHiddenHeightSample ? 2 : 0;
         cells << cell.height << cell.water << quint8(cell.terrain) << quint8(cell.biome) << cell.layers
-              << presence << cell.rawHeightOverride << quint8(cell.resourceLevel | (cell.cavernLevel << 4)) << cell.chasmLevel;
+              << presence << cell.rawHeightOverride << quint8(cell.resourceLevel | (cell.cavernLevel << 4))
+              << quint8(cell.chasmLevel | (cell.caveLevel << 4));
     }
     const auto payload = qCompress(data, 5);
     QDataStream stream(&file);
     stream.setVersion(StreamVersion);
     stream.writeRawData(Magic, 8);
     // Store bounded byte lengths so file input never allocates through QDataStream's container deserializers.
-    stream << quint16(5) << world.seed << qint16(world.seaLevel) << world.bounds << world.spawn << quint16(title.size());
+    stream << quint16(6) << world.seed << qint16(world.seaLevel) << world.bounds << world.spawn << quint16(title.size());
     require(stream.writeRawData(title.constData(), title.size()) == title.size(), file.errorString());
     stream << quint8(world.surfaceSettings.has_value());
     if (world.surfaceSettings) {
@@ -899,7 +904,7 @@ static void writeWorld(const World &world, QIODevice &file) {
         }
     }
     stream << qint32(world.heightMapBase);
-    for (const auto *settings : {&world.cavernSettings, &world.chasmSettings}) {
+    for (const auto *settings : {&world.cavernSettings, &world.chasmSettings, &world.caveSettings}) {
         stream << quint8(settings->has_value());
         if (!*settings) { continue; }
         const auto &caverns = settings->value();
@@ -919,7 +924,7 @@ static World readWorld(QIODevice &file, qint64 length) {
     quint16 version, titleSize;
     qint16 sea;
     stream >> version >> world.seed >> sea >> world.bounds >> world.spawn >> titleSize;
-    require(stream.status() == QDataStream::Ok && version >= 1 && version <= 5, "Unsupported Native project format.");
+    require(stream.status() == QDataStream::Ok && version >= 1 && version <= 6, "Unsupported Native project format.");
     validateBounds(world.bounds);
     require(sea >= MinY && sea <= MaxY && titleSize <= 4096 && world.bounds.contains(world.spawn),
             "Invalid project metadata.");
@@ -962,7 +967,8 @@ static World readWorld(QIODevice &file, qint64 length) {
         require(stream.status() == QDataStream::Ok, "Missing height-map base elevation.");
     }
     if (version >= 5) {
-        for (auto *settings : {&world.cavernSettings, &world.chasmSettings}) {
+        for (auto *settings : {&world.cavernSettings, &world.chasmSettings, &world.caveSettings}) {
+            if (version == 5 && settings == &world.caveSettings) { break; }
             quint8 hasSettings;
             stream >> hasSettings;
             require(stream.status() == QDataStream::Ok && hasSettings <= 1, "Invalid cave layer settings flag.");
@@ -1003,6 +1009,10 @@ static World readWorld(QIODevice &file, qint64 length) {
                 cell.cavernLevel = cell.resourceLevel >> 4;
                 cell.resourceLevel &= 15;
                 cells >> cell.chasmLevel;
+                if (version >= 6) {
+                    cell.caveLevel = cell.chasmLevel >> 4;
+                    cell.chasmLevel &= 15;
+                }
             }
         }
         require(std::isfinite(cell.height) && cell.height >= MinY && cell.height <= MaxY &&
