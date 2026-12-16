@@ -408,11 +408,11 @@ void copySelectionToNewTiles(const QString &source, const QString &destination) 
 
 void checkDripstoneProjects(const QString &source, const QString &authored, const QString &edited, const QString &cleared) {
     using namespace wp;
-    const CaveLayerSettings::DripstonePatch original{{-38, 35}, {650, 0, 2.25f, 11}};
-    const CaveLayerSettings::DripstonePatch replacement{{-30, 25}, {750, 2, 1.75f, 23}};
+    const CaveLayerSettings::Patch original{{-38, 35}, {650, 0, 2.25f, 11}};
+    const CaveLayerSettings::Patch replacement{{-30, 25}, {750, 2, 1.75f, 23}};
     Document document;
     document.replace(flatJavaProject());
-    document.setDripstonePatch(Layer::Chasms, replacement);
+    document.setCavePatch(Layer::Chasms, CavePatchKind::Dripstone, replacement);
     writeJavaProject(document.project(), authored, 1700000000000LL);
     const auto fresh = readLegacyWorld(authored).world;
     require(fresh.chasmSettings && fresh.chasmSettings->dripstone == replacement,
@@ -426,7 +426,7 @@ void checkDripstoneProjects(const QString &source, const QString &authored, cons
     auto expected = *imported.world.cavernSettings;
     expected.dripstone = replacement;
     document.replace(imported.project());
-    document.setDripstonePatch(Layer::Caverns, replacement);
+    document.setCavePatch(Layer::Caverns, CavePatchKind::Dripstone, replacement);
     document.history().undo();
     require(document.world().cavernSettings == imported.world.cavernSettings, "Undo restored the original patch settings");
     document.history().redo();
@@ -437,11 +437,40 @@ void checkDripstoneProjects(const QString &source, const QString &authored, cons
             "Editing a Java patch retained the other cave and terrain data");
 
     document.replace(readable.project());
-    document.setDripstonePatch(Layer::Caverns, std::nullopt);
+    document.setCavePatch(Layer::Caverns, CavePatchKind::Dripstone, std::nullopt);
     expected.dripstone.reset();
     updated = document.project();
     writeLegacyCopy(updated.legacySource, updated, cleared);
     require(readLegacyWorld(cleared).world.cavernSettings == expected, "The Java project retained the cave settings after removing the patch");
+}
+
+void checkLushCaveProjects(const QString &source, const QString &authored, const QString &edited) {
+    using namespace wp;
+    const CaveLayerSettings::Patch original{{12, 39}, {625, 1, 2.0f, 13}};
+    const CaveLayerSettings::Patch replacement{{-21, 31}, {725, 3, 1.5f, 26}};
+    Document document;
+    document.replace(flatJavaProject());
+    document.setCavePatch(Layer::Chasms, CavePatchKind::Lush, replacement);
+    writeJavaProject(document.project(), authored, 1700000000000LL);
+    const auto fresh = readLegacyWorld(authored).world;
+    require(fresh.chasmSettings && fresh.chasmSettings->lush == replacement && !fresh.chasmSettings->dripstone,
+            "The Java authoring path retained the lush cave settings");
+
+    const auto imported = readLegacyWorld(source);
+    require(imported.world.cavernSettings && imported.world.cavernSettings->lush == original &&
+            imported.world.cavernSettings->dripstone.has_value(), "The source project contained both cave patches");
+    auto expected = *imported.world.cavernSettings;
+    expected.lush = replacement;
+    document.replace(imported.project());
+    document.setCavePatch(Layer::Caverns, CavePatchKind::Lush, replacement);
+    document.history().undo();
+    require(document.world().cavernSettings == imported.world.cavernSettings, "Undo restored both cave patch settings");
+    document.history().redo();
+    const auto updated = document.project();
+    writeLegacyCopy(updated.legacySource, updated, edited);
+    const auto readable = readLegacyWorld(edited).world;
+    require(readable.cavernSettings == expected && readable.cells == imported.world.cells,
+            "Editing a lush cave patch retained the other Java cave and terrain data");
 }
 
 void blendSelection(const QString &source, const QString &destination) {
@@ -730,6 +759,16 @@ int main(int argc, char **argv) {
                     QCryptographicHash::hash(created.readAll(), QCryptographicHash::Sha256).toHex() ==
                     "524e14b19744749238347d991094c606ea4b8b0fce281c112660fa85ce80fc72",
                     "Selection copied into a new tile differs from the Java project");
+            return 0;
+        }
+        if (arguments.size() == 5 && arguments[1] == "--edit-lush-cave-projects") {
+            checkLushCaveProjects(arguments[2], arguments[3], arguments[4]);
+            return 0;
+        }
+        if (arguments.size() == 3 && arguments[1] == "--check-lush-cave-projects") {
+            QTemporaryDir directory;
+            require(directory.isValid(), "Could not create a lush cave project directory");
+            checkLushCaveProjects(arguments[2], directory.filePath("authored.world"), directory.filePath("edited.world"));
             return 0;
         }
         if (arguments.size() == 6 && arguments[1] == "--edit-dripstone-projects") {

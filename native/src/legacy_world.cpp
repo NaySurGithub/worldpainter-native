@@ -484,8 +484,10 @@ static std::optional<CaveLayerSettings> caveLayerSettings(const Object &dimensio
                 }
                 if (name->text == "BROWN_MUSHROOM") { settings.mushrooms = range; }
                 if (name->text == "GLOW_LICHEN") { settings.lichen = range; }
-                if (name->text == "DRIPSTONE_CAVE_PATCHES") {
-                    CaveLayerSettings::DripstonePatch patch{range};
+                const bool lush = name->text == "LUSH_CAVE_PATCHES";
+                if (lush || name->text == "DRIPSTONE_CAVE_PATCHES") {
+                    auto patch = defaultCavePatch(lush ? CavePatchKind::Lush : CavePatchKind::Dripstone);
+                    patch.elevations = range;
                     if (noiseSettings) {
                         for (std::size_t j = 1; j < noiseSettings->children.size(); j += 2) {
                             const auto *key = noiseSettings->children[j - 1];
@@ -498,7 +500,7 @@ static std::optional<CaveLayerSettings> caveLayerSettings(const Object &dimensio
                             break;
                         }
                     }
-                    if (patch.valid()) { settings.dripstone = patch; }
+                    if (patch.valid()) { (lush ? settings.lush : settings.dripstone) = patch; }
                 }
             }
         } else if (!decoration) {
@@ -905,7 +907,7 @@ void writeLegacyCopy(QByteArrayView source, const Project &project, const QStrin
     std::vector<JavaNewDimension> newDimensions;
     std::vector<std::tuple<DimensionKey, const SurfaceSettings *, bool>> layerEdits;
     std::vector<std::pair<DimensionKey, const std::optional<AnnotationSettings> *>> annotationEdits;
-    std::vector<std::tuple<DimensionKey, Layer, const CaveLayerSettings *>> dripstoneEdits;
+    std::vector<std::tuple<DimensionKey, Layer, const CaveLayerSettings *, std::array<bool, 2>>> caveEdits;
     std::vector<std::tuple<DimensionKey, const World *, QString, JavaLayerDefinition>> customLayerEdits;
     for (auto it = project.dimensions.cbegin(); it != project.dimensions.cend(); ++it) {
         const auto key = it.key();
@@ -941,12 +943,13 @@ void writeLegacyCopy(QByteArrayView source, const Project &project, const QStrin
                                            const std::optional<CaveLayerSettings> &before) {
             if (current == before) { return; }
             auto remaining = current;
-            if (remaining) { remaining->dripstone.reset(); }
+            if (remaining) { remaining->dripstone.reset(); remaining->lush.reset(); }
             auto original = before;
-            if (original) { original->dripstone.reset(); }
+            if (original) { original->dripstone.reset(); original->lush.reset(); }
             require(current && remaining == original.value_or(defaultCaveSettings(layer)),
                     "Changed cave carving settings cannot be written to this Java dimension yet.");
-            dripstoneEdits.emplace_back(key, layer, &*current);
+            const auto prior = before.value_or(defaultCaveSettings(layer));
+            caveEdits.emplace_back(key, layer, &*current, std::array{current->dripstone != prior.dripstone, current->lush != prior.lush});
             altered = true;
         };
         checkCaveSettings(Layer::Caverns, world.cavernSettings, initial.cavernSettings);
@@ -1180,7 +1183,7 @@ void writeLegacyCopy(QByteArrayView source, const Project &project, const QStrin
         if (removedTiles || !addedTiles.empty()) { deferredMaps.push_back({key, &world, std::move(addedTiles)}); }
     }
     if (!deferred.empty() || !deferredMaps.empty() || !newDimensions.empty() || !materialEdits.empty() ||
-        !layerEdits.empty() || !customLayerEdits.empty() || !annotationEdits.empty() || !dripstoneEdits.empty()) {
+        !layerEdits.empty() || !customLayerEdits.empty() || !annotationEdits.empty() || !caveEdits.empty()) {
         auto graph = java::read(std::move(data));
         const auto *structuralRoot = findWorld(graph);
         const auto structuralDimensions = findDimensions(*structuralRoot);
@@ -1209,10 +1212,12 @@ void writeLegacyCopy(QByteArrayView source, const Project &project, const QStrin
         }
         std::vector<JavaAnnotationEdit> annotations;
         for (const auto &[key, settings] : annotationEdits) { annotations.push_back({structuralDimensions.value(key), settings}); }
-        std::vector<JavaDripstoneEdit> dripstone;
-        for (const auto &[key, layer, settings] : dripstoneEdits) { dripstone.push_back({structuralDimensions.value(key), layer, settings}); }
+        std::vector<JavaCavePatchEdit> cavePatches;
+        for (const auto &[key, layer, settings, changes] : caveEdits) {
+            cavePatches.push_back({structuralDimensions.value(key), layer, settings, changes});
+        }
         patchJavaProject(graph, *structuralRoot, std::move(updates), tileMaps, newDimensions, materialEdits, terrainLayers, customLayers,
-                         annotations, dripstone);
+                         annotations, cavePatches);
         data = java::write(graph);
     }
     const auto compressed = altered ? nbt::zip(data, true) : QByteArray{};

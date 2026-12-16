@@ -908,8 +908,9 @@ QByteArray legacyChunkData(int x, int z, Edition edition, qint64 now, const std:
             }
             sectionTags.push_back(std::move(section));
         } else {
+            // WorldPainter uses its dense MC115AnvilChunk packing for both legacy named-block targets.
             const auto blocks = palette<Block, int(Block::Count)>(states, 4, Type::Compound, true,
-                [&](Block block) { return catalog.state(block, true); }, edition == Edition::Java115);
+                [&](Block block) { return catalog.state(block, true); }, true);
             auto section = ordered({{"BlockStates", blocks.get("data")}, {"Palette", blocks.get("palette")}, {"Y", byte(y)}});
             if (light && !light->sky.isEmpty()) {
                 section.fields.emplace("SkyLight", byteArray(light->sky));
@@ -1405,7 +1406,7 @@ bool solidForFluids(Block block) {
 }
 
 bool decoratesCaves(const CaveLayerSettings &settings, Edition edition) {
-    return settings.mushrooms.has_value() || (edition <= Edition::Java117 && (settings.lichen || settings.dripstone));
+    return settings.mushrooms.has_value() || (edition <= Edition::Java117 && (settings.lichen || settings.dripstone || settings.lush));
 }
 
 struct DripstoneBlocks {
@@ -1431,6 +1432,36 @@ struct DripstoneBlocks {
     }
 };
 
+struct LushCaveBlocks {
+    Block moss, grass, azalea, carpet, blossom;
+    std::array<Block, 2> tallGrass;
+    // The final index distinguishes dry material from its waterlogged or berry-bearing variant.
+    std::array<std::array<std::array<Block, 2>, 2>, 4> smallDripleaf, bigDripleaf;
+    std::array<std::array<Block, 2>, 2> vines;
+
+    explicit LushCaveBlocks(BlockCatalog &catalog)
+        : moss(catalog.add({"minecraft:moss_block"})), grass(catalog.add({"minecraft:grass"})),
+          azalea(catalog.add({"minecraft:flowering_azalea"})), carpet(catalog.add({"minecraft:moss_carpet"})),
+          blossom(catalog.add({"minecraft:spore_blossom"})) {
+        const QStringList directions{"north", "east", "south", "west"};
+        for (int upper = 0; upper < 2; ++upper) {
+            const QString half = upper ? "upper" : "lower";
+            tallGrass[upper] = catalog.add({"minecraft:tall_grass", {{"half", half}}});
+            for (int wet = 0; wet < 2; ++wet) {
+                const QString flag = wet ? "true" : "false";
+                vines[upper][wet] = catalog.add({upper ? "minecraft:cave_vines" : "minecraft:cave_vines_plant", {{"berries", flag}}});
+                for (int direction = 0; direction < directions.size(); ++direction) {
+                    const auto &facing = directions[direction];
+                    smallDripleaf[direction][upper][wet] = catalog.add({"minecraft:small_dripleaf",
+                        {{"facing", facing}, {"half", half}, {"waterlogged", flag}}});
+                    bigDripleaf[direction][upper][wet] = catalog.add({upper ? "minecraft:big_dripleaf" : "minecraft:big_dripleaf_stem",
+                        {{"facing", facing}, {"waterlogged", flag}}});
+                }
+            }
+        }
+    }
+};
+
 bool isPointedDripstone(Block block, const BlockCatalog &catalog) {
     return block >= Block::Count && catalog.material(block).id == u"minecraft:pointed_dripstone";
 }
@@ -1453,19 +1484,30 @@ struct CaveDecoration {
     const SurfacePattern &surface;
     const CaveLayerSettings &settings;
     const DripstoneBlocks *dripstone;
+    const LushCaveBlocks *lush;
+    JavaRandom &plantVariants;
     Edition edition;
     int minimumY, maximumY;
-    PerlinNoise noise;
+    PerlinNoise dripstoneNoise, lushNoise;
 
     CaveDecoration(const World &world, const SurfacePattern &surface, const CaveLayerSettings &settings, Edition edition,
-                   int minimumY, int maximumY, const DripstoneBlocks *dripstone)
-        : world(world), surface(surface), settings(settings), dripstone(settings.dripstone ? dripstone : nullptr), edition(edition),
-          minimumY(minimumY), maximumY(maximumY),
-          noise(qint64(quint64(world.surfaceSettings ? world.surfaceSettings->terrainSeed : world.seed) + 2)) {}
+                   int minimumY, int maximumY, const DripstoneBlocks *dripstone, const LushCaveBlocks *lush, JavaRandom &plantVariants)
+        : world(world), surface(surface), settings(settings), dripstone(settings.dripstone ? dripstone : nullptr),
+          lush(settings.lush ? lush : nullptr), plantVariants(plantVariants), edition(edition), minimumY(minimumY), maximumY(maximumY),
+          dripstoneNoise(qint64(quint64(world.surfaceSettings ? world.surfaceSettings->terrainSeed : world.seed) + 2)),
+          lushNoise(qint64(quint64(world.surfaceSettings ? world.surfaceSettings->terrainSeed : world.seed) + 1)) {}
 
     bool isDripstonePatch(int x, int z, int y) const {
-        if (!dripstone || !settings.dripstone->elevations.contains(y)) { return false; }
-        const auto &config = settings.dripstone->noise;
+        return dripstone && isPatch(*settings.dripstone, dripstoneNoise, x, z, y, 675);
+    }
+
+    bool isLushPatch(int x, int z, int y) const {
+        return lush && isPatch(*settings.lush, lushNoise, x, z, y, 600);
+    }
+
+    static bool isPatch(const CaveLayerSettings::Patch &patch, const PerlinNoise &noise, int x, int z, int y, double threshold) {
+        if (!patch.elevations.contains(y)) { return false; }
+        const auto &config = patch.noise;
         constexpr double largeBlobs = 65.537f;
         const double scale = config.scale / 5.f;
         const int octaves = config.roughness + 1;
@@ -1475,7 +1517,7 @@ struct CaveDecoration {
             sample += noise.sample(x / largeBlobs / scale * frequency, z / largeBlobs / scale * frequency,
                                    (y * 2.0) / largeBlobs / scale * frequency);
         }
-        return (sample / octaves + 0.5) * (config.range * 2) >= 675;
+        return (sample / octaves + 0.5) * (config.range * 2) >= threshold;
     }
 
     int firstDecoratedY() const { return minimumY + int(!surface.bottomless()); }
@@ -1537,13 +1579,79 @@ void renderDripstone(RenderCache &chunks, QPoint point, int y, int direction, in
     }
 }
 
+template <class Plant>
+void placeCavePlant(RenderCache &chunks, QPoint point, int y, int height, int direction, const CaveDecoration &decoration, Plant plant) {
+    if (direction > 0 && y + height - 1 > decoration.maximumY) { return; }
+    const auto &catalog = decoration.surface.catalog();
+    const int terrain = decoration.world.contains(point) ? int(std::floor(decoration.world.at(point).height + 0.5))
+                                                        : std::numeric_limits<int>::min();
+    for (int i = 0; i < height; ++i) {
+        const int level = y + i * direction;
+        auto *existing = blockForEditing(chunks, point.x(), point.y(), level);
+        const bool wet = existing && catalog.containsWater(*existing);
+        const auto material = plant(i, wet);
+        if (!existing || (direction > 0 && level < decoration.firstDecoratedY())) { continue; }
+        if ((direction < 0 || level > terrain) && !catalog.info(*existing).veryInsubstantial) { continue; }
+        if (!catalog.info(material).veryInsubstantial || !wet || catalog.containsWater(material) || catalog.empty(material)) {
+            *existing = material;
+        }
+    }
+}
+
+void coverCaveBlock(RenderCache &chunks, QPoint point, int y, Block material) {
+    if (auto *block = blockForEditing(chunks, point.x(), point.y(), y)) { *block = material; }
+}
+
+void growLushFloor(RenderCache &chunks, QPoint point, int y, bool wet, int space, const CaveDecoration &decoration, JavaRandom &random) {
+    const auto &plants = *decoration.lush;
+    if (y > decoration.firstDecoratedY()) { coverCaveBlock(chunks, point, y - 1, plants.moss); }
+    if (wet) {
+        const int choice = random.nextInt(10);
+        if (choice < 2 && space > 1) {
+            const int facing = decoration.plantVariants.nextInt(4);
+            placeCavePlant(chunks, point, y, 2, 1, decoration, [&](int level, bool water) { return plants.smallDripleaf[facing][level][water]; });
+        } else if (choice >= 2 && choice < 4 && space > 2) {
+            const int height = random.nextInt(std::min(5, space - 2)) + 3;
+            const int facing = decoration.plantVariants.nextInt(4);
+            placeCavePlant(chunks, point, y, height, 1, decoration,
+                [&](int level, bool water) { return plants.bigDripleaf[facing][level == height - 1][water]; });
+        }
+        return;
+    }
+    const int choice = random.nextInt(20);
+    const auto single = [&](Block material) {
+        placeCavePlant(chunks, point, y, 1, 1, decoration, [material](int, bool) { return material; });
+    };
+    if (choice < 3) { single(plants.grass); }
+    else if (choice < 6 && space > 1) {
+        placeCavePlant(chunks, point, y, 2, 1, decoration, [&](int level, bool) { return plants.tallGrass[level]; });
+    } else if (choice == 6) { single(plants.azalea); }
+    else if (choice >= 7 && choice <= 9) { single(plants.carpet); }
+}
+
+void growLushRoof(RenderCache &chunks, QPoint point, int y, bool wet, int drySpace, const CaveDecoration &decoration, JavaRandom &random) {
+    const auto &plants = *decoration.lush;
+    if (y < decoration.maximumY) { coverCaveBlock(chunks, point, y + 1, plants.moss); }
+    if (wet) { return; }
+    const int choice = random.nextInt(50);
+    if (choice < 5) {
+        const int height = random.nextInt(std::min(5, drySpace)) + 1;
+        placeCavePlant(chunks, point, y, height, -1, decoration, [&](int level, bool) {
+            const bool berries = decoration.plantVariants.nextInt(4) == 0;
+            return plants.vines[level == height - 1][berries];
+        });
+    } else if (choice == 5) {
+        placeCavePlant(chunks, point, y, 1, 1, decoration, [&](int, bool) { return plants.blossom; });
+    }
+}
+
 void decorateCaveBlock(RenderCache &chunks, int x, int z, int y, const CaveDecoration &decoration, JavaRandom &random) {
     if (y < decoration.firstDecoratedY() || y > decoration.maximumY) { return; }
     auto *block = blockForEditing(chunks, x, z, y);
     if (!block) { return; }
     const QPoint point(x, z);
-    const bool dripstone = decoration.isDripstonePatch(x, z, y);
-    if (dripstone) { setCaveBiome(chunks, point, y, decoration, Biome::DripstoneCaves); }
+    const bool dripstone = decoration.isDripstonePatch(x, z, y), lush = decoration.isLushPatch(x, z, y);
+    if (dripstone || lush) { setCaveBiome(chunks, point, y, decoration, lush ? Biome::LushCaves : Biome::DripstoneCaves); }
 
     const auto &catalog = decoration.surface.catalog();
     const bool wet = isWaterBlock(*block, catalog);
@@ -1562,7 +1670,7 @@ void decorateCaveBlock(RenderCache &chunks, int x, int z, int y, const CaveDecor
             return;
         }
         if (lichen && random.nextInt(250) == 0) { setLichen(Block::LichenDown); return; }
-        if (dripstone) {
+        if (dripstone || lush) {
             int depth = wet ? 0 : 1, space = 1;
             for (int dy = 1; dy < 7 && y + dy <= decoration.maximumY; ++dy) {
                 const auto neighbor = blockAt(chunks, x, z, y + dy);
@@ -1570,7 +1678,7 @@ void decorateCaveBlock(RenderCache &chunks, int x, int z, int y, const CaveDecor
                 else if (!catalog.empty(neighbor)) { break; }
                 ++space;
             }
-            if (depth <= 2 && random.nextInt(4) == 0 && decoration.world.contains(point)) {
+            if (dripstone && depth <= 2 && random.nextInt(4) == 0 && decoration.world.contains(point)) {
                 const int surface = int(std::floor(decoration.world.at(point).height + 0.5));
                 for (int height = y + 1; height <= surface; ++height) {
                     const auto candidate = blockAt(chunks, x, z, height);
@@ -1581,36 +1689,48 @@ void decorateCaveBlock(RenderCache &chunks, int x, int z, int y, const CaveDecor
                     if (!catalog.info(candidate).veryInsubstantial) { break; }
                 }
             }
+            if (lush) { growLushFloor(chunks, point, y, wet, space, decoration, random); }
         }
     }
     if (y < decoration.maximumY) {
         const auto roof = blockAt(chunks, x, z, y + 1);
         if (supportsDecoration(roof)) {
             if (lichen && random.nextInt(250) == 0) { setLichen(Block::LichenUp); return; }
-            if (dripstone && supportsDripstone(roof, catalog) && random.nextInt(4) == 0) {
-                int space = 1;
+            const bool growDripstone = dripstone && supportsDripstone(roof, catalog) && random.nextInt(4) == 0;
+            if (growDripstone || lush) {
+                int space = 1, drySpace = wet ? 0 : 1;
                 for (int dy = 1; dy < 7 && y - dy >= decoration.minimumY; ++dy) {
                     const auto neighbor = blockAt(chunks, x, z, y - dy);
                     if (!catalog.empty(neighbor) && !isWaterBlock(neighbor, catalog)) { break; }
+                    if (drySpace && catalog.empty(neighbor)) { ++drySpace; }
                     ++space;
                 }
-                renderDripstone(chunks, point, y, -1, random.nextInt(std::min(5, space)) + 1, decoration, random);
+                if (growDripstone) {
+                    renderDripstone(chunks, point, y, -1, random.nextInt(std::min(5, space)) + 1, decoration, random);
+                }
+                if (lush) { growLushRoof(chunks, point, y, wet, drySpace, decoration, random); }
             }
         }
     }
-    if (!lichen) { return; }
-    std::array<Block, 4> walls;
+    if (!lichen && !lush) { return; }
+    constexpr std::array offsets{QPoint(0, -1), QPoint(0, 1), QPoint(1, 0), QPoint(-1, 0)};
+    constexpr std::array faces{Block::LichenNorth, Block::LichenSouth, Block::LichenEast, Block::LichenWest};
+    std::array<int, 4> walls;
     int count = 0;
-    if (supportsDecoration(blockAt(chunks, x, z - 1, y))) { walls[count++] = Block::LichenNorth; }
-    if (supportsDecoration(blockAt(chunks, x, z + 1, y))) { walls[count++] = Block::LichenSouth; }
-    if (supportsDecoration(blockAt(chunks, x + 1, z, y))) { walls[count++] = Block::LichenEast; }
-    if (supportsDecoration(blockAt(chunks, x - 1, z, y))) { walls[count++] = Block::LichenWest; }
-    if (count && random.nextInt(250) == 0) { setLichen(walls[random.nextInt(count)]); }
+    for (std::size_t index = 0; index < offsets.size(); ++index) {
+        const auto wall = point + offsets[index];
+        if (supportsDecoration(blockAt(chunks, wall.x(), wall.y(), y))) { walls[count++] = int(index); }
+    }
+    if (lichen && count && random.nextInt(250) == 0) { setLichen(faces[walls[random.nextInt(count)]]); }
+    if (lush) {
+        for (int i = 0; i < count; ++i) { coverCaveBlock(chunks, point + offsets[walls[i]], y, decoration.lush->moss); }
+    }
 }
 
 void decorateCaveLayer(RenderCache &chunks, const World &world, const SurfacePattern &pattern, QRect area, Layer layer,
-                       const CaveLayerSettings &settings, Edition edition, int firstY, int lastY, const DripstoneBlocks *dripstone) {
-    const CaveDecoration decoration(world, pattern, settings, edition, firstY, lastY, dripstone);
+                       const CaveLayerSettings &settings, Edition edition, int firstY, int lastY, const DripstoneBlocks *dripstone,
+                       const LushCaveBlocks *lush, JavaRandom &plantVariants) {
+    const CaveDecoration decoration(world, pattern, settings, edition, firstY, lastY, dripstone, lush, plantVariants);
     const QRect span = area.intersected(world.bounds);
     if (span.isEmpty()) { return; }
     JavaRandom random(qint64(quint64(world.surfaceSettings ? world.surfaceSettings->terrainSeed : world.seed) + 38));
@@ -1640,6 +1760,46 @@ void decorateCaveLayer(RenderCache &chunks, const World &world, const SurfacePat
                         }
                     }
                 }
+            }
+        }
+    }
+}
+
+void validateCavePlants(RenderCache &chunks, QRect area, const LushCaveBlocks &plants, const BlockCatalog &catalog) {
+    static const QStringList grassSupport{"grass_block", "dirt", "coarse_dirt", "podzol", "farmland", "rooted_dirt", "moss_block", "mud"};
+    static const QStringList mushroomSupport{"grass_block", "dirt", "podzol", "coarse_dirt", "mycelium", "stone", "granite", "diorite", "andesite"};
+    const auto allowedGround = [&](Block block, const QStringList &names) {
+        const auto ground = block < Block::Count ? id(blocks[int(block)]) : catalog.material(block).id;
+        return !ground.startsWith("minecraft:") || names.contains(ground.sliced(10));
+    };
+    for (auto &[position, chunk] : chunks) {
+        const QPoint origin(position.first * ChunkSize, position.second * ChunkSize);
+        if (!area.contains(origin)) { continue; }
+        const int minimum = chunk.firstSection * ChunkSize;
+        const int maximum = minimum + int(chunk.blocks.size()) * ChunkSize;
+        const auto block = [&](int column, int y) -> Block & {
+            return chunk.blocks[(y - minimum) / ChunkSize][(y & 15) * ChunkColumns + column];
+        };
+        for (int column = 0; column < ChunkColumns; ++column) {
+            Block below = Block::Air;
+            for (int y = minimum; y < maximum; ++y) {
+                auto &current = block(column, y);
+                if (current == Block::BrownMushroom && !allowedGround(below, mushroomSupport)) {
+                    current = Block::Air;
+                } else if ((current == plants.grass || current == plants.tallGrass[0]) && !allowedGround(below, grassSupport)) {
+                    current = Block::Air;
+                } else if (current >= Block::Count) {
+                    const auto &state = catalog.material(current);
+                    if (state.id == u"minecraft:tall_grass" || state.id == u"minecraft:small_dripleaf") {
+                        const bool upper = state.properties.value("half") == "upper";
+                        const auto partner = upper ? below : y + 1 < maximum ? block(column, y + 1) : Block::Air;
+                        if (partner < Block::Count || catalog.material(partner).id != state.id ||
+                            catalog.material(partner).properties.value("half") != (upper ? "lower" : "upper")) {
+                            current = catalog.containsWater(current) ? Block::Water : Block::Air;
+                        }
+                    }
+                }
+                below = current;
             }
         }
     }
@@ -3034,6 +3194,13 @@ static void exportDimension(const World &world, const World *ceiling, const QDir
         dripstone.emplace(catalog);
     }
     const auto *dripstoneBlocks = dripstone ? &*dripstone : nullptr;
+    std::optional<LushCaveBlocks> lush;
+    if (settings.edition <= Edition::Java117 &&
+        ((decorateTunnels && caves.lush) || (decorateCaverns && caverns.lush) || (decorateChasms && chasms.lush))) {
+        lush.emplace(catalog);
+    }
+    const auto *lushBlocks = lush ? &*lush : nullptr;
+    JavaRandom plantVariants(world.surfaceSettings ? world.surfaceSettings->terrainSeed : world.seed);
     const bool fluids = settings.scheduleFluids && !usesOldBuildHeight(settings.edition);
     const bool cacheRegion = fluids || tunnels || decorateCaverns || decorateChasms;
     for (const auto [rz, rx] : regions) {
@@ -3068,15 +3235,16 @@ static void exportDimension(const World &world, const World *ceiling, const QDir
             const auto area = core.adjusted(-16, -16, 16, 16);
             TunnelCuts cuts;
             if (tunnels) { carveTunnels(cache, world, pattern, core, minY, maxY, caves, decorateTunnels ? &cuts : nullptr); }
-            if (decorateCaverns) { decorateCaveLayer(cache, world, pattern, area, Layer::Caverns, caverns, settings.edition, minY, maxY, dripstoneBlocks); }
-            if (decorateChasms) { decorateCaveLayer(cache, world, pattern, area, Layer::Chasms, chasms, settings.edition, minY, maxY, dripstoneBlocks); }
+            if (decorateCaverns) { decorateCaveLayer(cache, world, pattern, area, Layer::Caverns, caverns, settings.edition, minY, maxY, dripstoneBlocks, lushBlocks, plantVariants); }
+            if (decorateChasms) { decorateCaveLayer(cache, world, pattern, area, Layer::Chasms, chasms, settings.edition, minY, maxY, dripstoneBlocks, lushBlocks, plantVariants); }
             if (decorateTunnels) {
                 const auto seed = quint64(world.surfaceSettings ? world.surfaceSettings->terrainSeed : world.seed);
                 JavaRandom random(qint64((seed + quint64(core.x())) & quint64(65537 + core.y())));
-                const CaveDecoration decoration(world, pattern, caves, settings.edition, minY, maxY, dripstoneBlocks);
+                const CaveDecoration decoration(world, pattern, caves, settings.edition, minY, maxY, dripstoneBlocks, lushBlocks, plantVariants);
                 for (const auto &[y, z, x] : cuts) { decorateCaveBlock(cache, x, z, y, decoration, random); }
             }
             for (auto &[position, chunk] : cache) { addFeatures(chunk, position.first, position.second); }
+            if (lush) { validateCavePlants(cache, core, *lush, catalog); }
             if (fluids) { scheduleFluidUpdates(cache, QRect(QPoint(minX, minZ), QPoint(maxX, maxZ)), fluidRandom); }
         }
         std::optional<LightVolume> regionLighting;

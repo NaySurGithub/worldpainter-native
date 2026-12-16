@@ -41,7 +41,7 @@ On Linux or Windows, use the same CMake configure and build steps with `CMAKE_PR
 - Import standalone Ground Cover and Underground Pockets `.layer` presets from either layer dialog, the **File** menu, or by dropping the files on the editor. Export a selected layer from its dialog. Presets carry the material, layer settings, icon, and map paint pattern.
 - **Edit → Underground biome** sets the biome beneath the terrain's top layer. The surface keeps its painted or automatic biome.
 - **Carve Caverns, Chasms and Caves** applies the painted layers with the depth limits and intensity from an imported Java project. The editor supports painting these layers and keeping their settings in a native project.
-- **Decorate caves** uses the saved settings for mushrooms, glow lichen, and dripstone patches. Glow lichen and dripstone are available from Minecraft 1.17 onward and can be waterlogged. Dripstone patches also set the underground biome where the terrain cover allows it. **Edit → Dripstone patches** controls elevation and patch noise separately for Caverns, Chasms, and Caves. Native workspaces and Java projects retain these settings.
+- **Decorate caves** uses the saved settings for mushrooms, glow lichen, lush caves, and dripstone. Glow lichen and both patch types are available from Minecraft 1.17 onward. The patches set underground biomes where the terrain cover allows it. **Edit → Cave patches** controls elevation and noise separately for Caverns, Chasms, and Caves. Native workspaces and Java projects retain these settings.
 - **Calculate skylight and block light** works across all nine format targets. Lighting propagates between neighboring chunks and uses the selected format's water attenuation and light storage. **Schedule water and lava flow** writes ticks for exposed sources in the 1.18 or later formats.
 - The **Frost** layer freezes surface water and places snow with the thickness mode stored in the project. Exports using WorldPainter encoding choose frozen or snowy biomes from Frost coverage where no explicit biome has been painted.
 - **File → Merge terrain into a Minecraft copy** edits existing chunks in a separate Java 1.18 or later save. It transfers elevation, terrain, fluids, and biomes where they differ. Unedited region files are copied byte for byte. The original save stays available.
@@ -131,6 +131,10 @@ for version in '' 17; do
   java -Djava.awt.headless=true -Duser.home="$ref" -cp '/path/to/worldpainter/lib/*' \
     native/reference/ExportReference.java "controlledDripstone$version" "$ref/dripstone$version"
 done
+for version in '' Mixed17 Lit; do
+  java -Djava.awt.headless=true -Duser.home="$ref" -cp '/path/to/worldpainter/lib/*' \
+    native/reference/ExportReference.java "controlledLush$version" "$ref/lush$version"
+done
 native/build/terrain_parity "$ref/tiles"
 native/build/export_parity "$ref/exports/Controlled Flat" "$ref/exports26/Controlled Flat" \
   "$ref/ores/Controlled Flat" "$ref/caverns/Controlled Flat" "$ref/chasms/Controlled Flat" \
@@ -148,7 +152,8 @@ native/build/export_parity "$ref/exports/Controlled Flat" "$ref/exports26/Contro
   "$ref/decorWet/Controlled Flat" "$ref/subStoneMix/Controlled Flat" "$ref/subStoneMix12/Controlled Flat" \
   "$ref/subSandstoneSubsurface/Controlled Flat" "$ref/readOnly/Controlled Flat" "$ref/undergroundBiome/Controlled Flat" \
   "$ref/light12/Controlled Flat" "$ref/light15/Controlled Flat" "$ref/light17/Controlled Flat" "$ref/lightRegion/Controlled Flat" "$ref/lightMaterials/Controlled Flat" \
-  "$ref/dripstone/Controlled Flat" "$ref/dripstone17/Controlled Flat"
+  "$ref/dripstone/Controlled Flat" "$ref/dripstone17/Controlled Flat" \
+  "$ref/lush/Controlled Flat" "$ref/lushMixed17/Controlled Flat" "$ref/lushLit/Controlled Flat"
 native/build/height_map_parity "$ref/heightmaps"
 java -Djava.awt.headless=true -Duser.home="$ref" -cp '/path/to/worldpainter/lib/*' \
   native/reference/ProjectReference.java flat "$ref/reference.world"
@@ -178,7 +183,7 @@ for factory in flat noise; do
 done
 ```
 
-Seven terrain fixtures compare fixed-point elevations, water levels, terrain IDs, and relevant layer data. They include a Master dimension filling exterior terrain and a missing detail chunk. Thirteen brush and selection fixtures cover 12 shapes, raise and lower, smoothing and flattening, erosion, water and lava fills, the sponge, water and lava river strokes, connected paint fills, mountain, both pyramids, painting and erasing layers, filtered height edits, and copying overlapping selections. They include negative coordinates, pressure, and multiple ticks. Forty-eight controlled Minecraft exports compare all files in each save. The fixtures cover all nine format targets, resource settings, subsurface materials, underground biomes, all three cave carving layers, cave mushrooms and glow lichen including waterlogged lichen and block light, scheduled lava ticks, skylight and lava light in McRegion and legacy Anvil, lighting through custom stairs and waterlogged blocks, dripstone and its cave biome, an inverted ceiling, Frost, selected tiles, read-only chunks, and finite and endless dimension borders. The fixtures fix the clock and the lava tick fixture also fixes Java's random seed. The border fixtures disable fluid scheduling. Stone Mix uses a deterministic native sequence for its transition near Y=0, where Java shares a random generator between export regions.
+Seven terrain fixtures compare fixed-point elevations, water levels, terrain IDs, and relevant layer data. They include a Master dimension filling exterior terrain and a missing detail chunk. Thirteen brush and selection fixtures cover 12 shapes, raise and lower, smoothing and flattening, erosion, water and lava fills, the sponge, water and lava river strokes, connected paint fills, mountain, both pyramids, painting and erasing layers, filtered height edits, and copying overlapping selections. They include negative coordinates, pressure, and multiple ticks. Fifty-one controlled Minecraft exports compare all files in each save. The fixtures cover all nine format targets, resource settings, subsurface materials, underground biomes, all three cave carving layers, cave mushrooms and glow lichen including waterlogged lichen and block light, scheduled lava ticks, skylight and lava light in McRegion and legacy Anvil, lighting through custom stairs and waterlogged blocks, dripstone, lush cave plants, cave biomes, and glow berry light, an inverted ceiling, Frost, selected tiles, read-only chunks, and finite and endless dimension borders. The fixtures fix the clock. The lava tick fixture fixes Java's fluid random seed. Lush cave fixtures seed Java's separate plant generator with the terrain seed, which the native exporter uses for reproducible dripleaf orientation and glow berries. The border fixtures disable fluid scheduling. Stone Mix uses a deterministic native sequence for its transition near Y=0, where Java shares a random generator between export regions.
 
 Eight height-map export fixtures compare the complete PNG or TIFF bytes, including missing tiles, negative tile coordinates, hidden chunks, and a legacy project with a different build-height baseline. Two height-map import fixtures compare raw heights, water, terrain IDs, and void flags after PNG or 32-bit TIFF import. The official portable distribution's TIFF writer throws when asked to write 32-bit floating-point pixels. The native editor currently offers the integer sample formats for export.
 
@@ -264,6 +269,17 @@ for mode in authored edited cleared; do
 done
 ```
 
+The `lush_cave_projects` test also checks that editing a lush patch preserves the existing dripstone settings. To verify the authored and edited files in Java WorldPainter, run:
+
+```sh
+native/build/worldpainter_checks --edit-lush-cave-projects native/tests/fixtures/lush-caves-1.17.world \
+  "$ref/lush-authored.world" "$ref/lush-edited.world"
+for mode in authored edited; do
+  java -Djava.awt.headless=true -Duser.home="$ref" -cp '/path/to/worldpainter/lib/*' \
+    native/reference/ProjectReference.java check-lush-cave-project "$ref/lush-$mode.world" "$mode"
+done
+```
+
 ## Remaining parity work
 
-General export still needs lush cave features, detailed terrain and object placement, leaf processing, and broader fluid post-processing. Java project creation still needs more tile factory types and custom layers beyond Ground Cover and Underground Pockets. Resizing an imported project reuses supported constant and noise factories, including composed height maps and SimpleTheme height filters. Unsupported factories and themes currently use native hill generation for new terrain. The native editor uses a fixed random seed for feathered layers because the Java application's random state is external to the saved project. Historical Java projects can add dimensions after conversion to a modern `.world` in Java WorldPainter. Native Snow cover and Sand cover layers still require `.wpnative`. Cave floor export and secondary layer interactions on ceilings remain incomplete. Master export supports a combined 4096-block extent per axis and uses edge elevations when it cannot reconstruct a project's tile factory. Other gaps include full Minecraft merge behavior, additional brush and paint modes, WorldPainter scripting and plugin migration, and native coverage for the full import and export settings. For 1.21.11 or 26.1, select **Use WorldPainter terrain-only encoding** in the export dialog to use the tested Minecraft codec. The other targets always use that codec.
+General export still needs detailed terrain and object placement, leaf processing, and broader fluid post-processing. Java project creation still needs more tile factory types and custom layers beyond Ground Cover and Underground Pockets. Resizing an imported project reuses supported constant and noise factories, including composed height maps and SimpleTheme height filters. Unsupported factories and themes currently use native hill generation for new terrain. The native editor uses a fixed random seed for feathered layers because the Java application's random state is external to the saved project. Historical Java projects can add dimensions after conversion to a modern `.world` in Java WorldPainter. Native Snow cover and Sand cover layers still require `.wpnative`. Cave floor export and secondary layer interactions on ceilings remain incomplete. Master export supports a combined 4096-block extent per axis and uses edge elevations when it cannot reconstruct a project's tile factory. Other gaps include full Minecraft merge behavior, additional brush and paint modes, WorldPainter scripting and plugin migration, and native coverage for the full import and export settings. For 1.21.11 or 26.1, select **Use WorldPainter terrain-only encoding** in the export dialog to use the tested Minecraft codec. The other targets always use that codec.

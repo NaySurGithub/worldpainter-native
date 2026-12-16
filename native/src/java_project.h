@@ -84,10 +84,11 @@ struct JavaAnnotationEdit {
     const std::optional<AnnotationSettings> *settings;
 };
 
-struct JavaDripstoneEdit {
+struct JavaCavePatchEdit {
     const java::Object *dimension;
     Layer layer;
     const CaveLayerSettings *settings;
+    std::array<bool, 2> changes;
 };
 
 using JavaLayerDefinition = std::variant<std::optional<GroundCoverSettings>, std::optional<UndergroundPockets>>;
@@ -104,6 +105,6 @@ void patchJavaProject(java::Stream &graph, const java::Object &root, std::vector
                       const std::vector<JavaCustomTerrainEdit> &materials,
                       const std::vector<JavaTerrainLayerEdit> &terrainLayers,
                       const std::vector<JavaCustomLayerEdit> &customLayers, const std::vector<JavaAnnotationEdit> &annotations,
-                      const std::vector<JavaDripstoneEdit> &dripstone);
+                      const std::vector<JavaCavePatchEdit> &cavePatches);
 
 } // namespace wp

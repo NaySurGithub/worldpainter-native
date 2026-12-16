@@ -662,18 +662,24 @@ private:
             const auto &range = key->text == "BROWN_MUSHROOM" ? settings.mushrooms : settings.lichen;
             if (range) { addDecoration(key, *range); }
         }
-        if (settings.dripstone) {
-            const auto &patch = *settings.dripstone;
-            if (!patch.valid()) { throw std::runtime_error("Invalid dripstone patch settings."); }
-            const auto &noiseSettings = field(type("dripstoneSettings"), "noiseSettingsMap");
-            const auto *key = noiseSettings.children.at(0);
-            auto &noise = clone(*noiseSettings.children.at(1));
-            noise.scalars["range"] = patch.noise.range;
-            noise.scalars["roughness"] = patch.noise.roughness;
-            noise.scalars["scale"] = std::bit_cast<quint32>(patch.noise.scale);
-            noise.scalars["seed"] = patch.noise.seed;
-            decoration.fields["noiseSettingsMap"] = &hashMap(noiseSettings, {{key, &noise}});
-            addDecoration(key, patch.elevations);
+        if (settings.dripstone || settings.lush) {
+            Entries noises;
+            const auto addPatch = [&](const std::optional<CaveLayerSettings::Patch> &patch, const QString &prototype) {
+                if (!patch) { return; }
+                if (!patch->valid()) { throw std::runtime_error("Invalid cave patch settings."); }
+                const auto &noiseSettings = field(type(prototype), "noiseSettingsMap");
+                const auto *key = noiseSettings.children.at(0);
+                auto &noise = clone(*noiseSettings.children.at(1));
+                noise.scalars["range"] = patch->noise.range;
+                noise.scalars["roughness"] = patch->noise.roughness;
+                noise.scalars["scale"] = std::bit_cast<quint32>(patch->noise.scale);
+                noise.scalars["seed"] = patch->noise.seed;
+                noises.emplace_back(key, &noise);
+                addDecoration(key, patch->elevations);
+            };
+            addPatch(settings.dripstone, "dripstoneSettings");
+            addPatch(settings.lush, "lushCaveSettings");
+            decoration.fields["noiseSettingsMap"] = &hashMap(field(type("dripstoneSettings"), "noiseSettingsMap"), std::move(noises));
         }
         decoration.fields["enabledDecorations"] = &hashMap(enabled, std::move(entries));
         result.fields["decorationSettings"] = &decoration;
@@ -1184,7 +1190,7 @@ public:
         }
     }
 
-    void setDripstone(const JavaDripstoneEdit &update) {
+    void setCavePatches(const JavaCavePatchEdit &update) {
         const auto layerName = QString::fromLatin1(name(update.layer));
         auto &map = edit(field(*update.dimension, "layerSettings"));
         auto entries = mapEntries(map);
@@ -1210,7 +1216,7 @@ public:
             return;
         }
         auto &decoration = edit(*prior);
-        const auto dripstone = [](const auto &item) { return item.first && item.first->text == u"DRIPSTONE_CAVE_PATCHES"; };
+        static constexpr std::array kinds{u"DRIPSTONE_CAVE_PATCHES", u"LUSH_CAVE_PATCHES"};
         for (const char *name : {"enabledDecorations", "noiseSettingsMap"}) {
             const auto &desiredMap = field(desiredDecoration, name);
             const auto *priorMap = decoration.get(name);
@@ -1221,16 +1227,18 @@ public:
             auto &target = edit(*priorMap);
             auto settings = mapEntries(target);
             const auto desiredEntries = mapEntries(desiredMap);
-            const auto incoming = std::find_if(desiredEntries.cbegin(), desiredEntries.cend(), dripstone);
-            const auto existing = std::find_if(settings.begin(), settings.end(), dripstone);
-            if (incoming != desiredEntries.cend()) {
-                const auto *value = transplant(incoming->second);
-                if (existing != settings.end()) { existing->second = value; }
-                else { settings.emplace_back(transplant(incoming->first), value); }
-            } else if (existing != settings.end()) {
-                settings.erase(existing);
-            } else {
-                continue;
+            for (std::size_t i = 0; i < kinds.size(); ++i) {
+                if (!update.changes[i]) { continue; }
+                const auto key = [&](const auto &item) { return item.first && item.first->text == kinds[i]; };
+                const auto incoming = std::find_if(desiredEntries.cbegin(), desiredEntries.cend(), key);
+                const auto existing = std::find_if(settings.begin(), settings.end(), key);
+                if (incoming != desiredEntries.cend()) {
+                    const auto *value = transplant(incoming->second);
+                    if (existing != settings.end()) { existing->second = value; }
+                    else { settings.emplace_back(transplant(incoming->first), value); }
+                } else if (existing != settings.end()) {
+                    settings.erase(existing);
+                }
             }
             setHashMap(target, std::move(settings));
         }
@@ -1514,7 +1522,7 @@ void patchJavaProject(java::Stream &graph, const java::Object &root, std::vector
                       const std::vector<JavaTileMapEdit> &tileMaps, const std::vector<JavaNewDimension> &dimensions,
                       const std::vector<JavaCustomTerrainEdit> &materials,
                       const std::vector<JavaTerrainLayerEdit> &terrainLayers, const std::vector<JavaCustomLayerEdit> &customLayers,
-                      const std::vector<JavaAnnotationEdit> &annotations, const std::vector<JavaDripstoneEdit> &dripstone) {
+                      const std::vector<JavaAnnotationEdit> &annotations, const std::vector<JavaCavePatchEdit> &cavePatches) {
     ProjectEditor editor(graph);
     for (const auto &layer : customLayers) { editor.updateCustomLayer(layer); }
     for (auto &buffer : buffers) { editor.put(std::move(buffer)); }
@@ -1522,7 +1530,7 @@ void patchJavaProject(java::Stream &graph, const java::Object &root, std::vector
     editor.addDimensions(root, dimensions);
     for (const auto &layers : terrainLayers) { editor.setTerrainLayers(layers); }
     for (const auto &layer : annotations) { editor.setAnnotations(layer); }
-    for (const auto &layer : dripstone) { editor.setDripstone(layer); }
+    for (const auto &layer : cavePatches) { editor.setCavePatches(layer); }
     editor.updateCustomTerrain(root, materials);
 }
 

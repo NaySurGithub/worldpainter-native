@@ -591,7 +591,7 @@ class CaveSettingsCommand : public QUndoCommand {
 public:
     using Field = std::optional<CaveLayerSettings> World::*;
     CaveSettingsCommand(Document &document, Field field, CaveLayerSettings settings)
-        : QUndoCommand("Edit dripstone patches"), document_(document), dimension_(document.active_), field_(field), alternate_(std::move(settings)) {}
+        : QUndoCommand("Edit cave patches"), document_(document), dimension_(document.active_), field_(field), alternate_(std::move(settings)) {}
     void undo() override { std::swap(document_.worldFor(dimension_).*field_, alternate_); }
     void redo() override { undo(); }
 
@@ -877,9 +877,15 @@ CaveLayerSettings defaultCaveSettings(Layer layer) {
                              .lichen = CaveLayerSettings::ElevationRange{}};
 }
 
-void Document::setDripstonePatch(Layer layer, std::optional<CaveLayerSettings::DripstonePatch> patch) {
+CaveLayerSettings::Patch defaultCavePatch(CavePatchKind kind) {
+    CaveLayerSettings::Patch patch;
+    if (kind == CavePatchKind::Lush) { patch.noise.seed = 0; }
+    return patch;
+}
+
+void Document::setCavePatch(Layer layer, CavePatchKind kind, std::optional<CaveLayerSettings::Patch> patch) {
     endStroke();
-    require(!patch || patch->valid(), "Invalid dripstone patch settings.");
+    require(!patch || patch->valid(), "Invalid cave patch settings.");
     CaveSettingsCommand::Field field;
     switch (layer) {
         case Layer::Caverns: field = &World::cavernSettings; break;
@@ -889,8 +895,9 @@ void Document::setDripstonePatch(Layer layer, std::optional<CaveLayerSettings::D
     }
     const auto &previous = world_.*field;
     auto settings = previous.value_or(defaultCaveSettings(layer));
-    if (patch == settings.dripstone) { return; }
-    settings.dripstone = std::move(patch);
+    auto &current = kind == CavePatchKind::Dripstone ? settings.dripstone : settings.lush;
+    if (patch == current) { return; }
+    current = std::move(patch);
     history_.push(new CaveSettingsCommand(*this, field, std::move(settings)));
 }
 
@@ -1974,7 +1981,7 @@ void writeHeightMap(const World &world, const QString &path) {
     require(file.commit(), file.errorString());
 }
 
-bool CaveLayerSettings::DripstonePatch::valid() const {
+bool CaveLayerSettings::Patch::valid() const {
     return elevations.bottom <= elevations.top && noise.range >= 0 && noise.range <= std::numeric_limits<int>::max() / 2 &&
            noise.roughness >= 0 && noise.roughness <= 9 && std::isfinite(noise.scale) && noise.scale / 5.f > 0;
 }
@@ -1984,7 +1991,10 @@ static void writeWorld(const World &world, QIODevice &file) {
     const auto title = world.name.toUtf8();
     require(title.size() <= 4096, "Project name is too long.");
     const std::array caves{&world.cavernSettings, &world.chasmSettings, &world.caveSettings};
-    const bool cavePatches = std::any_of(caves.cbegin(), caves.cend(), [](const auto *settings) {
+    const bool lushPatches = std::any_of(caves.cbegin(), caves.cend(), [](const auto *settings) {
+        return *settings && settings->value().lush.has_value();
+    });
+    const bool cavePatches = lushPatches || std::any_of(caves.cbegin(), caves.cend(), [](const auto *settings) {
         return *settings && settings->value().dripstone.has_value();
     });
     const bool annotations = cavePatches || world.annotationSettings || std::any_of(world.cells.cbegin(), world.cells.cend(), [](const auto &cell) {
@@ -2013,7 +2023,7 @@ static void writeWorld(const World &world, QIODevice &file) {
     // Store bounded byte lengths so file input never allocates through QDataStream's container deserializers.
     const quint8 anchors = world.surfaceSettings ?
         quint8(world.surfaceSettings->topLayersFollowTerrain) | (quint8(world.surfaceSettings->subsurfaceLayersFollowTerrain) << 1) : 0;
-    const quint16 version = cavePatches ? 22 : annotations ? 21 : !world.undergroundPockets.isEmpty() ? 20 : !world.groundCover.isEmpty() ? 19
+    const quint16 version = lushPatches ? 23 : cavePatches ? 22 : annotations ? 21 : !world.undergroundPockets.isEmpty() ? 20 : !world.groundCover.isEmpty() ? 19
         : !world.customTerrain.isEmpty() || anchors ? 18 : world.tileFactory ? 17 : 16;
     stream << version << world.seed << qint16(world.seaLevel) << world.bounds << world.spawn << quint16(title.size());
     require(stream.writeRawData(title.constData(), title.size()) == title.size(), file.errorString());
@@ -2108,14 +2118,17 @@ static void writeWorld(const World &world, QIODevice &file) {
         }
     }
     if (version >= 22) {
+        const auto writePatch = [&](const std::optional<CaveLayerSettings::Patch> &patch) {
+            stream << quint8(patch.has_value());
+            if (!patch) { return; }
+            require(patch->valid(), "Invalid cave patch settings.");
+            stream << qint32(patch->elevations.bottom) << qint32(patch->elevations.top) << patch->noise.seed
+                   << qint32(patch->noise.range) << qint32(patch->noise.roughness) << double(patch->noise.scale);
+        };
         for (const auto *settings : caves) {
             if (!*settings) { continue; }
-            const auto &dripstone = settings->value().dripstone;
-            stream << quint8(dripstone.has_value());
-            if (!dripstone) { continue; }
-            require(dripstone->valid(), "Invalid dripstone patch settings.");
-            stream << qint32(dripstone->elevations.bottom) << qint32(dripstone->elevations.top) << dripstone->noise.seed
-                   << qint32(dripstone->noise.range) << qint32(dripstone->noise.roughness) << double(dripstone->noise.scale);
+            writePatch(settings->value().dripstone);
+            if (version >= 23) { writePatch(settings->value().lush); }
         }
     }
     require(file.write(payload) == payload.size() && stream.status() == QDataStream::Ok, file.errorString());
@@ -2130,7 +2143,7 @@ static World readWorld(QIODevice &file, qint64 length) {
     quint16 version, titleSize;
     qint16 sea;
     stream >> version >> world.seed >> sea >> world.bounds >> world.spawn >> titleSize;
-    require(stream.status() == QDataStream::Ok && version >= 1 && version <= 22, "Unsupported Native project format.");
+    require(stream.status() == QDataStream::Ok && version >= 1 && version <= 23, "Unsupported Native project format.");
     validateBounds(world.bounds);
     require(sea >= MinY && sea <= MaxY && titleSize <= 4096 && world.bounds.contains(world.spawn),
             "Invalid project metadata.");
@@ -2349,17 +2362,21 @@ static World readWorld(QIODevice &file, qint64 length) {
         }
     }
     if (version >= 22) {
-        for (auto *settings : {&world.cavernSettings, &world.chasmSettings, &world.caveSettings}) {
-            if (!*settings) { continue; }
+        const auto readPatch = [&](std::optional<CaveLayerSettings::Patch> &setting) {
             quint8 enabled;
             stream >> enabled;
-            require(stream.status() == QDataStream::Ok && enabled <= 1, "Invalid dripstone patch flag.");
-            if (!enabled) { continue; }
-            auto &patch = settings->value().dripstone.emplace();
+            require(stream.status() == QDataStream::Ok && enabled <= 1, "Invalid cave patch flag.");
+            if (!enabled) { return; }
+            auto &patch = setting.emplace();
             double scale;
             stream >> patch.elevations.bottom >> patch.elevations.top >> patch.noise.seed >> patch.noise.range >> patch.noise.roughness >> scale;
             patch.noise.scale = float(scale);
-            require(stream.status() == QDataStream::Ok && patch.valid(), "Invalid dripstone patch settings.");
+            require(stream.status() == QDataStream::Ok && patch.valid(), "Invalid cave patch settings.");
+        };
+        for (auto *settings : {&world.cavernSettings, &world.chasmSettings, &world.caveSettings}) {
+            if (!*settings) { continue; }
+            readPatch(settings->value().dripstone);
+            if (version >= 23) { readPatch(settings->value().lush); }
         }
     }
     const int cellBytes = version == 1 ? FirstCellBytes : version == 2 ? SecondCellBytes : version < 5 ? ResourceCellBytes

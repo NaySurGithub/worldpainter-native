@@ -40,7 +40,7 @@ private slots:
     void paintAnnotations();
     void placeText();
     void paintConnectedFill();
-    void editDripstonePatches();
+    void editCavePatches();
 };
 
 void DesktopChecks::paintUndoAndOpenMcp() {
@@ -449,13 +449,13 @@ void DesktopChecks::paintAnnotations() {
     QVERIFY(std::none_of(document->world().cells.cbegin(), document->world().cells.cend(), [](const auto &cell) { return cell.annotation != 0; }));
 }
 
-void DesktopChecks::editDripstonePatches() {
+void DesktopChecks::editCavePatches() {
     using namespace wp;
     Editor editor;
     editor.show();
     QVERIFY(QTest::qWaitForWindowExposed(&editor));
     auto *document = editor.findChild<Document *>();
-    auto *action = editor.findChild<QAction *>("DripstonePatchesAction");
+    auto *action = editor.findChild<QAction *>("CavePatchesAction");
     QVERIFY(document && action);
     QTimer watchdog;
     watchdog.setSingleShot(true);
@@ -464,24 +464,26 @@ void DesktopChecks::editDripstonePatches() {
     });
     watchdog.start(3000);
     QTimer::singleShot(0, &editor, [&] {
-        auto *dialog = editor.findChild<QDialog *>("DripstonePatchesDialog");
+        auto *dialog = editor.findChild<QDialog *>("CavePatchesDialog");
         QVERIFY(dialog);
-        auto *enabled = dialog->findChild<QCheckBox *>("DripstoneEnabled");
-        auto *layer = dialog->findChild<QComboBox *>("DripstoneLayer");
-        auto *range = dialog->findChild<QSpinBox *>("DripstoneNoiseRange");
-        QVERIFY(enabled && layer && range);
+        auto *enabled = dialog->findChild<QCheckBox *>("CavePatchEnabled");
+        auto *layer = dialog->findChild<QComboBox *>("CavePatchLayer");
+        auto *range = dialog->findChild<QSpinBox *>("CavePatchNoiseRange");
+        auto *kind = dialog->findChild<QComboBox *>("CavePatchKind");
+        QVERIFY(enabled && layer && range && kind);
         enabled->setChecked(true);
         range->setValue(720);
         layer->setCurrentIndex(1);
+        kind->setCurrentIndex(1);
         enabled->setChecked(true);
         dialog->findChild<QDialogButtonBox *>()->button(QDialogButtonBox::Ok)->click();
     });
     action->trigger();
     watchdog.stop();
     QVERIFY(document->world().cavernSettings && document->world().cavernSettings->dripstone);
-    QVERIFY(document->world().chasmSettings && document->world().chasmSettings->dripstone);
+    QVERIFY(document->world().chasmSettings && document->world().chasmSettings->lush);
     QCOMPARE(document->world().cavernSettings->dripstone->noise.range, 720);
-    QCOMPARE(document->world().chasmSettings->dripstone->noise.range, 500);
+    QCOMPARE(document->world().chasmSettings->lush->noise.range, 500);
     QCOMPARE(document->history().count(), 1);
     document->history().undo();
     QVERIFY(!document->world().cavernSettings && !document->world().chasmSettings);

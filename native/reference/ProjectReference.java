@@ -460,6 +460,7 @@ public final class ProjectReference {
         types.put("annotationSettings", new AnnotationsSettings());
         types.put("decorationSettings", new CaveDecorationSettings());
         types.put("dripstoneSettings", new CaveDecorationSettings(false, false, false, true));
+        types.put("lushCaveSettings", new CaveDecorationSettings(false, false, true, false));
         types.put("decorationRange", new int[]{0, 0});
         types.put("integer", Integer.valueOf(175));
         types.put("terrain", Terrain.values());
@@ -599,6 +600,28 @@ public final class ProjectReference {
                 if (settings.isEnabled(CaveDecorationSettings.Decoration.GLOW_LICHEN) != authored
                         || settings.isEnabled(CaveDecorationSettings.Decoration.BROWN_MUSHROOM) != authored) {
                     throw new IllegalStateException("Other cave decorations changed during the dripstone edit");
+                }
+            }
+            case "check-lush-cave-project" -> {
+                final var surface = load(args[1]).getDimension(Dimension.Anchor.NORMAL_DETAIL);
+                final var authored = args[2].equals("authored");
+                final var settings = authored
+                        ? ((ChasmsSettings) surface.getLayerSettings(Chasms.INSTANCE)).getCaveDecorationSettings()
+                        : ((CavernsSettings) surface.getLayerSettings(Caverns.INSTANCE)).getCaveDecorationSettings();
+                final var key = CaveDecorationSettings.Decoration.LUSH_CAVE_PATCHES;
+                if (!settings.isEnabledAt(key, -21) || settings.isEnabledAt(key, 32)
+                        || settings.isEnabled(CaveDecorationSettings.Decoration.DRIPSTONE_CAVE_PATCHES) == authored) {
+                    throw new IllegalStateException("The saved lush cave elevations or companion dripstone patch changed");
+                }
+                final var noiseField = CaveDecorationSettings.class.getDeclaredField("noiseSettingsMap");
+                noiseField.setAccessible(true);
+                final var noise = (NoiseSettings) ((Map<?, ?>) noiseField.get(settings)).get(key);
+                if (noise == null || noise.getRange() != 725 || noise.getRoughness() != 3 || noise.getScale() != 1.5f || noise.getSeed() != 26) {
+                    throw new IllegalStateException("The saved lush cave noise settings changed");
+                }
+                if (!settings.isEnabled(CaveDecorationSettings.Decoration.GLOW_LICHEN)
+                        || !settings.isEnabled(CaveDecorationSettings.Decoration.BROWN_MUSHROOM)) {
+                    throw new IllegalStateException("Other cave decorations changed during the lush cave edit");
                 }
             }
             case "ground-cover-presets" -> groundCoverPresets(args[1]);

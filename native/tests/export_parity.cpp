@@ -21,7 +21,7 @@ int main(int argc, char **argv) {
         World world{.name = "Controlled Flat", .seed = 123, .seaLevel = MinY, .bounds = bounds, .spawn = {64, 64}};
         world.cells.fill(Cell{.height = 58, .terrain = Terrain::Stone}, 128 * 128);
         struct Fixture { const char *path; const char *sha256; };
-        enum class Pass { Terrain, Resources, Caverns, Chasms, Lighting, LegacyLighting, MaterialLighting, Dripstone, LitCaverns, Caves, Ceiling, Frost, FrozenLake, Selection };
+        enum class Pass { Terrain, Resources, Caverns, Chasms, Lighting, LegacyLighting, MaterialLighting, Dripstone, Lush, LitLush, LitCaverns, Caves, Ceiling, Frost, FrozenLake, Selection };
         using Border = DimensionEdges::Border;
         using Boundary = DimensionEdges::Boundary;
         struct Case {
@@ -256,6 +256,18 @@ int main(int argc, char **argv) {
                 {"level.dat", "ddc24eca50512c7cfb463d218dd0cd80dbdb979efe4d682002a2eb4811cd9ab6"},
                 {"session.lock", "121bd109d766c8df8316f3924cbb3023e02ae3d4e0fdd3174dd7736eba53ac0f"},
                 {"region/r.0.0.mca", "28101419599dbe6650dee4fb1c28b651dd0d0fa10870ffe8f6bcec819c1d1f54"}}, Pass::Dripstone},
+            {"1.21.11-lush", ExportSettings::Edition::Java12111, {
+                {"level.dat", "4d7fa5c62b0ad396e66230c43ef62f8085e29767fff6255e05275165ee6592d1"},
+                {"session.lock", "121bd109d766c8df8316f3924cbb3023e02ae3d4e0fdd3174dd7736eba53ac0f"},
+                {"region/r.0.0.mca", "63c71d9b7229c70de600e9933c9324206b73b68350fdae48d1dcd371121287c3"}}, Pass::Lush},
+            {"1.17-lush-and-dripstone", ExportSettings::Edition::Java117, {
+                {"level.dat", "ddc24eca50512c7cfb463d218dd0cd80dbdb979efe4d682002a2eb4811cd9ab6"},
+                {"session.lock", "121bd109d766c8df8316f3924cbb3023e02ae3d4e0fdd3174dd7736eba53ac0f"},
+                {"region/r.0.0.mca", "86ae2317497edcf5313312c02ea0822a4af453de9e83235d38d1b31867635022"}}, Pass::Lush},
+            {"1.21.11-lush-with-lighting", ExportSettings::Edition::Java12111, {
+                {"level.dat", "4d7fa5c62b0ad396e66230c43ef62f8085e29767fff6255e05275165ee6592d1"},
+                {"session.lock", "121bd109d766c8df8316f3924cbb3023e02ae3d4e0fdd3174dd7736eba53ac0f"},
+                {"region/r.0.0.mca", "a7eed521b103487e706d5d0d0ae81bf7544446849163f32d385c389be13c6f21"}}, Pass::LitLush},
         };
         int failures = 0;
         int argument = 1;
@@ -266,9 +278,9 @@ int main(int argc, char **argv) {
                 .subsurface = test.subsurface ? ExportSettings::Subsurface::Project : ExportSettings::Subsurface::Stone, .starterChest = true,
                 .includeResources = test.pass == Pass::Resources,
                 .includeCaverns = test.pass == Pass::Caverns || test.pass == Pass::Chasms || test.pass == Pass::LitCaverns ||
-                    test.pass == Pass::Caves || test.pass == Pass::Dripstone,
+                    test.pass == Pass::Caves || test.pass == Pass::Dripstone || test.pass == Pass::Lush || test.pass == Pass::LitLush,
                 .includeLighting = test.pass == Pass::Lighting || test.pass == Pass::LegacyLighting ||
-                    test.pass == Pass::MaterialLighting || test.pass == Pass::LitCaverns || test.waterlogged,
+                    test.pass == Pass::MaterialLighting || test.pass == Pass::LitCaverns || test.pass == Pass::LitLush || test.waterlogged,
                 .scheduleFluids = test.pass == Pass::LitCaverns,
                 .selectedOverworldTiles = test.pass == Pass::Selection ? std::optional<QRect>(QRect(1, 0, 1, 1)) : std::nullopt,
                 .clockMillis = 1700000000000LL};
@@ -444,11 +456,18 @@ int main(int argc, char **argv) {
                     for (int x = 72; x < 96; ++x) { input.at({x, z}).height = 86; }
                 }
             }
-            if (test.pass == Pass::Dripstone) {
+            if (test.pass == Pass::Dripstone || test.pass == Pass::Lush || test.pass == Pass::LitLush) {
                 const bool legacy = test.edition == ExportSettings::Edition::Java117;
-                const CaveLayerSettings::DripstonePatch patch{{legacy ? 7 : -38, legacy ? 44 : 35}, {650, 0, 2.25f, 11}};
-                input.cavernSettings = CaveLayerSettings{.minimumY = legacy ? 5 : -58, .maximumY = 49,
-                    .waterLevel = legacy ? 18 : -30, .minimumIntensity = 10, .dripstone = patch};
+                const bool lush = test.pass != Pass::Dripstone;
+                const bool mixed = lush && legacy;
+                const CaveLayerSettings::Patch dripstonePatch{{legacy ? 7 : -38, legacy ? 44 : 35}, {650, 0, 2.25f, 11}};
+                const CaveLayerSettings::Patch lushPatch{{legacy ? 12 : -36, legacy ? 39 : 42}, {625, 1, 2, 13}};
+                const CaveLayerSettings settings{.minimumY = legacy ? 5 : -58, .maximumY = 49, .waterLevel = legacy ? 18 : -30,
+                    .minimumIntensity = 10, .mushrooms = mixed ? std::optional(CaveLayerSettings::ElevationRange{}) : std::nullopt,
+                    .lichen = mixed ? std::optional(CaveLayerSettings::ElevationRange{}) : std::nullopt,
+                    .dripstone = !lush || mixed ? std::optional(dripstonePatch) : std::nullopt,
+                    .lush = lush ? std::optional(lushPatch) : std::nullopt};
+                input.cavernSettings = settings;
                 if (argc > argument) {
                     const QFileInfo save(QString::fromLocal8Bit(argv[argument]));
                     input = readLegacyWorld(save.dir().filePath(save.fileName() + ".world")).world;
@@ -456,8 +475,8 @@ int main(int argc, char **argv) {
                 const auto project = path + ".wpnative";
                 writeProject(input, project);
                 input = readProject(project);
-                if (!input.cavernSettings || input.cavernSettings->dripstone != patch) {
-                    throw std::runtime_error("Dripstone settings changed during project import or native persistence.");
+                if (input.cavernSettings != settings) {
+                    throw std::runtime_error("Cave patch settings changed during project import or native persistence.");
                 }
             }
             if (test.pass == Pass::Frost) {

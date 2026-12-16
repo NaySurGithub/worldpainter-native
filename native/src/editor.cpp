@@ -636,7 +636,7 @@ void Editor::buildMenus() {
         document_.setAnnotationSettings(std::move(settings));
     });
     edit->addAction("Underground biome…", this, &Editor::editUndergroundBiome);
-    edit->addAction("Dripstone patches…", this, &Editor::editDripstonePatches)->setObjectName("DripstonePatchesAction");
+    edit->addAction("Cave patches…", this, &Editor::editCavePatches)->setObjectName("CavePatchesAction");
     edit->addAction("Add dimension…", this, &Editor::newDimension);
     auto *selection = menuBar()->addMenu("&Selection");
     selection->addAction("Select all", QKeySequence::SelectAll, this, [this] { document_.setSelection(true); });
@@ -1803,36 +1803,43 @@ void Editor::editUndergroundBiome() {
     }
 }
 
-void Editor::editDripstonePatches() {
+void Editor::editCavePatches() {
     if (busy_) { return; }
-    using Patch = CaveLayerSettings::DripstonePatch;
+    using Patch = CaveLayerSettings::Patch;
     constexpr std::array layers{Layer::Caverns, Layer::Chasms, Layer::Caves};
     constexpr std::array fields{&World::cavernSettings, &World::chasmSettings, &World::caveSettings};
-    std::array<std::optional<Patch>, layers.size()> original;
+    constexpr std::array kinds{CavePatchKind::Dripstone, CavePatchKind::Lush};
+    std::array<std::optional<Patch>, layers.size() * kinds.size()> original;
     for (std::size_t i = 0; i < fields.size(); ++i) {
         const auto &settings = document_.world().*fields[i];
-        if (settings) { original[i] = settings->dripstone; }
+        if (settings) {
+            original[i * kinds.size()] = settings->dripstone;
+            original[i * kinds.size() + 1] = settings->lush;
+        }
     }
     auto patches = original;
     QDialog dialog(this);
-    dialog.setObjectName("DripstonePatchesDialog");
-    auto *layout = form(dialog, "Dripstone patches");
+    dialog.setObjectName("CavePatchesDialog");
+    auto *layout = form(dialog, "Cave patches");
     auto *layer = new QComboBox(&dialog);
-    layer->setObjectName("DripstoneLayer");
+    layer->setObjectName("CavePatchLayer");
     for (const auto option : layers) { layer->addItem(QString::fromLatin1(name(option))); }
     const auto brushLayer = std::find(layers.cbegin(), layers.cend(), canvas_->brush().layer);
-    int current = brushLayer == layers.cend() ? 0 : int(brushLayer - layers.cbegin());
-    layer->setCurrentIndex(current);
-    auto *enabled = new QCheckBox("Generate dripstone patches", &dialog);
-    enabled->setObjectName("DripstoneEnabled");
+    layer->setCurrentIndex(brushLayer == layers.cend() ? 0 : int(brushLayer - layers.cbegin()));
+    auto *kind = new QComboBox(&dialog);
+    kind->setObjectName("CavePatchKind");
+    kind->addItems({"Dripstone", "Lush cave"});
+    int current = layer->currentIndex() * int(kinds.size());
+    auto *enabled = new QCheckBox("Generate patches", &dialog);
+    enabled->setObjectName("CavePatchEnabled");
     auto *limit = new QCheckBox("Limit elevation", &dialog);
     auto *bottom = integer(std::numeric_limits<int>::min(), std::numeric_limits<int>::max(), MinY, &dialog);
     auto *top = integer(std::numeric_limits<int>::min(), std::numeric_limits<int>::max(), MaxY, &dialog);
     auto *range = integer(0, std::numeric_limits<int>::max() / 2, 500, &dialog);
-    range->setObjectName("DripstoneNoiseRange");
+    range->setObjectName("CavePatchNoiseRange");
     auto *roughness = integer(0, 9, 1, &dialog);
     auto *scale = new QLineEdit(&dialog);
-    scale->setObjectName("DripstoneNoiseScale");
+    scale->setObjectName("CavePatchNoiseScale");
     const auto updateControls = [&] {
         limit->setEnabled(enabled->isChecked());
         bottom->setEnabled(enabled->isChecked() && limit->isChecked());
@@ -1842,7 +1849,7 @@ void Editor::editDripstonePatches() {
         scale->setEnabled(enabled->isChecked());
     };
     const auto loadPatch = [&] {
-        const auto patch = patches[current].value_or(Patch{});
+        const auto patch = patches[current].value_or(defaultCavePatch(kinds[current % int(kinds.size())]));
         enabled->setChecked(patches[current].has_value());
         const bool bounded = patch.elevations != CaveLayerSettings::ElevationRange{};
         limit->setChecked(bounded);
@@ -1855,7 +1862,7 @@ void Editor::editDripstonePatches() {
     };
     const auto storePatch = [&] {
         if (!enabled->isChecked()) { patches[current].reset(); return; }
-        auto patch = patches[current].value_or(Patch{});
+        auto patch = patches[current].value_or(defaultCavePatch(kinds[current % int(kinds.size())]));
         patch.elevations = limit->isChecked() ? CaveLayerSettings::ElevationRange{bottom->value(), top->value()}
                                               : CaveLayerSettings::ElevationRange{};
         patch.noise.range = range->value();
@@ -1865,12 +1872,15 @@ void Editor::editDripstonePatches() {
     };
     connect(enabled, &QCheckBox::toggled, &dialog, updateControls);
     connect(limit, &QCheckBox::toggled, &dialog, updateControls);
-    connect(layer, &QComboBox::currentIndexChanged, &dialog, [&](int index) {
+    const auto selectPatch = [&] {
         storePatch();
-        current = index;
+        current = layer->currentIndex() * int(kinds.size()) + kind->currentIndex();
         loadPatch();
-    });
+    };
+    connect(layer, &QComboBox::currentIndexChanged, &dialog, selectPatch);
+    connect(kind, &QComboBox::currentIndexChanged, &dialog, selectPatch);
     layout->addRow("Cave layer", layer);
+    layout->addRow("Patch type", kind);
     layout->addRow(enabled);
     layout->addRow(limit);
     layout->addRow("Minimum elevation", bottom);
@@ -1886,8 +1896,10 @@ void Editor::editDripstonePatches() {
         showError("Enter a positive noise scale and an elevation range with the minimum at or below the maximum.");
         return;
     }
-    document_.history().beginMacro("Edit dripstone patches");
-    for (std::size_t i = 0; i < fields.size(); ++i) { document_.setDripstonePatch(layers[i], patches[i]); }
+    document_.history().beginMacro("Edit cave patches");
+    for (std::size_t i = 0; i < patches.size(); ++i) {
+        document_.setCavePatch(layers[i / kinds.size()], kinds[i % kinds.size()], patches[i]);
+    }
     document_.history().endMacro();
 }
 

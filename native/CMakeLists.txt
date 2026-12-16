@@ -72,6 +72,8 @@ if(BUILD_TESTING)
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/annotations-1.12.world")
     add_test(NAME dripstone_projects COMMAND worldpainter_checks --check-dripstone-projects
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/dripstone.world")
+    add_test(NAME lush_cave_projects COMMAND worldpainter_checks --check-lush-cave-projects
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/lush-caves-1.17.world")
     add_test(NAME selection_new_tiles_parity COMMAND worldpainter_checks --check-selection-new-tiles
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/selection-new-tile.world")
     add_test(NAME selection_blending_parity COMMAND worldpainter_checks --check-blend-selection

@@ -245,6 +245,8 @@ bool groundCoverOrder(const GroundCoverSettings &a, const GroundCoverSettings &b
 QString groundCoverDescription(const GroundCoverSettings &settings);
 QString undergroundPocketsDescription(const UndergroundPockets &settings);
 
+enum class CavePatchKind { Dripstone, Lush };
+
 struct CaveLayerSettings {
     struct ElevationRange {
         int bottom = std::numeric_limits<int>::min();
@@ -252,11 +254,11 @@ struct CaveLayerSettings {
         bool contains(int y) const { return y >= bottom && y <= top; }
         bool operator==(const ElevationRange &) const = default;
     };
-    struct DripstonePatch {
+    struct Patch {
         ElevationRange elevations;
         CustomTerrain::Variation noise{500, 1, 2.5f, 1};
         bool valid() const;
-        bool operator==(const DripstonePatch &) const = default;
+        bool operator==(const Patch &) const = default;
     };
     int minimumY = std::numeric_limits<int>::min();
     int maximumY = std::numeric_limits<int>::max();
@@ -268,11 +270,13 @@ struct CaveLayerSettings {
     bool glassCeiling = false;
     std::optional<ElevationRange> mushrooms;
     std::optional<ElevationRange> lichen;
-    std::optional<DripstonePatch> dripstone;
+    std::optional<Patch> dripstone;
+    std::optional<Patch> lush;
     bool operator==(const CaveLayerSettings &) const = default;
 };
 
 CaveLayerSettings defaultCaveSettings(Layer layer);
+CaveLayerSettings::Patch defaultCavePatch(CavePatchKind kind);
 
 struct FrostSettings {
     enum class Mode : quint8 { Flat, Random, Smooth, SmoothEverywhere };
@@ -410,7 +414,7 @@ public:
     void setOverlays(QVector<MapOverlay> overlays, bool visible);
     void setDimensionEdges(DimensionEdges edges);
     void setUndergroundBiome(std::optional<Biome> biome);
-    void setDripstonePatch(Layer layer, std::optional<CaveLayerSettings::DripstonePatch> patch);
+    void setCavePatch(Layer layer, CavePatchKind kind, std::optional<CaveLayerSettings::Patch> patch);
     void setTerrainLayers(std::optional<Terrain> subsurface, bool topFollowsTerrain, bool subsurfaceFollowsTerrain);
     void setCustomTerrain(Terrain slot, std::optional<CustomTerrain> definition);
     void setGroundCover(QString id, std::optional<GroundCoverSettings> settings);
