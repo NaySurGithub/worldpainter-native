@@ -137,7 +137,7 @@ public final class ExportReference {
             case "controlledEndlessWater15" -> DefaultPlugin.JAVA_ANVIL_1_15;
             case "controlledEndlessVoid12" -> DefaultPlugin.JAVA_ANVIL;
             case "controlledEndlessVoidRegion" -> DefaultPlugin.JAVA_MCREGION;
-            case "controlledStoneMix12", "controlledCustom12", "controlledGroundCover12", "controlledPockets12", "controlledAnnotations12", "controlledPlants12" -> DefaultPlugin.JAVA_ANVIL;
+            case "controlledStoneMix12", "controlledCustom12", "controlledGroundCover12", "controlledPockets12", "controlledAnnotations12", "controlledPlants12", "controlledObjects12" -> DefaultPlugin.JAVA_ANVIL;
             default -> DefaultPlugin.JAVA_ANVIL_1_21_11;
         };
         Configuration.setInstance(new Configuration());
@@ -713,6 +713,66 @@ public final class ExportReference {
             final var plantRandom = org.pepsoft.worldpainter.layers.plants.Plants.class.getDeclaredField("RANDOM");
             plantRandom.setAccessible(true);
             ((java.util.Random) plantRandom.get(null)).setSeed(surface.getSeed());
+        }
+        if (args[0].startsWith("controlledObjects")) {
+            surface.setLayerSettings(Resources.INSTANCE, null);
+            world.setCreateGoodiesChest(false);
+            final var objects = Path.of(System.getProperty("wp.objects", "tests/fixtures/objects"));
+            final var candelabra = org.pepsoft.worldpainter.layers.bo2.Bo2Object.load(objects.resolve("candelabra.bo2").toFile());
+            final var holly = org.pepsoft.worldpainter.layers.bo2.Bo2Object.load(objects.resolve("holly.bo2").toFile());
+            final var cedar = org.pepsoft.worldpainter.layers.bo2.Bo2Object.load(objects.resolve("cedar.bo2").toFile());
+            final var palm = org.pepsoft.worldpainter.layers.bo2.Bo2Object.load(objects.resolve("piassaba.bo2").toFile());
+            final var lantern = org.pepsoft.worldpainter.layers.bo2.Bo2Object.load(objects.resolve("candelabra.bo2").toFile());
+            for (final var object : List.of(candelabra, holly, cedar, palm, lantern)) {
+                object.setAttribute(org.pepsoft.worldpainter.objects.WPObject.ATTRIBUTE_FILE, null);
+            }
+            lantern.setName("Floating candelabra");
+            holly.setAttribute(org.pepsoft.worldpainter.objects.WPObject.ATTRIBUTE_FREQUENCY, 50);
+            holly.setAttribute(org.pepsoft.worldpainter.objects.WPObject.ATTRIBUTE_LEAF_DECAY_MODE, org.pepsoft.worldpainter.objects.WPObject.LEAF_DECAY_OFF);
+            holly.setAttribute(org.pepsoft.worldpainter.objects.WPObject.ATTRIBUTE_RANDOM_ROTATION, false);
+            cedar.setAttribute(org.pepsoft.worldpainter.objects.WPObject.ATTRIBUTE_RANDOM_ROTATION, false);
+            cedar.setAttribute(org.pepsoft.worldpainter.objects.WPObject.ATTRIBUTE_RANDOM_MIRRORING_ONLY, true);
+            cedar.setAttribute(org.pepsoft.worldpainter.objects.WPObject.ATTRIBUTE_COLLISION_MODE, org.pepsoft.worldpainter.objects.WPObject.COLLISION_MODE_ALL);
+            cedar.setAttribute(org.pepsoft.worldpainter.objects.WPObject.ATTRIBUTE_EXTEND_FOUNDATION, true);
+            cedar.setAttribute(org.pepsoft.worldpainter.objects.WPObject.ATTRIBUTE_VERTICAL_OFFSET, -1);
+            cedar.setAttribute(org.pepsoft.worldpainter.objects.WPObject.ATTRIBUTE_Y_VARIATION, 3);
+            cedar.setAttribute(org.pepsoft.worldpainter.objects.WPObject.ATTRIBUTE_LEAF_DECAY_MODE, org.pepsoft.worldpainter.objects.WPObject.LEAF_DECAY_ON);
+            palm.setAttribute(org.pepsoft.worldpainter.objects.WPObject.ATTRIBUTE_SPAWN_IN_WATER, true);
+            palm.setAttribute(org.pepsoft.worldpainter.objects.WPObject.ATTRIBUTE_RANDOM_ROTATION, false);
+            palm.setAttribute(org.pepsoft.worldpainter.objects.WPObject.ATTRIBUTE_RANDOM_ROTATION_ONLY, true);
+            palm.setAttribute(org.pepsoft.worldpainter.objects.WPObject.ATTRIBUTE_UNDERGROUND_MODE, org.pepsoft.worldpainter.objects.WPObject.COLLISION_MODE_SOLID);
+            lantern.setAttribute(org.pepsoft.worldpainter.objects.WPObject.ATTRIBUTE_HEIGHT_MODE, org.pepsoft.worldpainter.objects.WPObject.HEIGHT_MODE_FIXED);
+            lantern.setAttribute(org.pepsoft.worldpainter.objects.WPObject.ATTRIBUTE_VERTICAL_OFFSET, 75);
+            lantern.setAttribute(org.pepsoft.worldpainter.objects.WPObject.ATTRIBUTE_NEEDS_FOUNDATION, false);
+            lantern.setAttribute(org.pepsoft.worldpainter.objects.WPObject.ATTRIBUTE_REPLACE_WITH_AIR_MATERIAL, Material.get(81, 0));
+            lantern.setAttribute(org.pepsoft.worldpainter.objects.WPObject.ATTRIBUTE_FREQUENCY, 30);
+            final var forest = new org.pepsoft.worldpainter.layers.Bo2Layer(
+                    new org.pepsoft.worldpainter.layers.bo2.Bo2ObjectTube("Forest", new java.util.ArrayList<>(List.of(candelabra, holly, cedar))),
+                    "Custom Forest objects", Color.GREEN.darker());
+            final var grove = new org.pepsoft.worldpainter.layers.Bo2Layer(
+                    new org.pepsoft.worldpainter.layers.bo2.Bo2ObjectTube("Grove", new java.util.ArrayList<>(List.of(palm, lantern))),
+                    "Custom Grove objects", Color.CYAN);
+            final var id = org.pepsoft.worldpainter.layers.Layer.class.getDeclaredField("id");
+            id.setAccessible(true);
+            id.set(forest, "Reference objects forest");
+            id.set(grove, "Reference objects grove");
+            forest.setDensity(6);
+            grove.setDensity(4);
+            grove.setGridX(3);
+            grove.setGridY(2);
+            grove.setRandomDisplacement(3);
+            surface.setCustomLayers(new java.util.ArrayList<>(List.of(forest, grove)));
+            for (int z = 0; z < 128; z++) {
+                for (int x = 0; x < 128; x++) {
+                    final boolean wet = x >= 72 && x < 116 && z >= 20 && z < 108;
+                    tile.setTerrain(x, z, wet ? Terrain.SAND : Terrain.DIRT);
+                    tile.setHeight(x, z, wet ? 52 + (x + z) % 3 : 58 + (x * 3 + z) % 5 * 0.25f);
+                    tile.setWaterLevel(x, z, wet ? 58 : minHeight);
+                    if (x < 20 || x >= 108 || z < 20 || z >= 108) { continue; }
+                    if (x < 68) { tile.setLayerValue(forest, x, z, 1 + (x * 5 + z * 3) % 15); }
+                    if (x >= 60) { tile.setLayerValue(grove, x, z, 6 + (x + 2 * z) % 10); }
+                }
+            }
         }
         if (args[0].equals("controlledFrost")) {
             for (int z = 22; z < 104; z++) {

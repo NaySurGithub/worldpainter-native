@@ -48,9 +48,11 @@ struct ObjectShape {
     bool extendFoundation = false;
     bool connectBlocks = false;
     bool manageWaterlogged = true;
+    // WPObject.LEAF_DECAY_*: 1 leaves leaves unchanged, 2 makes them decay, 3 makes them persistent.
+    int leafDecay = 1;
 };
 
-void placeBlock(ObjectWorld &world, int x, int y, int z, TerrainMaterial material, bool connectBlocks, bool manageWaterlogged);
+void placeBlock(ObjectWorld &world, int x, int y, int z, TerrainMaterial material, bool connectBlocks, bool manageWaterlogged, int leafDecay = 1);
 void renderObject(ObjectWorld &world, const ObjectShape &object, int x, int y, int z,
                   const std::function<int(int x, int y)> &terrainHeight, bool bottomless, bool obliterate = false);
 

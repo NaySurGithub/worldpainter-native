@@ -28,6 +28,8 @@ struct TerrainMaterialInfo {
     bool receivesLight = false;
     bool natural = false;
     bool vegetation = false;
+    // The properties this block type supports (Material.hasProperty), whether or not they are set.
+    QStringList properties;
 };
 
 TerrainMaterialInfo terrainMaterialInfo(const TerrainMaterial &material);

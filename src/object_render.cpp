@@ -48,11 +48,14 @@ TerrainMaterial withProperty(TerrainMaterial material, const QString &name, cons
     return material;
 }
 
-void placeBlock(ObjectWorld &world, int x, int y, int z, TerrainMaterial material, bool connectBlocks, bool manageWaterlogged) {
+void placeBlock(ObjectWorld &world, int x, int y, int z, TerrainMaterial material, bool connectBlocks, bool manageWaterlogged, int leafDecay) {
+    if (leafDecay != 1 && terrainMaterialInfo(material).leaf) {
+        material = withProperty(std::move(material), "persistent", leafDecay == 2 ? "false" : "true");
+    }
     const auto existing = world.blockAt(x, y, z);
     auto placed = describeBlock(material);
-    if (manageWaterlogged && (existing.info.opacity < 15 || existing.material.properties.contains("waterlogged")) &&
-        (placed.info.leaf ? world.waterloggedLeaves() : material.properties.contains("waterlogged"))) {
+    if (manageWaterlogged && (existing.info.opacity < 15 || existing.info.properties.contains("waterlogged")) &&
+        (placed.info.leaf ? world.waterloggedLeaves() : placed.info.properties.contains("waterlogged"))) {
         material = withProperty(std::move(material), "waterlogged", existing.containsWater ? "true" : "false");
         placed = describeBlock(material);
     }
@@ -99,7 +102,7 @@ void renderObject(ObjectWorld &world, const ObjectShape &object, int x, int y, i
                 const auto material = object.material(dx, dy, dz);
                 const int worldZ = z + dz + object.offsetZ;
                 if (worldZ < minHeight + (bottomless || obliterate ? 0 : 1)) { continue; }
-                const auto place = [&] { placeBlock(world, worldX, worldY, worldZ, material, object.connectBlocks, object.manageWaterlogged); };
+                const auto place = [&] { placeBlock(world, worldX, worldY, worldZ, material, object.connectBlocks, object.manageWaterlogged, object.leafDecay); };
                 if (obliterate) {
                     place();
                 } else {
@@ -115,7 +118,7 @@ void renderObject(ObjectWorld &world, const ObjectShape &object, int x, int y, i
                 if (object.extendFoundation && dz == 0 && ground != std::numeric_limits<int>::min() && worldZ > ground &&
                     !terrainMaterialInfo(material).veryInsubstantial) {
                     for (int legZ = worldZ - 1; legZ >= minHeight && world.blockAt(worldX, worldY, legZ).info.veryInsubstantial; --legZ) {
-                        placeBlock(world, worldX, worldY, legZ, material, object.connectBlocks, object.manageWaterlogged);
+                        placeBlock(world, worldX, worldY, legZ, material, object.connectBlocks, object.manageWaterlogged, object.leafDecay);
                     }
                 }
             }

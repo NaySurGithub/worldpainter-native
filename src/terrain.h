@@ -237,6 +237,69 @@ struct PlantLayer {
     bool operator==(const PlantLayer &) const = default;
 };
 
+// A WorldPainter custom object (org.pepsoft.worldpainter.objects.WPObject) with its export attributes.
+struct ObjectVector {
+    int x = 0, y = 0, z = 0;
+    bool operator==(const ObjectVector &) const = default;
+};
+
+struct CustomObjectAttributes {
+    enum Collision : quint8 { CollideAll = 1, CollideSolid = 2, CollideNone = 3 };
+    enum LeafDecay : quint8 { LeafDecayUnchanged = 1, LeafDecayOn = 2, LeafDecayOff = 3 };
+    enum HeightMode : quint8 { HeightTerrain = 1, HeightFixed = 2 };
+    std::optional<ObjectVector> offset;
+    bool randomRotation = true, needsFoundation = true, spawnInWater = false, spawnInLava = false, spawnOnLand = true;
+    bool spawnOnWater = false, spawnOnLava = false, spawnOnWaterNoCollide = false;
+    int frequency = 100;
+    int collisionMode = CollideSolid, undergroundMode = CollideAll, leafDecay = LeafDecayUnchanged, heightMode = HeightTerrain;
+    int verticalOffset = 0, yVariation = 0;
+    std::optional<TerrainMaterial> replaceWithAir;
+    bool extendFoundation = false, randomRotationOnly = false, randomMirroringOnly = false, connectBlocks = false, manageWaterlogged = true;
+    QString file;
+    bool operator==(const CustomObjectAttributes &) const = default;
+};
+
+struct CustomObject {
+    enum class Kind : quint8 { Bo2, Bo3, Schematic, Schem, Structure };
+    Kind kind = Kind::Bo2;
+    QString name;
+    ObjectVector size;
+    // Palette index per block, x-major then y then z (WorldPainter coordinates: z is up); -1 is no block.
+    QVector<qint32> blocks;
+    QVector<TerrainMaterial> palette;
+    CustomObjectAttributes attributes;
+    // The serialized Java object (with its class graph) for objects imported from Java projects, kept for Java saves.
+    QByteArray java;
+    // The original object file for objects loaded natively.
+    QByteArray source;
+    ObjectVector offset() const { return attributes.offset.value_or(ObjectVector{}); }
+    qint32 blockAt(int x, int y, int z) const { return blocks[(qsizetype(x) * size.y + y) * size.z + z]; }
+    bool operator==(const CustomObject &) const = default;
+};
+
+struct CustomObjectLayer {
+    QString name;
+    QString description;
+    QString palette = "Custom Layers";
+    std::optional<int> exportIndex;
+    std::optional<int> paletteIndex;
+    QRgb color = 0xff00ff00;
+    float opacity = 1;
+    int biome = -1;
+    bool hidden = false;
+    bool exportLayer = true;
+    bool discrete = false;
+    QByteArray icon;
+    QByteArray pattern;
+    QString providerName;
+    int density = 20;
+    int gridX = 1, gridY = 1, randomDisplacement = 0;
+    QVector<CustomObject> objects;
+    // Intensity per column, two columns per byte like Underground Pockets.
+    QByteArray painted;
+    bool operator==(const CustomObjectLayer &) const = default;
+};
+
 struct AnnotationSettings {
     bool exportAnnotations = false;
     QString font = "SansSerif";
@@ -412,6 +475,7 @@ struct World {
     QMap<QString, UndergroundPockets> undergroundPockets;
     QMap<QString, CombinedLayer> combinedLayers;
     QMap<QString, PlantLayer> plantLayers;
+    QMap<QString, CustomObjectLayer> objectLayers;
     QVector<QPoint> combinedTileOrder;
     std::optional<AnnotationSettings> annotationSettings;
 
@@ -429,6 +493,8 @@ struct World {
     bool hasCustomLayer(const QString &id) const;
     quint8 pocketIntensity(const UndergroundPockets &pockets, QPoint point) const;
     void setPocketIntensity(UndergroundPockets &pockets, QPoint point, quint8 value) const;
+    quint8 objectIntensity(const CustomObjectLayer &layer, QPoint point) const;
+    void setObjectIntensity(CustomObjectLayer &layer, QPoint point, quint8 value) const;
 };
 
 struct DimensionKey {

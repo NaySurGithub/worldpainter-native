@@ -8,7 +8,7 @@ qt_standard_project_setup()
 
 add_library(worldpainter_core STATIC src/terrain.cpp src/upstream_terrain.cpp src/nbt.cpp src/anvil.cpp src/java_serialization.cpp
     src/java_project.cpp src/java_terrain.cpp src/legacy_world.cpp src/height_map.cpp src/custom_terrain.cpp src/combined_layers.cpp
-    src/object_render.cpp src/plants.cpp)
+    src/object_render.cpp src/plants.cpp src/custom_objects.cpp)
 qt_add_resources(worldpainter_core "java_project" PREFIX "/worldpainter" BASE resources FILES resources/java-project-schema.gz)
 set(MINECRAFT_DATA "${CMAKE_CURRENT_SOURCE_DIR}/resources/minecraft")
 qt_add_resources(worldpainter_core "minecraft_materials" PREFIX "/worldpainter" BASE "${MINECRAFT_DATA}"
@@ -83,6 +83,14 @@ if(BUILD_TESTING)
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/selection-new-tile.world")
     add_test(NAME selection_blending_parity COMMAND worldpainter_checks --check-blend-selection
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/blend-selection.world")
+    add_executable(object_checks tests/object_checks.cpp)
+    target_link_libraries(object_checks PRIVATE worldpainter_core)
+    add_test(NAME objects_export_1_21_11 COMMAND object_checks --export
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/objects-1.21.11.world" 12111 "${CMAKE_CURRENT_BINARY_DIR}/objects-1.21.11"
+        94acd7b4883f609661a0aff7679bf573c342c8fe3bd8b633c2b5f1f7fb618c8c)
+    add_test(NAME objects_export_1_12 COMMAND object_checks --export
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/objects-1.12.world" 112 "${CMAKE_CURRENT_BINARY_DIR}/objects-1.12"
+        7ede5c23de8728bea91eafb14a5e87a183c9dc18f6867be081a5a904be54107b)
     add_executable(export_parity tests/export_parity.cpp)
     target_link_libraries(export_parity PRIVATE worldpainter_core)
     target_compile_definitions(export_parity PRIVATE WP_FIXTURES_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures")

@@ -355,7 +355,8 @@ bool World::hasBitLayer(const QString &id, QPoint point) const {
 }
 
 bool World::hasCustomLayer(const QString &id) const {
-    return groundCover.contains(id) || undergroundPockets.contains(id) || combinedLayers.contains(id) || plantLayers.contains(id);
+    return groundCover.contains(id) || undergroundPockets.contains(id) || combinedLayers.contains(id) || plantLayers.contains(id) ||
+           objectLayers.contains(id);
 }
 
 quint8 World::pocketIntensity(const UndergroundPockets &pockets, QPoint point) const {
@@ -370,6 +371,21 @@ void World::setPocketIntensity(UndergroundPockets &pockets, QPoint point, quint8
     const auto offset = index(point);
     const int shift = offset % 2 * 4;
     auto &byte = pockets.painted.data()[offset / 2];
+    byte = char((quint8(byte) & ~(15 << shift)) | ((value & 15) << shift));
+}
+
+quint8 World::objectIntensity(const CustomObjectLayer &layer, QPoint point) const {
+    if (layer.painted.isEmpty() || !bounds.contains(point)) { return 0; }
+    const auto offset = index(point);
+    return (quint8(layer.painted[offset / 2]) >> (offset % 2 * 4)) & 15;
+}
+
+void World::setObjectIntensity(CustomObjectLayer &layer, QPoint point, quint8 value) const {
+    if (!bounds.contains(point) || (layer.painted.isEmpty() && value == 0)) { return; }
+    if (layer.painted.isEmpty()) { layer.painted = QByteArray((cells.size() + 1) / 2, 0); }
+    const auto offset = index(point);
+    const int shift = offset % 2 * 4;
+    auto &byte = layer.painted.data()[offset / 2];
     byte = char((quint8(byte) & ~(15 << shift)) | ((value & 15) << shift));
 }
 

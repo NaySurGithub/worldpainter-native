@@ -1,5 +1,6 @@
 #include "legacy_world.h"
 #include "plants.h"
+#include "custom_objects.h"
 #include "custom_terrain.h"
 #include "java_project.h"
 #include "java_serialization.h"
@@ -390,6 +391,7 @@ struct Masks {
     QMap<QString, std::pair<const Object *, QByteArrayView>> groundCover;
     QMap<QString, std::pair<const Object *, QByteArrayView>> undergroundPockets;
     QMap<QString, std::pair<const Object *, QByteArrayView>> combined;
+    QMap<QString, std::pair<const Object *, QByteArrayView>> objects;
 };
 
 Masks layers(const Object &tile, bool &converted) {
@@ -427,6 +429,8 @@ Masks layers(const Object &tile, bool &converted) {
                 masks.undergroundPockets.insert(customLayerId(*key), {key, value->data});
             } else if (isCombinedLayer(*key)) {
                 masks.combined.insert(customLayerId(*key), {key, value->data});
+            } else if (isCustomObjectLayer(*key)) {
+                masks.objects.insert(customLayerId(*key), {key, value->data});
             } else {
                 converted = true;
             }
@@ -622,9 +626,16 @@ public:
         if (plants && !id.isEmpty()) { world_.plantLayers.insert(id, std::move(*plants)); }
         else { converted_ = true; }
     }
+    void addObjects(const Object &definition, const QString &id) {
+        if (world_.objectLayers.contains(id)) { return; }
+        auto objects = readCustomObjectLayer(definition);
+        if (objects && !id.isEmpty()) { world_.objectLayers.insert(id, std::move(*objects)); }
+        else { converted_ = true; }
+    }
     void addLayer(const Object &definition) {
         const auto id = customLayerId(definition);
-        if (isPlantLayer(definition)) { addPlants(definition, id); }
+        if (isCustomObjectLayer(definition)) { addObjects(definition, id); }
+        else if (isPlantLayer(definition)) { addPlants(definition, id); }
         else if (isGroundCover(definition)) { addGroundCover(definition, id); }
         else if (isUndergroundPockets(definition)) { addPockets(definition, id); }
         else if (isCombinedLayer(definition) && !world_.combinedLayers.contains(id)) {
@@ -778,6 +789,15 @@ static LegacyImport decode(const Surface &surface) {
             addLayer(*it->first);
             require(it->second.size() == TileArea / 2, "A Combined Layer has an invalid tile buffer.");
             world.combinedLayers[it.key()].tiles.insert(origin, it->second.toByteArray());
+        }
+        for (auto it = masks.objects.cbegin(); it != masks.objects.cend(); ++it) {
+            addLayer(*it->first);
+            auto imported = world.objectLayers.find(it.key());
+            if (imported == world.objectLayers.end()) { continue; }
+            const auto buffer = it->second;
+            for (int i = 0; i < std::min(TileArea, int(buffer.size() * 2)); ++i) {
+                world.setObjectIntensity(imported.value(), origin + QPoint(i % TileSize, i / TileSize), nibble(buffer, i));
+            }
         }
         for (auto it = masks.undergroundPockets.cbegin(); it != masks.undergroundPockets.cend(); ++it) {
             addPockets(*it->first, it.key());

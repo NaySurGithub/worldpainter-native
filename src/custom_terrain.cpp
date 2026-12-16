@@ -2,9 +2,11 @@
 #include "nbt.h"
 
 #include <QFile>
+#include <QHash>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <algorithm>
 #include <cmath>
 #include <stdexcept>
 
@@ -363,11 +365,32 @@ TerrainMaterial legacyTerrainMaterial(int blockType, int data) {
 }
 
 TerrainMaterial resolveTerrainMaterial(QString id, QMap<QString, QString> properties) {
-    const auto &materials = legacyMaterials();
-    const auto match = std::find_if(materials.cbegin(), materials.cend(), [&](const auto &material) {
-        return material.id == id && material.properties == properties;
-    });
-    if (match != materials.cend()) { return *match; }
+    // Material.get(identity): an identity equal to a legacy material's is the last legacy material registered with it;
+    // other identities take the first legacy block spec of that name whose properties they all match.
+    static const auto byName = [] {
+        QHash<QString, QVector<const TerrainMaterial *>> result;
+        for (const auto &material : legacyMaterials()) { result[material.id].append(&material); }
+        return result;
+    }();
+    const auto candidates = byName.constFind(id);
+    if (candidates != byName.cend()) {
+        for (auto it = candidates->crbegin(); it != candidates->crend(); ++it) {
+            if ((*it)->properties == properties) { return **it; }
+        }
+        for (const auto *candidate : *candidates) {
+            if (candidate->properties.isEmpty() ||
+                (!properties.isEmpty() && std::all_of(candidate->properties.keyValueBegin(), candidate->properties.keyValueEnd(), [&](const auto &entry) {
+                    return properties.value(entry.first) == entry.second && properties.contains(entry.first);
+                }))) {
+                return {std::move(id), std::move(properties), candidate->blockType, candidate->blockData};
+            }
+        }
+    }
+    if (id.startsWith(u"legacy:block_") && properties.size() == 1 && properties.contains("data_value")) {
+        bool idOk = false, dataOk = false;
+        const int block = id.sliced(13).toInt(&idOk), data = properties.value("data_value").toInt(&dataOk);
+        if (idOk && dataOk && data >= 0 && data < 16) { return {std::move(id), std::move(properties), block, data}; }
+    }
     return {std::move(id), std::move(properties), -1, -1};
 }
 
@@ -382,6 +405,20 @@ float perlinThreshold(float promillage) {
     return lookup[lower] + (lookup[lower + 1] - lookup[lower]) * (scaled - lower);
 }
 
+static QStringList propertyNames(const QByteArray &descriptors) {
+    QStringList names;
+    int depth = 0;
+    QByteArray current;
+    for (const char c : descriptors) {
+        if (c == '[') { ++depth; }
+        else if (c == ']') { --depth; }
+        else if (c == ',' && depth == 0) { names.append(QString::fromUtf8(current.left(current.indexOf(':')))); current.clear(); continue; }
+        if (depth == 0 && c != ']') { current.append(c); }
+    }
+    if (!current.isEmpty()) { names.append(QString::fromUtf8(current.left(current.indexOf(':')))); }
+    return names;
+}
+
 TerrainMaterialInfo terrainMaterialInfo(const TerrainMaterial &material) {
     static const auto materials = [] {
         QMap<QString, QList<MaterialRow>> result;
@@ -391,7 +428,7 @@ TerrainMaterialInfo terrainMaterialInfo(const TerrainMaterial &material) {
             if (fields.size() < 18) { continue; }
             auto &rows = result[QString::fromUtf8(fields[0])];
             rows.append({QString::fromUtf8(fields[1]), {fields[3].toInt(), fields[13].toInt(), fields[6] == "true", fields[7] == "true",
-                fields[15] == "true", fields[0].endsWith("_leaves"), fields[16].toUInt(nullptr, 16), fields[4] == "true", fields[14] == "true", fields[12] == "true"}});
+                fields[15] == "true", fields[0].endsWith("_leaves"), fields[16].toUInt(nullptr, 16), fields[4] == "true", fields[14] == "true", fields[12] == "true", propertyNames(fields[2])}});
         }
         return result;
     }();

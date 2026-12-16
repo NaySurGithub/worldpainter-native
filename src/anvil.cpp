@@ -1,5 +1,6 @@
 #include "anvil.h"
 #include "plants.h"
+#include "custom_objects.h"
 #include "combined_layers.h"
 #include "custom_terrain.h"
 #include "java_project.h"
@@ -3287,7 +3288,32 @@ static void exportDimension(const World &world, const World *ceiling, const QDir
         return plantLayerOrder(*a.second, a.first, *b.second, b.first);
     });
     JavaRandom plantsRandom(settings.plantSeed.value_or(now ^ 0x5deece66dLL));
-    const bool cacheRegion = fluids || tunnels || decorateCaverns || decorateChasms || !plantLayers.empty();
+    // Second pass custom layers in Layer.compareTo order: export index, then priority (Plants 35, Custom Objects 50),
+    // palette and name.
+    struct FeatureLayer {
+        std::optional<int> exportIndex;
+        int priority;
+        QString palette, name, id;
+        const PlantLayer *plants = nullptr;
+        const CustomObjectLayer *objects = nullptr;
+    };
+    std::vector<FeatureLayer> featureLayers;
+    for (const auto &[id, layer] : plantLayers) { featureLayers.push_back({layer->exportIndex, 35, layer->palette, layer->name, id, layer, nullptr}); }
+    for (auto it = world.objectLayers.cbegin(); it != world.objectLayers.cend(); ++it) {
+        if (!it->exportLayer || it->painted.isEmpty() || it->painted.count('\0') == it->painted.size()) { continue; }
+        featureLayers.push_back({it->exportIndex, 50, it->palette, it->name, it.key(), nullptr, &it.value()});
+    }
+    std::stable_sort(featureLayers.begin(), featureLayers.end(), [](const FeatureLayer &a, const FeatureLayer &b) {
+        if (a.exportIndex || b.exportIndex) {
+            if (a.exportIndex && b.exportIndex) { return *a.exportIndex < *b.exportIndex; }
+            return a.exportIndex.has_value();
+        }
+        if (a.priority != b.priority) { return a.priority < b.priority; }
+        if (!a.palette.isNull() && !b.palette.isNull() && a.palette != b.palette) { return a.palette < b.palette; }
+        if (a.palette.isNull() != b.palette.isNull()) { return !a.palette.isNull(); }
+        return a.name < b.name || (a.name == b.name && a.id < b.id);
+    });
+    const bool cacheRegion = fluids || tunnels || decorateCaverns || decorateChasms || !featureLayers.empty();
     for (const auto [rz, rx] : regions) {
         const auto extension = settings.edition == Edition::McRegion ? "mcr" : "mca";
         RegionWriter region(output.filePath(QStringLiteral("%1/r.%2.%3.%4").arg(regionDirectory).arg(rx).arg(rz).arg(extension)), now / 1000);
@@ -3328,17 +3354,24 @@ static void exportDimension(const World &world, const World *ceiling, const QDir
                 const CaveDecoration decoration(world, pattern, caves, settings.edition, minY, maxY, dripstoneBlocks, lushBlocks, plantVariants);
                 for (const auto &[y, z, x] : cuts) { decorateCaveBlock(cache, x, z, y, decoration, random); }
             }
-            if (!plantLayers.empty()) {
+            if (!featureLayers.empty()) {
                 const int maxHeight = (key == Overworld || oldHeight ? lastBuildHeight(settings.edition) : 255) + 1;
                 CacheObjectWorld target(cache, catalog, minY, maxHeight, settings.edition != Edition::Java112 && settings.edition != Edition::McRegion);
                 const PlantExportArea tiles{rx * 4, rx * 4 + 3, rz * 4, rz * 4 + 3};
                 const auto seed = world.surfaceSettings ? world.surfaceSettings->terrainSeed : world.seed;
-                for (const auto &[id, layer] : plantLayers) { exportPlants(world, *layer, target, tiles, seed, plantsRandom, pattern.bottomless()); }
+                const QRect regionArea(rx * 512 - 16, rz * 512 - 16, 544, 544), exportedArea(rx * 512, rz * 512, 512, 512);
+                for (const auto &layer : featureLayers) {
+                    if (layer.plants) { exportPlants(world, *layer.plants, target, tiles, seed, plantsRandom, pattern.bottomless()); }
+                    else { exportCustomObjects(world, *layer.objects, target, regionArea, exportedArea, seed, pattern.bottomless()); }
+                }
             }
             for (auto &[position, chunk] : cache) { addFeatures(chunk, position.first, position.second); }
-            if (!plantLayers.empty()) {
+            if (!featureLayers.empty()) {
                 const int maxHeight = (key == Overworld || oldHeight ? lastBuildHeight(settings.edition) : 255) + 1;
                 CacheObjectWorld target(cache, catalog, minY, maxHeight, settings.edition != Edition::Java112 && settings.edition != Edition::McRegion);
+                if (std::any_of(featureLayers.cbegin(), featureLayers.cend(), [](const FeatureLayer &layer) { return layer.objects; })) {
+                    postProcessObjects(target, minX * ChunkSize, maxX * ChunkSize + 15, minZ * ChunkSize, maxZ * ChunkSize + 15);
+                }
                 removeUnsupportedPlants(target, minX * ChunkSize, maxX * ChunkSize + 15, minZ * ChunkSize, maxZ * ChunkSize + 15);
             }
             if (lush) { validateCavePlants(cache, core, *lush, catalog); }
