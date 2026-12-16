@@ -66,6 +66,7 @@ private:
     void resizeWorld();
     void openMcp();
     void openRelief();
+    void manageOverlays();
     void runTask(QString title, Task task, bool cancellable = true);
     void showError(const QString &text);
 

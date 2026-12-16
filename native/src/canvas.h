@@ -1,6 +1,7 @@
 #pragma once
 
 #include "terrain.h"
+#include <QHash>
 #include <QTimer>
 #include <QWidget>
 
@@ -46,6 +47,8 @@ private:
     QRectF navigatorRect() const;
     void drawNavigator(QPainter &painter);
     void drawGrid(QPainter &painter);
+    void drawOverlays(QPainter &painter);
+    void loadOverlays();
     void drawCursor(QPainter &painter);
     void repositionFromNavigator(QPointF point);
     void adjustZoom(double factor, QPointF anchor);
@@ -57,6 +60,8 @@ private:
     Brush brush_;
     View view_ = View::Relief;
     QImage raster_;
+    struct OverlayImage { QSize pixels; QImage image; };
+    QHash<QString, OverlayImage> overlays_;
     QTimer brushTimer_;
     QPointF origin_;
     QPointF pointer_;

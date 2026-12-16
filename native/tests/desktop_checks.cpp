@@ -6,6 +6,7 @@
 #include <QApplication>
 #include <QPushButton>
 #include <QTest>
+#include <QTemporaryDir>
 #include <QToolButton>
 
 namespace {
@@ -13,6 +14,7 @@ class DesktopChecks : public QObject {
     Q_OBJECT
 private slots:
     void paintUndoAndOpenMcp();
+    void referenceImage();
 };
 
 void DesktopChecks::paintUndoAndOpenMcp() {
@@ -56,6 +58,39 @@ void DesktopChecks::paintUndoAndOpenMcp() {
     QVERIFY(click("MCP"));
     auto *connection = editor.findChild<wp::McpWindow *>();
     QVERIFY(connection && connection->isVisible());
+}
+
+void DesktopChecks::referenceImage() {
+    using namespace wp;
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    const auto imagePath = directory.filePath("reference.png");
+    QImage overlay(64, 64, QImage::Format_RGB32);
+    const QColor magenta(210, 30, 190);
+    overlay.fill(magenta);
+    QVERIFY(overlay.save(imagePath));
+    Document document;
+    Canvas canvas(document);
+    canvas.resize(500, 450);
+    canvas.show();
+    document.replace(generate("Reference", {0, 0, 64, 64}, 123, 62, Landscape::Flat));
+    QVERIFY(QTest::qWaitForWindowExposed(&canvas));
+    const auto cells = document.world().cells;
+    const auto sample = [&] {
+        const auto image = canvas.grab();
+        return image.toImage().pixelColor((canvas.rect().center() - QPoint(47, 47)) * image.devicePixelRatio());
+    };
+    const auto without = sample();
+    document.setOverlays({{imagePath, {0, 0}, 1, 1}}, true);
+    QCOMPARE(sample(), magenta);
+    QCOMPARE(document.world().cells, cells);
+    const auto projectPath = directory.filePath("reference.wpnative");
+    writeWorkspace(document.project(), projectPath);
+    QCOMPARE(readProject(projectPath).overlays, document.world().overlays);
+    document.setOverlays(document.world().overlays, false);
+    QCOMPARE(sample(), without);
+    document.history().undo();
+    QCOMPARE(sample(), magenta);
 }
 } // namespace
 

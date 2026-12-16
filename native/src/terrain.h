@@ -112,6 +112,15 @@ struct FrostSettings {
     bool operator==(const FrostSettings &) const = default;
 };
 
+struct MapOverlay {
+    QString path;
+    QPoint origin;
+    float scale = 1;
+    float opacity = 0.5f;
+    bool visible = true;
+    bool operator==(const MapOverlay &) const = default;
+};
+
 struct World {
     QString name;
     qint64 seed = 0;
@@ -127,6 +136,8 @@ struct World {
     std::optional<int> ceilingHeight;
     std::optional<float> flatFactoryHeight;
     std::optional<FrostSettings> frostSettings;
+    QVector<MapOverlay> overlays;
+    bool showOverlays = true;
 
     qsizetype index(QPoint point) const;
     const Cell &at(QPoint point) const;
@@ -175,18 +186,21 @@ public:
     void setSpawn(QPoint point);
     void applyBrush(const Brush &brush, QPointF point, bool inverted = false, float pressure = 1);
     void resizeWorld(QRect bounds);
+    void setOverlays(QVector<MapOverlay> overlays, bool visible);
 
 signals:
     void reset();
     void changed(QRect area);
     void spawnChanged();
     void dimensionsChanged();
+    void overlaysChanged();
 
 private:
     friend class StrokeCommand;
     friend class SpawnCommand;
     friend class ResizeCommand;
     friend class AddDimensionCommand;
+    friend class OverlayCommand;
     void applyStamp(QPointF point);
     void flood(QPoint point);
     void erode(QPoint point);

@@ -403,6 +403,28 @@ private:
     World world_;
 };
 
+class OverlayCommand : public QUndoCommand {
+public:
+    OverlayCommand(Document &document, QVector<MapOverlay> overlays, bool visible)
+        : QUndoCommand("Edit reference images"), document_(document), dimension_(document.active_),
+          alternate_(std::move(overlays)), visible_(visible) {}
+    void undo() override { swap(); }
+    void redo() override { swap(); }
+
+private:
+    void swap() {
+        auto &world = document_.worldFor(dimension_);
+        std::swap(world.overlays, alternate_);
+        std::swap(world.showOverlays, visible_);
+        if (document_.active_ == dimension_) { emit document_.overlaysChanged(); }
+    }
+
+    Document &document_;
+    DimensionKey dimension_;
+    QVector<MapOverlay> alternate_;
+    bool visible_;
+};
+
 Document::Document(QObject *parent) : QObject(parent) { history_.setUndoLimit(80); }
 
 void Document::replace(World world) {
@@ -534,12 +556,21 @@ void Document::resizeWorld(QRect bounds) {
     next.ceilingHeight = world_.ceilingHeight;
     next.flatFactoryHeight = world_.flatFactoryHeight;
     next.frostSettings = world_.frostSettings;
+    next.overlays = world_.overlays;
+    next.showOverlays = world_.showOverlays;
     const QRect overlap = bounds.intersected(world_.bounds);
     for (int z = overlap.top(); z <= overlap.bottom(); ++z) {
         for (int x = overlap.left(); x <= overlap.right(); ++x) { next.at({x, z}) = world_.at({x, z}); }
     }
     if (next.contains(world_.spawn)) { next.spawn = world_.spawn; }
     history_.push(new ResizeCommand(*this, std::move(next)));
+}
+
+void Document::setOverlays(QVector<MapOverlay> overlays, bool visible) {
+    endStroke();
+    if (world_.overlays != overlays || world_.showOverlays != visible) {
+        history_.push(new OverlayCommand(*this, std::move(overlays), visible));
+    }
 }
 
 void Document::changeCell(QPoint point, const Cell &next, QRect &dirty) {
@@ -890,7 +921,7 @@ static void writeWorld(const World &world, QIODevice &file) {
     stream.setVersion(StreamVersion);
     stream.writeRawData(Magic, 8);
     // Store bounded byte lengths so file input never allocates through QDataStream's container deserializers.
-    stream << quint16(9) << world.seed << qint16(world.seaLevel) << world.bounds << world.spawn << quint16(title.size());
+    stream << quint16(10) << world.seed << qint16(world.seaLevel) << world.bounds << world.spawn << quint16(title.size());
     require(stream.writeRawData(title.constData(), title.size()) == title.size(), file.errorString());
     stream << quint8(world.surfaceSettings.has_value());
     if (world.surfaceSettings) {
@@ -923,6 +954,16 @@ static void writeWorld(const World &world, QIODevice &file) {
     if (world.frostSettings) {
         stream << quint8(world.frostSettings->mode) << quint8(world.frostSettings->everywhere) << quint8(world.frostSettings->underTrees);
     }
+    require(world.overlays.size() <= 256, "The dimension contains too many reference images.");
+    stream << quint8(world.showOverlays) << quint16(world.overlays.size());
+    for (const auto &overlay : world.overlays) {
+        const auto path = overlay.path.toUtf8();
+        require(!path.isEmpty() && path.size() <= 32768 && std::isfinite(overlay.scale) && overlay.scale > 0 &&
+                std::isfinite(overlay.opacity) && overlay.opacity >= 0 && overlay.opacity <= 1, "Invalid reference image settings.");
+        stream << quint16(path.size());
+        require(stream.writeRawData(path.constData(), path.size()) == path.size(), file.errorString());
+        stream << overlay.origin << double(overlay.scale) << double(overlay.opacity) << quint8(overlay.visible);
+    }
     require(file.write(payload) == payload.size() && stream.status() == QDataStream::Ok, file.errorString());
 }
 
@@ -935,7 +976,7 @@ static World readWorld(QIODevice &file, qint64 length) {
     quint16 version, titleSize;
     qint16 sea;
     stream >> version >> world.seed >> sea >> world.bounds >> world.spawn >> titleSize;
-    require(stream.status() == QDataStream::Ok && version >= 1 && version <= 9, "Unsupported Native project format.");
+    require(stream.status() == QDataStream::Ok && version >= 1 && version <= 10, "Unsupported Native project format.");
     validateBounds(world.bounds);
     require(sea >= MinY && sea <= MaxY && titleSize <= 4096 && world.bounds.contains(world.spawn),
             "Invalid project metadata.");
@@ -1023,6 +1064,30 @@ static World readWorld(QIODevice &file, qint64 length) {
             require(stream.status() == QDataStream::Ok && mode <= quint8(FrostSettings::Mode::SmoothEverywhere) && everywhere <= 1 && underTrees <= 1,
                     "Invalid frost export settings.");
             world.frostSettings = FrostSettings{FrostSettings::Mode(mode), bool(everywhere), bool(underTrees)};
+        }
+    }
+    if (version >= 10) {
+        quint8 visible;
+        quint16 overlays;
+        stream >> visible >> overlays;
+        require(stream.status() == QDataStream::Ok && visible <= 1 && overlays <= 256, "Invalid reference image list.");
+        world.showOverlays = visible;
+        for (int i = 0; i < overlays; ++i) {
+            quint16 pathSize;
+            stream >> pathSize;
+            require(stream.status() == QDataStream::Ok && pathSize > 0 && pathSize <= 32768, "Invalid reference image path.");
+            const auto path = file.read(pathSize);
+            require(path.size() == pathSize, "Truncated reference image path.");
+            MapOverlay overlay{.path = QString::fromUtf8(path)};
+            double scale, opacity;
+            quint8 enabled;
+            stream >> overlay.origin >> scale >> opacity >> enabled;
+            require(stream.status() == QDataStream::Ok && std::isfinite(scale) && scale > 0 && scale <= std::numeric_limits<float>::max() &&
+                    std::isfinite(opacity) && opacity >= 0 && opacity <= 1 && enabled <= 1, "Invalid reference image settings.");
+            overlay.scale = float(scale);
+            overlay.opacity = float(opacity);
+            overlay.visible = enabled;
+            world.overlays.push_back(std::move(overlay));
         }
     }
     const auto count = qsizetype(world.bounds.width()) * world.bounds.height();

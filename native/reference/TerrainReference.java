@@ -7,6 +7,7 @@ import org.pepsoft.worldpainter.HeightMapTileFactory;
 import org.pepsoft.worldpainter.Configuration;
 import org.pepsoft.worldpainter.DefaultPlugin;
 import org.pepsoft.worldpainter.Dimension;
+import org.pepsoft.worldpainter.Overlay;
 import org.pepsoft.worldpainter.exporting.FlatteningDimension;
 import org.pepsoft.worldpainter.ScaledDimension;
 import org.pepsoft.worldpainter.Terrain;
@@ -45,6 +46,13 @@ public final class TerrainReference {
             }
         }
         master.addTile(masterTile);
+        final var referenceImage = new Overlay(directory.resolve("master-reference.png").toFile());
+        referenceImage.setScale(1.25f);
+        referenceImage.setTransparency(0.625f);
+        referenceImage.setOffsetX(-112);
+        referenceImage.setOffsetY(28);
+        master.addOverlay(referenceImage);
+        master.setOverlaysEnabled(true);
         project.addDimension(master);
         final var combined = new FlatteningDimension(detail, new ScaledDimension(master, 16));
         try (var out = new DataOutputStream(new BufferedOutputStream(Files.newOutputStream(directory.resolve("master-terrain.bin"))))) {

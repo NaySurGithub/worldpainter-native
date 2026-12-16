@@ -6,6 +6,7 @@
 #include <QDataStream>
 #include <QDir>
 #include <QFile>
+#include <QFileInfo>
 #include <QTemporaryDir>
 #include <iostream>
 
@@ -67,6 +68,12 @@ QByteArray masterSnapshot(const QString &source) {
     const auto detail = project.dimensions.constFind(Overworld), master = project.dimensions.constFind(masterKey);
     if (master == project.dimensions.cend() || master->flatFactoryHeight != 63) {
         throw std::runtime_error("The Master tile factory height did not survive the workspace round trip.");
+    }
+    if (!source.isEmpty()) {
+        const auto imagePath = QFileInfo(source).dir().filePath("master-reference.png");
+        if (!master->showOverlays || master->overlays != QVector<MapOverlay>{{imagePath, {-112, 28}, 1.25f, 0.375f}}) {
+            throw std::runtime_error("The reference image lost its placement while importing the Java project.");
+        }
     }
     const auto combined = flattenMasterTerrain(detail.value(), master.value());
     QByteArray bytes;

@@ -22,6 +22,7 @@
 #include <QFutureWatcher>
 #include <QGridLayout>
 #include <QInputDialog>
+#include <QImageReader>
 #include <QLabel>
 #include <QLineEdit>
 #include <QMenuBar>
@@ -502,6 +503,7 @@ void Editor::buildMenus() {
     edit->addAction("Add dimension…", this, &Editor::newDimension);
     auto *view = menuBar()->addMenu("&View");
     view->addAction("3D terrain preview", this, &Editor::openRelief);
+    view->addAction("Reference images…", this, &Editor::manageOverlays);
     view->addAction("Fit world", QKeySequence(QStringLiteral("Ctrl+0")), canvas_, &Canvas::fitWorld);
     view->addAction("Zoom in", QKeySequence::ZoomIn, this, [this] { canvas_->zoomBy(1.25); });
     view->addAction("Zoom out", QKeySequence::ZoomOut, this, [this] { canvas_->zoomBy(1.0 / 1.25); });
@@ -1007,6 +1009,87 @@ void Editor::openRelief() {
     relief_->show();
     relief_->raise();
     relief_->activateWindow();
+}
+
+void Editor::manageOverlays() {
+    if (busy_) { return; }
+    QDialog dialog(this);
+    auto *layout = form(dialog, "Reference images");
+    auto overlays = document_.world().overlays;
+    auto *selected = new QComboBox(&dialog);
+    selected->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+    selected->setMinimumContentsLength(19);
+    const auto addItem = [&](const MapOverlay &overlay) {
+        selected->addItem(QFileInfo(overlay.path).fileName());
+        selected->setItemData(selected->count() - 1, overlay.path, Qt::ToolTipRole);
+    };
+    for (const auto &overlay : overlays) { addItem(overlay); }
+    auto *add = new QPushButton("Add image…", &dialog), *remove = new QPushButton("Remove", &dialog);
+    auto *actions = new QHBoxLayout;
+    actions->addWidget(selected, 1);
+    actions->addWidget(add);
+    actions->addWidget(remove);
+    layout->addRow(actions);
+    auto *enabled = new QCheckBox("Show reference images on the map", &dialog);
+    enabled->setChecked(document_.world().showOverlays);
+    layout->addRow(enabled);
+    auto *x = integer(-30000000, 30000000, 0, &dialog), *z = integer(-30000000, 30000000, 0, &dialog);
+    auto *scale = new QDoubleSpinBox(&dialog);
+    scale->setRange(0.01, 100000);
+    scale->setDecimals(2);
+    scale->setSuffix("%");
+    auto *opacity = integer(0, 100, 50, &dialog);
+    opacity->setSuffix("%");
+    auto *visible = new QCheckBox("Show selected image", &dialog);
+    layout->addRow("Start X", x);
+    layout->addRow("Start Z", z);
+    layout->addRow("Scale", scale);
+    layout->addRow("Opacity", opacity);
+    layout->addRow(visible);
+    const auto select = [&](int row) {
+        const bool present = row >= 0 && row < overlays.size();
+        for (auto *control : std::initializer_list<QWidget *>{remove, x, z, scale, opacity, visible}) { control->setEnabled(present); }
+        if (!present) { return; }
+        const auto &overlay = overlays[row];
+        const QSignalBlocker blockX(x), blockZ(z), blockScale(scale), blockOpacity(opacity), blockVisible(visible);
+        x->setValue(overlay.origin.x());
+        z->setValue(overlay.origin.y());
+        scale->setValue(overlay.scale * 100);
+        opacity->setValue(std::lround(overlay.opacity * 100));
+        visible->setChecked(overlay.visible);
+    };
+    connect(selected, &QComboBox::currentIndexChanged, &dialog, select);
+    connect(x, &QSpinBox::valueChanged, &dialog, [&](int value) { overlays[selected->currentIndex()].origin.setX(value); });
+    connect(z, &QSpinBox::valueChanged, &dialog, [&](int value) { overlays[selected->currentIndex()].origin.setY(value); });
+    connect(scale, &QDoubleSpinBox::valueChanged, &dialog, [&](double value) { overlays[selected->currentIndex()].scale = value / 100; });
+    connect(opacity, &QSpinBox::valueChanged, &dialog, [&](int value) { overlays[selected->currentIndex()].opacity = value / 100.0f; });
+    connect(visible, &QCheckBox::toggled, &dialog, [&](bool value) { overlays[selected->currentIndex()].visible = value; });
+    connect(add, &QPushButton::clicked, &dialog, [&] {
+        const auto path = QFileDialog::getOpenFileName(&dialog, "Choose a reference image", {}, "Images (*.png *.jpg *.jpeg *.bmp *.gif *.webp)");
+        if (path.isEmpty()) { return; }
+        QImageReader reader(path);
+        if (!reader.canRead() || reader.size().isEmpty()) {
+            QMessageBox::warning(&dialog, "Could not open reference image", reader.errorString());
+            return;
+        }
+        if (overlays.size() >= 256) {
+            QMessageBox::warning(&dialog, "Reference image limit", "Remove a reference image before adding another one to this dimension.");
+            return;
+        }
+        overlays.push_back({path, document_.world().bounds.topLeft()});
+        addItem(overlays.back());
+        enabled->setChecked(true);
+        selected->setCurrentIndex(selected->count() - 1);
+    });
+    connect(remove, &QPushButton::clicked, &dialog, [&] {
+        const int row = selected->currentIndex();
+        if (row < 0) { return; }
+        overlays.removeAt(row);
+        selected->removeItem(row);
+        select(selected->currentIndex());
+    });
+    select(selected->currentIndex());
+    if (accept(dialog, layout, "Apply")) { document_.setOverlays(std::move(overlays), enabled->isChecked()); }
 }
 
 void Editor::openMcp() {

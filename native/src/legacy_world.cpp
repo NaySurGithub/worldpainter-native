@@ -281,6 +281,20 @@ static LegacyImport decode(const Surface &surface) {
         world.ceilingHeight = int(surface.dimension->number("ceilingHeight", surface.dimension->number("maxHeight", MaxY + 1)));
     }
     world.heightMapBase = surface.dimension->number("minHeight", surface.tiles.front().tile->number("minHeight"));
+    world.showOverlays = surface.dimension->number("overlayEnabled", 1);
+    if (const auto *overlays = surface.dimension->get("overlays")) {
+        for (const auto *entry : overlays->children) {
+            if (!entry || !entry->is("org.pepsoft.worldpainter.Overlay")) { continue; }
+            const auto *file = entry->get("file");
+            const auto *path = file ? file->get("path") : nullptr;
+            if (!path || path->text.isEmpty()) { continue; }
+            const auto scale = std::bit_cast<float>(quint32(entry->number("scale", 0x3f800000)));
+            const auto transparency = std::bit_cast<float>(quint32(entry->number("transparency", 0x3f000000)));
+            if (!std::isfinite(scale) || scale <= 0 || !std::isfinite(transparency)) { continue; }
+            world.overlays.push_back({path->text, QPoint(entry->number("offsetX"), entry->number("offsetY")), scale,
+                                      1 - std::clamp(transparency, 0.0f, 1.0f), bool(entry->number("enabled", 1))});
+        }
+    }
     const auto *factory = surface.dimension->get("tileFactory");
     const auto *heightMap = factory ? factory->get("heightMap") : nullptr;
     if (heightMap && heightMap->is("org.pepsoft.worldpainter.heightMaps.ConstantHeightMap")) {
@@ -405,8 +419,8 @@ void writeLegacyCopy(QByteArrayView source, const Project &project, const QStrin
                 world.heightMapBase == initial.heightMapBase && world.cavernSettings == initial.cavernSettings &&
                 world.chasmSettings == initial.chasmSettings && world.caveSettings == initial.caveSettings &&
                 world.ceilingHeight == initial.ceilingHeight && world.flatFactoryHeight == initial.flatFactoryHeight &&
-                world.frostSettings == initial.frostSettings,
-                "Changed bounds, generator settings or name cannot be written to this Java dimension yet.");
+                world.frostSettings == initial.frostSettings && world.overlays == initial.overlays && world.showOverlays == initial.showOverlays,
+                "Changed bounds, generator settings, reference images or name cannot be written to this Java dimension yet.");
         if (world.cells == initial.cells && world.spawn == initial.spawn) { continue; }
         altered = true;
         if (surface.key == Overworld && world.spawn != initial.spawn) {

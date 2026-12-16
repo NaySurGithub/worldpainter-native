@@ -1,6 +1,7 @@
 #include "canvas.h"
 
 #include <QFocusEvent>
+#include <QImageReader>
 #include <QKeyEvent>
 #include <QMouseEvent>
 #include <QPainter>
@@ -41,11 +42,13 @@ Canvas::Canvas(Document &document, QWidget *parent) : QWidget(parent), document_
     connect(&brushTimer_, &QTimer::timeout, &document_, &Document::tickStroke);
     connect(&document_, &Document::reset, this, [this] {
         raster_ = QImage(document_.world().bounds.size(), QImage::Format_RGB32);
+        loadOverlays();
         rebuild(document_.world().bounds);
         fitWorld();
     });
     connect(&document_, &Document::changed, this, [this](QRect area) { rebuild(area.adjusted(-2, -2, 2, 2)); });
     connect(&document_, &Document::spawnChanged, this, [this] { update(); });
+    connect(&document_, &Document::overlaysChanged, this, &Canvas::loadOverlays);
 }
 
 QPointF Canvas::toWorld(QPointF point) const { return (point - origin_) / zoom_ + document_.world().bounds.topLeft(); }
@@ -144,6 +147,7 @@ void Canvas::paintEvent(QPaintEvent *) {
     painter.drawRect(map.adjusted(-1, -1, 1, 1));
     painter.setRenderHint(QPainter::SmoothPixmapTransform, zoom_ < 1.5);
     painter.drawImage(map, raster_);
+    drawOverlays(painter);
     if (grid_) { drawGrid(painter); }
 
     painter.setRenderHint(QPainter::Antialiasing);
@@ -159,6 +163,46 @@ void Canvas::paintEvent(QPaintEvent *) {
     }
     drawCursor(painter);
     drawNavigator(painter);
+}
+
+void Canvas::loadOverlays() {
+    QHash<QString, OverlayImage> images;
+    const auto &world = document_.world();
+    if (world.showOverlays) {
+        for (const auto &overlay : world.overlays) {
+            if (!overlay.visible || images.contains(overlay.path)) { continue; }
+            if (const auto current = overlays_.constFind(overlay.path); current != overlays_.cend()) {
+                images.insert(overlay.path, current.value());
+                continue;
+            }
+            QImageReader reader(overlay.path);
+            const auto pixels = reader.size();
+            if (pixels.isEmpty()) { continue; }
+            if (pixels.width() > 4096 || pixels.height() > 4096) { reader.setScaledSize(pixels.scaled(4096, 4096, Qt::KeepAspectRatio)); }
+            auto image = reader.read();
+            if (!image.isNull()) { images.insert(overlay.path, {pixels, std::move(image)}); }
+        }
+    }
+    overlays_ = std::move(images);
+    update();
+}
+
+void Canvas::drawOverlays(QPainter &painter) {
+    painter.save();
+    painter.setRenderHint(QPainter::SmoothPixmapTransform);
+    for (const auto &overlay : document_.world().overlays) {
+        if (!overlay.visible) { continue; }
+        const auto image = overlays_.constFind(overlay.path);
+        if (image == overlays_.cend()) { continue; }
+        const auto origin = toScreen(overlay.origin);
+        const auto dimensions = QSizeF(std::round(image->pixels.width() * double(overlay.scale)),
+                                       std::round(image->pixels.height() * double(overlay.scale)));
+        const QRectF target(origin, dimensions * zoom_);
+        if (!target.intersects(rect())) { continue; }
+        painter.setOpacity(overlay.opacity);
+        painter.drawImage(target, image->image);
+    }
+    painter.restore();
 }
 
 void Canvas::drawGrid(QPainter &painter) {
