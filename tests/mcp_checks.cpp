@@ -181,7 +181,7 @@ void McpChecks::nativeServer() {
     QSignalSpy errors(&client, &wp::McpClient::error);
     client.connectLocal(paths.at(1), {"--mcp", "--project", project, "--export", destination});
     QTRY_VERIFY_WITH_TIMEOUT(tools.size() >= 2, 4000);
-    QCOMPARE(tools.last().first().toJsonArray().size(), 9);
+    QCOMPARE(tools.last().first().toJsonArray().size(), 10);
     client.callTool("terrain_sample", {{"x", 0}, {"z", 0}});
     QTRY_COMPARE_WITH_TIMEOUT(result.size(), 1, 4000);
     const auto getLast = [&] { return result.last().first().toJsonObject(); };
@@ -354,6 +354,12 @@ void McpChecks::editCombinedLayerInJavaProject() {
     QVERIFY(!response()["isError"].toBool());
     const auto world = readLegacyWorld(project).world;
     QCOMPARE(world.combinedLayers.value(id).intensityAt({14, 18}), 8);
+    client.callTool("combined_layer_apply", {{"layerId", id}});
+    QTRY_COMPARE_WITH_TIMEOUT(results.size(), 4, 4000);
+    QVERIFY(response()["structuredContent"].toObject()["changed"].toBool());
+    client.callTool("terrain_undo", {});
+    QTRY_COMPARE_WITH_TIMEOUT(results.size(), 5, 4000);
+    QVERIFY(response()["structuredContent"].toObject()["changed"].toBool());
 }
 
 int main(int argc, char **argv) {
