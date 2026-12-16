@@ -11,6 +11,8 @@
 #include <QtEndian>
 #include <algorithm>
 #include <array>
+#include <atomic>
+#include <thread>
 #include <bit>
 #include <cmath>
 #include <set>
@@ -763,37 +765,52 @@ static LegacyImport decode(const Surface &surface) {
             if (definition) { addLayer(*definition); }
         }
     }
+    // Layer definitions and their paint buffers are set up tile by tile; the columns of each tile are then decoded in
+    // parallel, since tiles write disjoint cells and disjoint bytes of the nibble buffers.
+    struct TileJob {
+        QPoint origin;
+        int offset = 0;
+        bool tall = false;
+        QByteArrayView heights, waters, materials;
+        Masks masks;
+        std::vector<std::pair<char *, QByteArrayView>> nibbles;
+    };
+    std::vector<TileJob> jobs;
+    jobs.reserve(surface.tiles.size());
     for (const auto &[origin, tile] : surface.tiles) {
-        const int offset = tile->number("minHeight");
-        const bool tall = tile->number("tall");
-        const auto heights = array(*tile, tall ? "tallHeightMap" : "heightMap");
-        const auto waters = array(*tile, tall ? "tallWaterLevel" : "waterLevel");
-        const auto materials = array(*tile, "terrain");
-        require(heights.size() == TileArea * (tall ? 4 : 2) && waters.size() == TileArea * (tall ? 2 : 1) &&
-                materials.size() == TileArea, "A WorldPainter tile has invalid terrain buffers.");
-        const auto masks = layers(*tile, result.convertedLayers);
+        TileJob job;
+        job.origin = origin;
+        job.offset = tile->number("minHeight");
+        job.tall = tile->number("tall");
+        job.heights = array(*tile, job.tall ? "tallHeightMap" : "heightMap");
+        job.waters = array(*tile, job.tall ? "tallWaterLevel" : "waterLevel");
+        job.materials = array(*tile, "terrain");
+        require(job.heights.size() == TileArea * (job.tall ? 4 : 2) && job.waters.size() == TileArea * (job.tall ? 2 : 1) &&
+                job.materials.size() == TileArea, "A WorldPainter tile has invalid terrain buffers.");
+        job.masks = layers(*tile, result.convertedLayers);
+        const auto &masks = job.masks;
         for (auto it = masks.combined.cbegin(); it != masks.combined.cend(); ++it) {
             addLayer(*it->first);
             require(it->second.size() == TileArea / 2, "A Combined Layer has an invalid tile buffer.");
             world.combinedLayers[it.key()].tiles.insert(origin, it->second.toByteArray());
         }
+        const auto nibbleBuffer = [&](QByteArray &painted, QByteArrayView buffer) {
+            const bool any = std::any_of(buffer.cbegin(), buffer.cend(), [](char value) { return value != 0; });
+            if (painted.isEmpty() && !any) { return; }
+            if (painted.isEmpty()) { painted = QByteArray((world.cells.size() + 1) / 2, 0); }
+            job.nibbles.emplace_back(painted.data(), buffer);
+        };
         for (auto it = masks.objects.cbegin(); it != masks.objects.cend(); ++it) {
             addLayer(*it->first);
             auto imported = world.objectLayers.find(it.key());
             if (imported == world.objectLayers.end()) { continue; }
-            const auto buffer = it->second;
-            for (int i = 0; i < std::min(TileArea, int(buffer.size() * 2)); ++i) {
-                world.setObjectIntensity(imported.value(), origin + QPoint(i % TileSize, i / TileSize), nibble(buffer, i));
-            }
+            nibbleBuffer(imported->painted, it->second);
         }
         for (auto it = masks.undergroundPockets.cbegin(); it != masks.undergroundPockets.cend(); ++it) {
             addPockets(*it->first, it.key());
             auto imported = world.undergroundPockets.find(it.key());
             if (imported == world.undergroundPockets.end()) { continue; }
-            const auto buffer = it->second;
-            for (int i = 0; i < std::min(TileArea, int(buffer.size() * 2)); ++i) {
-                world.setPocketIntensity(imported.value(), origin + QPoint(i % TileSize, i / TileSize), nibble(buffer, i));
-            }
+            nibbleBuffer(imported->painted, it->second);
         }
         for (auto it = masks.groundCover.cbegin(); it != masks.groundCover.cend(); ++it) {
             addLayer(*it->first);
@@ -810,12 +827,40 @@ static LegacyImport decode(const Surface &surface) {
                 }
             }
         }
+        jobs.push_back(std::move(job));
+    }
+    // Nibble buffers may have been reallocated while later layers were added; resolve them again by layer.
+    for (auto &job : jobs) {
+        job.nibbles.clear();
+        for (auto it = job.masks.objects.cbegin(); it != job.masks.objects.cend(); ++it) {
+            const auto imported = world.objectLayers.find(it.key());
+            if (imported != world.objectLayers.end() && !imported->painted.isEmpty()) { job.nibbles.emplace_back(imported->painted.data(), it->second); }
+        }
+        for (auto it = job.masks.undergroundPockets.cbegin(); it != job.masks.undergroundPockets.cend(); ++it) {
+            const auto imported = world.undergroundPockets.find(it.key());
+            if (imported != world.undergroundPockets.end() && !imported->painted.isEmpty()) { job.nibbles.emplace_back(imported->painted.data(), it->second); }
+        }
+    }
+    std::atomic<bool> convertedMaterials = false, convertedLayers = false;
+    const auto decodeTile = [&](const TileJob &job) {
+        const auto &masks = job.masks;
+        const auto origin = job.origin;
+        const auto row = world.bounds.width();
+        const auto base = world.index(origin);
+        for (const auto &[painted, buffer] : job.nibbles) {
+            for (int i = 0; i < std::min(TileArea, int(buffer.size() * 2)); ++i) {
+                const auto offset = base + qsizetype(i / TileSize) * row + i % TileSize;
+                const int shift = offset % 2 * 4;
+                auto &byte = painted[offset / 2];
+                byte = char((quint8(byte) & ~(15 << shift)) | ((nibble(buffer, i) & 15) << shift));
+            }
+        }
+        bool materials = false, layersConverted = false;
         for (int i = 0; i < TileArea; ++i) {
-            const QPoint point = origin + QPoint(i % TileSize, i / TileSize);
-            auto &cell = world.at(point);
-            const int height = tall ? qFromBigEndian<qint32>(heights.constData() + i * 4)
-                                    : qFromBigEndian<quint16>(heights.constData() + i * 2);
-            const qint64 rebased = qint64(height) + qint64(offset - MinY) * 256;
+            auto &cell = world.cells[base + qsizetype(i / TileSize) * row + i % TileSize];
+            const int height = job.tall ? qFromBigEndian<qint32>(job.heights.constData() + i * 4)
+                                        : qFromBigEndian<quint16>(job.heights.constData() + i * 2);
+            const qint64 rebased = qint64(height) + qint64(job.offset - MinY) * 256;
             cell.setRawHeight(qint32(std::clamp<qint64>(rebased, std::numeric_limits<qint32>::min(),
                                                        std::numeric_limits<qint32>::max() - 1)));
             const int chunk = ((i / TileSize) / 16) * 8 + ((i % TileSize) / 16);
@@ -825,13 +870,13 @@ static LegacyImport decode(const Surface &surface) {
             cell.hasHiddenHeightSample = !cell.present;
             cell.annotation = nibble(masks.annotations, i);
             if (!cell.present) { continue; }
-            const int water = tall ? qFromBigEndian<quint16>(waters.constData() + i * 2) : quint8(waters[i]);
-            cell.water = std::clamp(water + offset, MinY, MaxY);
-            const int material = quint8(materials[i]);
-            cell.terrain = convertTerrain(material, result.convertedMaterials);
+            const int water = job.tall ? qFromBigEndian<quint16>(job.waters.constData() + i * 2) : quint8(job.waters[i]);
+            cell.water = std::clamp(water + job.offset, MinY, MaxY);
+            const int material = quint8(job.materials[i]);
+            cell.terrain = convertTerrain(material, materials);
             if (isCustomTerrain(cell.terrain) && !world.customTerrain.contains(cell.terrain)) {
                 cell.terrain = Terrain::Grass;
-                result.convertedMaterials = true;
+                materials = true;
             }
             if (bit(masks.lava, i)) { cell.layers |= quint8(Layer::Lava); }
             if (bit(masks.frost, i)) { cell.layers |= quint8(Layer::Frost); }
@@ -842,7 +887,7 @@ static LegacyImport decode(const Surface &surface) {
             cell.chasmLevel = nibble(masks.chasms, i);
             cell.caveLevel = nibble(masks.caves, i);
             if (i < masks.biomes.size() && quint8(masks.biomes[i]) != 255) {
-                cell.biome = convertBiome(quint8(masks.biomes[i]), result.convertedLayers);
+                cell.biome = convertBiome(quint8(masks.biomes[i]), layersConverted);
                 cell.biomeExplicit = true;
             }
             else if (surface.key.id == Nether.id) { cell.biome = Biome::NetherWastes; }
@@ -851,7 +896,21 @@ static LegacyImport decode(const Surface &surface) {
             // override that choice (for example a column whose rounded height reaches the water surface), so leave it neutral.
             else { cell.biome = Biome::Plains; }
         }
+        if (materials) { convertedMaterials = true; }
+        if (layersConverted) { convertedLayers = true; }
+    };
+    {
+        const int threads = std::clamp(int(std::thread::hardware_concurrency()), 1, 16);
+        std::atomic<std::size_t> next = 0;
+        std::vector<std::thread> workers;
+        for (int t = 1; t < threads && jobs.size() > 1; ++t) {
+            workers.emplace_back([&] { for (std::size_t i; (i = next++) < jobs.size();) { decodeTile(jobs[i]); } });
+        }
+        for (std::size_t i; (i = next++) < jobs.size();) { decodeTile(jobs[i]); }
+        for (auto &worker : workers) { worker.join(); }
     }
+    result.convertedMaterials = result.convertedMaterials || convertedMaterials;
+    result.convertedLayers = result.convertedLayers || convertedLayers;
     if (!world.combinedLayers.isEmpty()) {
         for (const auto &tile : surface.tiles) { world.combinedTileOrder.push_back(tile.origin); }
     }

@@ -53,6 +53,18 @@ int main(int argc, char **argv) {
             std::printf("%d of %d files match Java WorldPainter\n", files - failures, files);
             return failures == 0 && files > 0 ? 0 : 1;
         }
+        if (arguments.size() == 4 && arguments[1] == "load") {
+            // Repeated loads for profiling; prints the median.
+            std::vector<double> times;
+            for (int i = 0; i < arguments[3].toInt(); ++i) {
+                timer.start();
+                const auto imported = readLegacyWorld(arguments[2]);
+                times.push_back(timer.nsecsElapsed() / 1e9);
+            }
+            std::sort(times.begin(), times.end());
+            std::printf("load median %.3f min %.3f\n", times[times.size() / 2], times.front());
+            return 0;
+        }
         if ((arguments.size() == 5 || arguments.size() == 6) && arguments[1] == "export") {
             const bool parity = arguments[4] == "parity";
             timer.start();
