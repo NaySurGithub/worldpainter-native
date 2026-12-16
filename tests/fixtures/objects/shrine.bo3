@@ -1,0 +1,18 @@
+# A small shrine
+Author: WorldPainter Native tests
+RotateRandomly: true
+Block(-1,0,-1,SANDSTONE)
+Block(-1,0,0,SANDSTONE)
+Block(-1,0,1,SANDSTONE)
+Block(0,0,-1,SANDSTONE)
+Block(0,0,0,SANDSTONE)
+Block(0,0,1,SANDSTONE)
+Block(1,0,-1,SANDSTONE)
+Block(1,0,0,SANDSTONE)
+Block(1,0,1,SANDSTONE)
+Block(0,1,0,LOG:1)
+Block(0,2,0,LEAVES:5)
+Block(-1,1,-1,WOOD_STAIRS:2)
+Block(1,1,1,53:1)
+Block(1,1,-1,FENCE)
+BlockCheck(0,-1,0,GRASS)

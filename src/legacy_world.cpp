@@ -147,6 +147,13 @@ TerrainMaterial readJavaMaterial(const java::Object &material) {
             }
         }
     }
+    // Material.readResolve: a material with an identity is Material.get(identity), which picks the legacy block ID and
+    // data value itself.
+    if (identity && !result.id.isEmpty()) {
+        auto order = result.propertyOrder;
+        result = resolveTerrainMaterial(result.id, result.properties);
+        result.propertyOrder = std::move(order);
+    }
     return result;
 }
 

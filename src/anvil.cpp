@@ -1434,6 +1434,12 @@ public:
     int maxHeight() const override { return maxHeight_; }
     bool nameBased() const override { return nameBased_; }
 
+    void addBlockEntity(int x, int y, const QByteArray &compound) override {
+        const auto found = chunks_.find({floorDiv(x, ChunkSize), floorDiv(y, ChunkSize)});
+        if (found == chunks_.end() || found->second.blocks.empty()) { return; }
+        found->second.blockEntities.push_back(nbt::read(compound));
+    }
+
 private:
     const ObjectBlock &describe(Block block) {
         auto found = described_.find(block);

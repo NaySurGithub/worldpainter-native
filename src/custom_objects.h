@@ -2,6 +2,7 @@
 
 #include "java_random.h"
 #include "java_serialization.h"
+#include "nbt.h"
 #include "object_render.h"
 
 #include <QRect>
@@ -32,6 +33,8 @@ struct PlacedObject {
     CustomObjectAttributes attributes;
     QVector<qint32> blocks;
     QVector<TerrainMaterial> palette;
+    // Block entities with positions relative to the object: x, y (height) and z.
+    std::vector<nbt::Tag> blockEntities;
     ObjectVector offset() const { return attributes.offset.value_or(ObjectVector{}); }
     qint32 blockAt(int x, int y, int z) const { return blocks[(qsizetype(x) * size.y + y) * size.z + z]; }
 };

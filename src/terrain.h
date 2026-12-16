@@ -268,6 +268,14 @@ struct CustomObject {
     QVector<qint32> blocks;
     QVector<TerrainMaterial> palette;
     CustomObjectAttributes attributes;
+    // Block entities as NBT compounds (keys in the order WorldPainter holds them) with x, y (height) and z relative to
+    // the object.
+    QVector<QByteArray> blockEntities;
+    // Structure objects (Structure.ignoreAir): leave explicit air blocks out.
+    bool ignoreAir = false;
+    // Per palette entry: the material was first created by reading a Java project, so WorldPainter holds its block
+    // name as an uninterned string (which its connecting-block test compares by reference).
+    QVector<bool> deserializedNames;
     // The serialized Java object (with its class graph) for objects imported from Java projects, kept for Java saves.
     QByteArray java;
     // The original object file for objects loaded natively.

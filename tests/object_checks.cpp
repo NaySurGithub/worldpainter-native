@@ -3,6 +3,8 @@
 #include "custom_objects.h"
 #include "java_project.h"
 #include "legacy_world.h"
+#include "nbt.h"
+#include <set>
 
 #include <QCoreApplication>
 #include <QCryptographicHash>
@@ -49,6 +51,34 @@ int exportProject(const QStringList &arguments) {
     return 0;
 }
 
+void printGraph(const java::Object *object, int depth, std::set<const java::Object *> &seen, int maxDepth) {
+    const std::string indent(depth * 2, ' ');
+    if (!object) { std::cout << indent << "null\n"; return; }
+    const char *kinds[] = {"Descriptor", "Instance", "Array", "String", "Enum", "Class"};
+    std::cout << indent << kinds[int(object->kind)];
+    if (object->descriptor) { std::cout << " " << object->descriptor->text.toStdString(); }
+    if (object->kind == java::Object::Kind::String || object->kind == java::Object::Kind::Enum) { std::cout << " \"" << object->text.toStdString() << "\""; }
+    if (object->kind == java::Object::Kind::Array) { std::cout << " len(children)=" << object->children.size() << " bytes=" << object->primitiveArray().size(); }
+    if (seen.count(object)) { std::cout << " (seen)\n"; return; }
+    seen.insert(object);
+    std::cout << '\n';
+    if (depth >= maxDepth) { return; }
+    for (const auto &[name, value] : object->scalars) { std::cout << indent << "  ." << name.toStdString() << " = " << value << '\n'; }
+    for (const auto &[field, value] : object->shadowScalars) { std::cout << indent << "  ^" << field->name.toStdString() << " = " << value << '\n'; }
+    for (const auto &[name, value] : object->fields) { std::cout << indent << "  ." << name.toStdString() << ":\n"; printGraph(value, depth + 2, seen, maxDepth); }
+    int i = 0;
+    for (const auto *child : object->children) {
+        if (i++ > 12) { std::cout << indent << "  ...\n"; break; }
+        printGraph(child, depth + 1, seen, maxDepth);
+    }
+    int j = 0;
+    for (const auto &annotation : object->annotations) {
+        if (j++ > 6) { break; }
+        if (annotation.object) { std::cout << indent << "  @\n"; printGraph(annotation.object, depth + 2, seen, maxDepth); }
+        else { std::cout << indent << "  @block " << annotation.block.size() << "\n"; }
+    }
+}
+
 } // namespace
 
 int main(int argc, char **argv) {
@@ -56,6 +86,17 @@ int main(int argc, char **argv) {
     const auto arguments = app.arguments();
     try {
         if ((arguments.size() == 5 || arguments.size() == 6) && arguments[1] == "--export") { return exportProject(arguments); }
+        if (arguments.size() == 5 && arguments[1] == "--graph") {
+            const auto stream = java::read(nbt::unzip(readFile(arguments[2]), 512 * 1024 * 1024));
+            std::set<const java::Object *> seen;
+            for (const auto &object : stream.objects) {
+                if (object->kind == java::Object::Kind::Instance && object->is(arguments[3])) {
+                    printGraph(object.get(), 0, seen, arguments[4].toInt());
+                    break;
+                }
+            }
+            return 0;
+        }
         if (arguments.size() == 3 && arguments[1] == "--dump") {
             const auto imported = readLegacyWorld(arguments[2]);
             for (auto it = imported.world.objectLayers.cbegin(); it != imported.world.objectLayers.cend(); ++it) {

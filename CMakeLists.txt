@@ -91,6 +91,12 @@ if(BUILD_TESTING)
     add_test(NAME objects_export_1_12 COMMAND object_checks --export
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/objects-1.12.world" 112 "${CMAKE_CURRENT_BINARY_DIR}/objects-1.12"
         7ede5c23de8728bea91eafb14a5e87a183c9dc18f6867be081a5a904be54107b)
+    add_test(NAME object_files_export_1_21_11 COMMAND object_checks --export
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/object-files-1.21.11.world" 12111 "${CMAKE_CURRENT_BINARY_DIR}/object-files-1.21.11"
+        e62f5c59d162571b0151233e6383fe7b6cdfae31b6d9fd05211dfaf9232179f5)
+    add_test(NAME object_files_export_1_12 COMMAND object_checks --export
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/object-files-1.12.world" 112 "${CMAKE_CURRENT_BINARY_DIR}/object-files-1.12"
+        ccca863eabf0a035cf37c7b1d87a88bb5a255d85099af89f3ec9b92512e5ba13)
     add_executable(export_parity tests/export_parity.cpp)
     target_link_libraries(export_parity PRIVATE worldpainter_core)
     target_compile_definitions(export_parity PRIVATE WP_FIXTURES_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures")

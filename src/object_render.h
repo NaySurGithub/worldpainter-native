@@ -35,6 +35,8 @@ public:
     // Whether the target format stores blocks by name (Minecraft 1.13 and later).
     virtual bool nameBased() const = 0;
     virtual bool waterloggedLeaves() const { return nameBased(); }
+    // Adds a block entity (an NBT compound with its absolute x, y and z already set) to the chunk holding x, y.
+    virtual void addBlockEntity(int x, int y, const QByteArray &compound) { Q_UNUSED(x) Q_UNUSED(y) Q_UNUSED(compound) }
 };
 
 struct ObjectShape {

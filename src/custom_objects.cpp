@@ -12,6 +12,8 @@
 #include <algorithm>
 #include <array>
 #include <bit>
+#include <climits>
+#include <functional>
 #include <cmath>
 #include <map>
 #include <stdexcept>
@@ -147,6 +149,31 @@ TerrainMaterial mirrorWith(const TerrainMaterial &material, Scheme scheme, int a
 
 bool legacy(const TerrainMaterial &material) { return material.blockType != -1; }
 
+QString materialKey(const TerrainMaterial &material) {
+    QString key = material.id;
+    for (auto it = material.properties.cbegin(); it != material.properties.cend(); ++it) { key += '|' + it.key() + '=' + it.value(); }
+    return key;
+}
+
+// Material identities WorldPainter creates before it loads a project: the legacy materials and its material constants.
+bool preexistingMaterial(const TerrainMaterial &material) {
+    static const QSet<QString> extras = [] {
+        static constexpr const char *names[]{
+#include "data/preexisting_materials.inc"
+        };
+        QSet<QString> result;
+        for (const auto *name : names) { result.insert(QString::fromUtf8(name)); }
+        return result;
+    }();
+    if (material.id.startsWith(u"legacy:block_")) { return true; }
+    const auto exact = resolveTerrainMaterial(material.id, material.properties);
+    if (exact.blockType >= 0 && legacyTerrainMaterial(exact.blockType, exact.blockData).properties == material.properties &&
+        legacyTerrainMaterial(exact.blockType, exact.blockData).id == material.id) {
+        return true;
+    }
+    return extras.contains(materialKey(material));
+}
+
 // --- Java objects -------------------------------------------------------------------------------------------------
 
 const Object *listItems(const Object *list) {
@@ -265,6 +292,314 @@ std::optional<CustomObject> readBo2Object(const Object &value) {
     return object;
 }
 
+// --- java.util.HashMap iteration order for String keys -------------------------------------------------------------
+
+quint32 stringHash(const QString &value) {
+    quint32 hash = 0;
+    for (const auto letter : value) { hash = hash * 31 + letter.unicode(); }
+    return hash;
+}
+
+int tableSizeFor(int capacity) {
+    int n = 1;
+    while (n < capacity) { n <<= 1; }
+    return std::max(1, n);
+}
+
+// A HashMap<String, ?> as far as its iteration order is concerned.
+class JavaStringMap {
+public:
+    static JavaStringMap empty() { return JavaStringMap(0); }
+    // new HashMap<>(map)
+    static JavaStringMap copyOf(const QStringList &keys) {
+        JavaStringMap map(keys.isEmpty() ? 0 : tableSizeFor(int(float(keys.size()) / 0.75f + 1.0f)));
+        for (const auto &key : keys) { map.put(key); }
+        return map;
+    }
+    // HashMap.readObject
+    static JavaStringMap deserialized(const QStringList &keys) {
+        const float fc = float(keys.size()) / 0.75f + 1.0f;
+        JavaStringMap map(fc < 16 ? 16 : tableSizeFor(int(fc)));
+        for (const auto &key : keys) { map.put(key); }
+        return map;
+    }
+    void put(const QString &key) {
+        if (capacity_ == 0) { resize(16); }
+        auto &bucket = table_[index(key, capacity_)];
+        if (std::find(bucket.begin(), bucket.end(), key) != bucket.end()) { return; }
+        bucket.push_back(key);
+        if (++size_ > capacity_ * 3 / 4) { resize(capacity_ * 2); }
+    }
+    void remove(const QString &key) {
+        if (capacity_ == 0) { return; }
+        auto &bucket = table_[index(key, capacity_)];
+        const auto found = std::find(bucket.begin(), bucket.end(), key);
+        if (found != bucket.end()) { bucket.erase(found); --size_; }
+    }
+    QStringList keys() const {
+        QStringList result;
+        for (const auto &bucket : table_) { for (const auto &key : bucket) { result.append(key); } }
+        return result;
+    }
+
+private:
+    explicit JavaStringMap(int capacity) { if (capacity) { resize(capacity); } }
+    static int index(const QString &key, int capacity) {
+        const auto hash = stringHash(key);
+        return int((hash ^ (hash >> 16)) & quint32(capacity - 1));
+    }
+    void resize(int capacity) {
+        std::vector<std::vector<QString>> table(capacity);
+        for (const auto &bucket : table_) { for (const auto &key : bucket) { table[index(key, capacity)].push_back(key); } }
+        table_ = std::move(table);
+        capacity_ = capacity;
+    }
+    std::vector<std::vector<QString>> table_;
+    int capacity_ = 0, size_ = 0;
+};
+
+// CompoundTag.clone(): a new HashMap filled in iteration order, recursively.
+void cloneOrder(nbt::Tag &tag) {
+    if (tag.type == nbt::Type::Compound) {
+        auto map = JavaStringMap::empty();
+        for (const auto &key : tag.keyOrder) { map.put(key); }
+        tag.keyOrder = map.keys();
+        for (auto &[name, child] : tag.fields) { cloneOrder(child); }
+    } else if (tag.type == nbt::Type::List) {
+        for (auto &child : tag.children) { cloneOrder(child); }
+    }
+}
+
+// --- JNBT tags in Java projects -------------------------------------------------------------------------------------
+
+std::optional<nbt::Tag> jnbt(const Object *value) {
+    if (!value || value->kind != Object::Kind::Instance || !value->descriptor) { return std::nullopt; }
+    const auto type = value->descriptor->text;
+    nbt::Tag tag;
+    const auto *payload = value->get("value");
+    const auto primitive = [&]() { return payload ? payload->primitiveArray() : QByteArrayView{}; };
+    if (type == u"org.jnbt.ByteTag") { tag.type = nbt::Type::Byte; tag.number = qint8(value->number("value")); }
+    else if (type == u"org.jnbt.ShortTag") { tag.type = nbt::Type::Short; tag.number = qint16(value->number("value")); }
+    else if (type == u"org.jnbt.IntTag") { tag.type = nbt::Type::Int; tag.number = qint32(value->number("value")); }
+    else if (type == u"org.jnbt.LongTag") { tag.type = nbt::Type::Long; tag.number = value->number("value"); }
+    else if (type == u"org.jnbt.FloatTag") { tag.type = nbt::Type::Float; tag.real = std::bit_cast<float>(quint32(value->number("value"))); }
+    else if (type == u"org.jnbt.DoubleTag") { tag.type = nbt::Type::Double; tag.real = std::bit_cast<double>(quint64(value->number("value"))); }
+    else if (type == u"org.jnbt.StringTag") { tag.type = nbt::Type::String; tag.text = payload ? payload->text : QString(); }
+    else if (type == u"org.jnbt.ByteArrayTag") { tag.type = nbt::Type::Bytes; tag.bytes = primitive().toByteArray(); }
+    else if (type == u"org.jnbt.IntArrayTag") {
+        tag.type = nbt::Type::Ints;
+        const auto bytes = primitive();
+        for (qsizetype i = 0; i + 4 <= bytes.size(); i += 4) { tag.ints.append(qFromBigEndian<qint32>(bytes.data() + i)); }
+    } else if (type == u"org.jnbt.LongArrayTag") {
+        tag.type = nbt::Type::Longs;
+        const auto bytes = primitive();
+        for (qsizetype i = 0; i + 8 <= bytes.size(); i += 8) { tag.longs.append(qFromBigEndian<qint64>(bytes.data() + i)); }
+    } else if (type == u"org.jnbt.ListTag") {
+        tag.type = nbt::Type::List;
+        static const std::map<QString, nbt::Type> elements{{"org.jnbt.ByteTag", nbt::Type::Byte}, {"org.jnbt.ShortTag", nbt::Type::Short},
+            {"org.jnbt.IntTag", nbt::Type::Int}, {"org.jnbt.LongTag", nbt::Type::Long}, {"org.jnbt.FloatTag", nbt::Type::Float},
+            {"org.jnbt.DoubleTag", nbt::Type::Double}, {"org.jnbt.ByteArrayTag", nbt::Type::Bytes}, {"org.jnbt.StringTag", nbt::Type::String},
+            {"org.jnbt.ListTag", nbt::Type::List}, {"org.jnbt.CompoundTag", nbt::Type::Compound}, {"org.jnbt.IntArrayTag", nbt::Type::Ints},
+            {"org.jnbt.LongArrayTag", nbt::Type::Longs}};
+        if (const auto *element = value->get("type")) {
+            const auto name = element->kind == Object::Kind::Class && element->descriptor ? element->descriptor->text : element->text;
+            const auto found = elements.find(name);
+            tag.element = found == elements.end() ? nbt::Type::End : found->second;
+        }
+        if (const auto *items = listItems(payload)) {
+            for (const auto *item : items->children) {
+                auto child = jnbt(item);
+                if (!child) { return std::nullopt; }
+                tag.children.push_back(std::move(*child));
+            }
+        }
+    } else if (type == u"org.jnbt.CompoundTag") {
+        tag.type = nbt::Type::Compound;
+        QStringList keys;
+        if (payload) {
+            for (std::size_t i = 1; i < payload->children.size(); i += 2) {
+                const auto *key = payload->children[i - 1];
+                auto child = jnbt(payload->children[i]);
+                if (!key || !child) { return std::nullopt; }
+                tag.fields[key->text] = std::move(*child);
+                keys.append(key->text);
+            }
+        }
+        // HashMap.readObject re-inserts the serialized entries into a table sized for their count.
+        tag.keyOrder = JavaStringMap::deserialized(keys).keys();
+    } else {
+        return std::nullopt;
+    }
+    return tag;
+}
+
+void readBlockEntities(const Object *list, CustomObject &object) {
+    const auto *items = listItems(list);
+    if (!items) { return; }
+    const auto *elements = items->get("elements") ? items->get("elements") : items;
+    for (const auto *item : elements->children) {
+        if (!item) { continue; }
+        auto tag = jnbt(item->get("tag"));
+        if (tag && tag->type == nbt::Type::Compound) { object.blockEntities.append(nbt::write(*tag)); }
+    }
+}
+
+ObjectVector guessOffset(const CustomObject &object, const std::function<bool(int, int, int)> &mask) {
+    int offsetZ = INT_MIN, lowX = 0, highX = 0, lowY = 0, highY = 0;
+    for (int z = 0; z < object.size.z && offsetZ == INT_MIN; ++z) {
+        for (int x = 0; x < object.size.x; ++x) {
+            for (int y = 0; y < object.size.y; ++y) {
+                if (!mask(x, y, z)) { continue; }
+                if (offsetZ == INT_MIN) {
+                    offsetZ = z;
+                    lowX = highX = x;
+                    lowY = highY = y;
+                } else {
+                    if (x < lowX) { lowX = x; } else if (x > highX) { highX = x; }
+                    if (y < lowY) { lowY = y; } else if (y > highY) { highY = y; }
+                }
+            }
+        }
+    }
+    if (offsetZ == INT_MIN) { return {}; }
+    return {-(lowX + highX) / 2, -(lowY + highY) / 2, -offsetZ};
+}
+
+bool isPlainAir(const TerrainMaterial &material) { return material.id == u"minecraft:air" && material.properties.isEmpty(); }
+
+std::optional<CustomObject> readSchematic(const Object &value) {
+    CustomObject object;
+    object.kind = CustomObject::Kind::Schematic;
+    if (const auto *name = value.get("name")) { object.name = name->text; }
+    const int width = int(value.number("width")), length = int(value.number("length")), height = int(value.number("height"));
+    allocate(object, {width, length, height});
+    const auto blocks = value.get("blocks") ? value.get("blocks")->primitiveArray() : QByteArrayView{};
+    const auto data = value.get("data") ? value.get("data")->primitiveArray() : QByteArrayView{};
+    const auto add = value.get("addBlocks") ? value.get("addBlocks")->primitiveArray() : QByteArrayView{};
+    const qsizetype count = qsizetype(width) * length * height;
+    if (blocks.size() < count || data.size() < count) { return std::nullopt; }
+    std::map<QString, int> palette;
+    for (int z = 0; z < height; ++z) {
+        for (int y = 0; y < length; ++y) {
+            for (int x = 0; x < width; ++x) {
+                const int offset = x + width * y + width * length * z;
+                if (blocks[offset] == 0) { continue; }
+                int id = quint8(blocks[offset]);
+                if (!add.isEmpty() && offset / 2 < add.size()) {
+                    id |= offset % 2 == 0 ? (quint8(add[offset / 2]) & 0x0f) << 8 : (quint8(add[offset / 2]) & 0xf0) << 4;
+                }
+                setBlock(object, palette, x, y, z, legacyTerrainMaterial(id, quint8(data[offset]) & 15));
+            }
+        }
+    }
+    readAttributes(value.get("attributes"), object.attributes);
+    if (const auto *origin = value.get("origin")) {
+        const auto at = point(*origin);
+        object.attributes.offset = ObjectVector{-at.x, -at.y, -at.z};
+    }
+    if (value.number("version") < 1 && !value.get("attributes")) { return std::nullopt; }
+    readBlockEntities(value.get("tileEntities"), object);
+    return object;
+}
+
+std::optional<CustomObject> readSchem(const Object &value) {
+    CustomObject object;
+    object.kind = CustomObject::Kind::Schem;
+    if (const auto *name = value.get("name")) { object.name = name->text; }
+    const int width = int(value.number("width")), length = int(value.number("length")), height = int(value.number("height"));
+    allocate(object, {width, length, height});
+    const auto *palette = value.get("palette");
+    const auto blocks = value.get("blocks") ? value.get("blocks")->primitiveArray() : QByteArrayView{};
+    if (!palette || blocks.size() < qsizetype(width) * length * height * 4) { return std::nullopt; }
+    std::vector<std::optional<TerrainMaterial>> materials;
+    for (const auto *entry : palette->children) {
+        materials.push_back(entry ? std::optional(readJavaMaterial(*entry)) : std::nullopt);
+    }
+    std::map<QString, int> indexes;
+    for (int z = 0; z < height; ++z) {
+        for (int y = 0; y < length; ++y) {
+            for (int x = 0; x < width; ++x) {
+                const auto index = qFromBigEndian<qint32>(blocks.data() + 4 * (x + y * width + z * width * length));
+                if (index < 0 || index >= qint32(materials.size())) { return std::nullopt; }
+                const auto &material = materials[index];
+                if (!material || isPlainAir(*material)) { continue; }
+                setBlock(object, indexes, x, y, z, *material);
+            }
+        }
+    }
+    readAttributes(value.get("attributes"), object.attributes);
+    readBlockEntities(value.get("tileEntities"), object);
+    return object;
+}
+
+std::optional<CustomObject> readStructure(const Object &value) {
+    CustomObject object;
+    object.kind = CustomObject::Kind::Structure;
+    if (const auto *name = value.get("name")) { object.name = name->text; }
+    const auto root = jnbt(value.get("root"));
+    if (!root || root->type != nbt::Type::Compound || !root->fields.contains("size")) { return std::nullopt; }
+    const auto &size = root->fields.at("size").children;
+    if (size.size() != 3) { return std::nullopt; }
+    allocate(object, {int(size[0].number), int(size[2].number), int(size[1].number)});
+    const auto *blocks = value.get("blocks");
+    if (!blocks) { return std::nullopt; }
+    std::map<QString, int> palette;
+    for (std::size_t i = 1; i < blocks->children.size(); i += 2) {
+        const auto *key = blocks->children[i - 1];
+        const auto *material = blocks->children[i];
+        if (!key) { continue; }
+        const auto at = point(*key);
+        if (at.x < 0 || at.y < 0 || at.z < 0 || at.x >= object.size.x || at.y >= object.size.y || at.z >= object.size.z) { return std::nullopt; }
+        // A null material keeps the position masked in without a block; treat it as air.
+        setBlock(object, palette, at.x, at.y, at.z, material ? readJavaMaterial(*material) : resolveTerrainMaterial("minecraft:air", {}));
+    }
+    readAttributes(value.get("attributes"), object.attributes);
+    object.ignoreAir = true;
+    if (const auto *map = value.get("attributes")) {
+        for (std::size_t i = 1; i < map->children.size(); i += 2) {
+            if (map->children[i - 1] && map->children[i - 1]->text == u"Structure.ignoreAir") {
+                if (const auto flag = boxed(map->children[i])) { object.ignoreAir = *flag != 0; }
+            }
+        }
+    }
+    readBlockEntities(value.get("tileEntities"), object);
+    return object;
+}
+
+std::optional<CustomObject> readBo3Object(const Object &value) {
+    CustomObject object;
+    object.kind = CustomObject::Kind::Bo3;
+    if (const auto *name = value.get("name")) { object.name = name->text; }
+    const auto *origin = value.get("origin");
+    const auto *dimensions = value.get("dimensions");
+    const auto *blocks = value.get("blocks");
+    if (!origin || !dimensions || !blocks) { return std::nullopt; }
+    const auto offset = point(*origin);
+    allocate(object, point(*dimensions));
+    std::map<QString, int> palette;
+    for (std::size_t i = 1; i < blocks->children.size(); i += 2) {
+        const auto *key = blocks->children[i - 1];
+        const auto *spec = blocks->children[i];
+        if (!key || !spec) { continue; }
+        const auto *stored = spec->get("material");
+        if (!stored) { return std::nullopt; }
+        const auto at = point(*key);
+        const int x = at.x + offset.x, y = at.y + offset.y, z = at.z + offset.z;
+        if (x < 0 || y < 0 || z < 0 || x >= object.size.x || y >= object.size.y || z >= object.size.z) { return std::nullopt; }
+        setBlock(object, palette, x, y, z, readJavaMaterial(*stored));
+        if (const auto *entity = spec->get("tileEntity")) {
+            if (auto tag = jnbt(entity->get("tag")); tag && tag->type == nbt::Type::Compound) {
+                for (const auto &[field, number] : std::initializer_list<std::pair<const char *, int>>{{"x", x}, {"y", z}, {"z", y}}) {
+                    tag->fields[field] = nbt::integer(number);
+                }
+                object.blockEntities.append(nbt::write(*tag));
+            }
+        }
+    }
+    readAttributes(value.get("attributes"), object.attributes);
+    return object;
+}
+
 } // namespace
 
 TerrainMaterial rotateMaterial(const TerrainMaterial &material, int steps, bool nameBased) {
@@ -294,8 +629,35 @@ TerrainMaterial mirrorMaterial(const TerrainMaterial &material, int axis, bool n
 }
 
 PlacedObject placeObject(const CustomObject &object) {
-    return {object.size, object.attributes, object.blocks, object.palette};
+    PlacedObject placed{object.size, object.attributes, object.blocks, object.palette, {}};
+    if (object.ignoreAir) {
+        for (auto &block : placed.blocks) {
+            if (block >= 0 && isPlainAir(object.palette[block])) { block = -1; }
+        }
+    }
+    for (const auto &entity : object.blockEntities) { placed.blockEntities.push_back(nbt::read(entity)); }
+    return placed;
 }
+
+namespace {
+
+// TileEntity.setX/setY/setZ: replace the value, or add the key to the HashMap.
+void setInt(nbt::Tag &tag, const QString &key, int value) {
+    if (!tag.fields.contains(key)) {
+        auto map = JavaStringMap::empty();
+        for (const auto &name : tag.keyOrder) { map.put(name); }
+        map.put(key);
+        tag.keyOrder = map.keys();
+    }
+    tag.fields[key] = nbt::integer(value);
+}
+
+int intField(const nbt::Tag &tag, const char *key) {
+    const auto found = tag.fields.find(key);
+    return found == tag.fields.end() ? 0 : int(found->second.number);
+}
+
+} // namespace
 
 PlacedObject transformObject(const PlacedObject &object, int mirror, int rotateSteps, bool nameBased) {
     PlacedObject current = object;
@@ -304,8 +666,13 @@ PlacedObject transformObject(const PlacedObject &object, int mirror, int rotateS
     };
     if (mirror) {
         const bool yAxis = mirror == 2;
-        PlacedObject next{current.size, current.attributes, QVector<qint32>(current.blocks.size()), current.palette};
+        PlacedObject next{current.size, current.attributes, QVector<qint32>(current.blocks.size()), current.palette, current.blockEntities};
         const auto dims = current.size;
+        for (auto &entity : next.blockEntities) {
+            cloneOrder(entity);
+            if (yAxis) { setInt(entity, "z", dims.y - intField(entity, "z") - 1); }
+            else { setInt(entity, "x", dims.x - intField(entity, "x") - 1); }
+        }
         const auto offset = current.offset();
         setOffset(next.attributes, yAxis ? ObjectVector{offset.x, -(dims.y - (-offset.y) - 1), offset.z}
                                          : ObjectVector{-(dims.x - (-offset.x) - 1), offset.y, offset.z});
@@ -330,8 +697,17 @@ PlacedObject transformObject(const PlacedObject &object, int mirror, int rotateS
             case 2: offset = {-(orig.x - (-offset.x) - 1), -(orig.y - (-offset.y) - 1), offset.z}; break;
             case 3: offset = {offset.y, -(orig.x - (-offset.x) - 1), offset.z}; break;
         }
-        PlacedObject next{dims, current.attributes, QVector<qint32>(current.blocks.size()), current.palette};
+        PlacedObject next{dims, current.attributes, QVector<qint32>(current.blocks.size()), current.palette, current.blockEntities};
         setOffset(next.attributes, offset);
+        for (auto &entity : next.blockEntities) {
+            cloneOrder(entity);
+            const int ex = intField(entity, "x"), ez = intField(entity, "z");
+            switch (steps) {
+                case 1: setInt(entity, "x", dims.x - ez - 1); setInt(entity, "z", ex); break;
+                case 2: setInt(entity, "x", dims.x - ex - 1); setInt(entity, "z", dims.y - ez - 1); break;
+                case 3: setInt(entity, "x", ez); setInt(entity, "z", dims.y - ex - 1); break;
+            }
+        }
         for (auto &material : next.palette) { material = rotateMaterial(material, steps, nameBased); }
         for (int x = 0; x < dims.x; ++x) {
             for (int y = 0; y < dims.y; ++y) {
@@ -352,8 +728,19 @@ PlacedObject transformObject(const PlacedObject &object, int mirror, int rotateS
 }
 
 std::optional<CustomObject> readJavaCustomObject(const Object &value) {
+    const auto flagged = [](std::optional<CustomObject> object) {
+        if (object) {
+            object->deserializedNames.clear();
+            for (const auto &material : object->palette) { object->deserializedNames.append(!preexistingMaterial(material)); }
+        }
+        return object;
+    };
     try {
-        if (value.is("org.pepsoft.worldpainter.layers.bo2.Bo2Object")) { return readBo2Object(value); }
+        if (value.is("org.pepsoft.worldpainter.layers.bo2.Bo2Object")) { return flagged(readBo2Object(value)); }
+        if (value.is("org.pepsoft.worldpainter.layers.bo2.Schematic")) { return flagged(readSchematic(value)); }
+        if (value.is("org.pepsoft.worldpainter.layers.bo2.Schem")) { return flagged(readSchem(value)); }
+        if (value.is("org.pepsoft.worldpainter.layers.bo2.Structure")) { return flagged(readStructure(value)); }
+        if (value.is("org.pepsoft.worldpainter.layers.bo2.Bo3Object")) { return flagged(readBo3Object(value)); }
     } catch (const std::exception &) {}
     return std::nullopt;
 }
@@ -454,14 +841,18 @@ private:
     JavaRandom random_{0};
 };
 
-bool wouldConnect(const ObjectBlock &one, const ObjectBlock &two) {
+// WPObjectUtils.wouldConnect. It compares block names by reference, so a material read from a Java project (with an
+// uninterned name) only matches materials with the same identity.
+bool wouldConnect(const ObjectBlock &one, const ObjectBlock &two, const QSet<QString> &deserialized) {
     const auto connecting = [](const TerrainMaterial &material) {
         return material.id.endsWith(u"_fence") || material.id.endsWith(u"glass_pane") || material.id == u"minecraft:iron_bars";
     };
     if (one.info.veryInsubstantial || two.info.veryInsubstantial) { return false; }
     if (connecting(one.material) || one.named(u"minecraft:cobblestone_wall") || connecting(two.material) ||
         two.named(u"minecraft:cobblestone_wall")) {
-        return one.material.id == two.material.id || (one.solid() && one.opaque()) || (two.solid() && two.opaque());
+        const bool sameName = one.material.id == two.material.id &&
+            (deserialized.isEmpty() || deserialized.contains(materialKey(one.material)) == deserialized.contains(materialKey(two.material)));
+        return sameName || (one.solid() && one.opaque()) || (two.solid() && two.opaque());
     }
     return false;
 }
@@ -470,6 +861,7 @@ struct ExportContext {
     const World &world;
     ObjectWorld &target;
     bool bottomless;
+    QSet<QString> deserialized;
     int terrainHeight(int x, int y) const {
         const QPoint point(x, y);
         return world.contains(point) ? blockHeight(world.at(point)) : std::numeric_limits<int>::min();
@@ -519,8 +911,8 @@ bool isRoom(ExportContext &context, const PlacedObject &object, int x, int y, in
                                 : !existing.info.veryInsubstantial) {
                             return false;
                         }
-                        if (wouldConnect(block, world.blockAt(worldX - 1, worldY, worldZ)) || wouldConnect(block, world.blockAt(worldX, worldY - 1, worldZ)) ||
-                            wouldConnect(block, world.blockAt(worldX + 1, worldY, worldZ)) || wouldConnect(block, world.blockAt(worldX, worldY + 1, worldZ))) {
+                        if (wouldConnect(block, world.blockAt(worldX - 1, worldY, worldZ), context.deserialized) || wouldConnect(block, world.blockAt(worldX, worldY - 1, worldZ), context.deserialized) ||
+                            wouldConnect(block, world.blockAt(worldX + 1, worldY, worldZ), context.deserialized) || wouldConnect(block, world.blockAt(worldX, worldY + 1, worldZ), context.deserialized)) {
                             return false;
                         }
                     }
@@ -531,8 +923,8 @@ bool isRoom(ExportContext &context, const PlacedObject &object, int x, int y, in
                         const bool airOrFluid = existing.named(u"minecraft:air") || existing.named(u"minecraft:water") ||
                                                 existing.named(u"minecraft:lava");
                         if (collision == CustomObjectAttributes::CollideAll ? !airOrFluid : !existing.info.veryInsubstantial) { return false; }
-                        if (wouldConnect(block, world.blockAt(worldX - 1, worldY, worldZ)) || wouldConnect(block, world.blockAt(worldX, worldY - 1, worldZ)) ||
-                            wouldConnect(block, world.blockAt(worldX + 1, worldY, worldZ)) || wouldConnect(block, world.blockAt(worldX, worldY + 1, worldZ))) {
+                        if (wouldConnect(block, world.blockAt(worldX - 1, worldY, worldZ), context.deserialized) || wouldConnect(block, world.blockAt(worldX, worldY - 1, worldZ), context.deserialized) ||
+                            wouldConnect(block, world.blockAt(worldX + 1, worldY, worldZ), context.deserialized) || wouldConnect(block, world.blockAt(worldX, worldY + 1, worldZ), context.deserialized)) {
                             return false;
                         }
                     }
@@ -569,6 +961,18 @@ void render(ExportContext &context, const PlacedObject &object, int x, int y, in
     shape.manageWaterlogged = attributes.manageWaterlogged && nameBased;
     shape.leafDecay = attributes.leafDecay;
     renderObject(context.target, shape, x, y, z, [&](int px, int py) { return context.terrainHeight(px, py); }, context.bottomless);
+    const int minHeight = context.target.minHeight(), maxHeight = context.target.maxHeight();
+    for (const auto &entity : object.blockEntities) {
+        const int entityX = x + intField(entity, "x") + offset.x, entityY = y + intField(entity, "z") + offset.y;
+        const int entityZ = z + intField(entity, "y") + offset.z;
+        if (entityZ < minHeight || entityZ >= maxHeight) { continue; }
+        auto placed = entity;
+        cloneOrder(placed);
+        setInt(placed, "x", entityX);
+        setInt(placed, "y", entityZ);
+        setInt(placed, "z", entityY);
+        context.target.addBlockEntity(entityX, entityY, nbt::write(placed));
+    }
 }
 
 } // namespace
@@ -578,7 +982,14 @@ std::vector<ObjectPlacementFixup> exportCustomObjects(const World &world, const 
     std::vector<ObjectPlacementFixup> fixups;
     ObjectProvider provider(layer);
     if (provider.empty() || layer.painted.isEmpty()) { return fixups; }
-    ExportContext context{world, target, bottomless};
+    ExportContext context{world, target, bottomless, {}};
+    for (const auto &objects : world.objectLayers) {
+        for (const auto &object : objects.objects) {
+            for (int i = 0; i < object.palette.size() && i < object.deserializedNames.size(); ++i) {
+                if (object.deserializedNames[i]) { context.deserialized.insert(materialKey(object.palette[i])); }
+            }
+        }
+    }
     const bool nameBased = target.nameBased();
     const int minHeight = target.minHeight(), maxHeight = target.maxHeight();
     const int density = layer.density * 64, gridX = layer.gridX, gridY = layer.gridY, displacement = layer.randomDisplacement;
