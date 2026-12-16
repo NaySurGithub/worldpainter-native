@@ -196,6 +196,8 @@ Tag blockState(Block block, bool referenceFormat) {
 
 class BlockCatalog {
 public:
+    // The number of catalogue blocks (above the built-in ones) added so far.
+    int count() const { return size_.load(std::memory_order_acquire); }
     // Remembers each material's block: the first match never changes because the catalog only grows.
     Block add(const TerrainMaterial &material) {
         std::lock_guard guard(adding_);
@@ -1791,91 +1793,6 @@ Block *blockForEditing(RenderCache &chunks, int x, int z, int y) {
 Block blockAt(RenderCache &chunks, int x, int z, int y) {
     const auto *block = blockForEditing(chunks, x, z, y);
     return block ? *block : Block::Air;
-}
-
-// WorldPainter's leaf distance pass: every leaf block gets the distance to the nearest log through other leaves, capped
-// at 7, over the region and its ring of neighbouring chunks (the chunks Java's per-region world holds).
-void calculateLeafDistances(RenderCache &chunks, QRect area, BlockCatalog &catalog) {
-    enum : quint8 { Known = 1, Leaf = 2, Sustains = 4 };
-    std::vector<quint8> traits;
-    std::vector<std::array<Block, 8>> withDistance;
-    const auto traitsOf = [&](Block block) {
-        const auto index = std::size_t(block);
-        if (index >= traits.size()) { traits.resize(index + 1); }
-        auto &entry = traits[index];
-        if (!entry) {
-            entry = Known;
-            if (block >= Block::Count) {
-                const auto &material = catalog.material(block);
-                const auto name = QStringView(material.id).mid(material.id.indexOf(':') + 1);
-                if (name.endsWith(u"_leaves")) { entry |= Leaf; }
-                if (name.endsWith(u"_log") || name.endsWith(u"_wood") || name == u"crimson_hyphae" || name == u"crimson_stem" ||
-                    name == u"warped_hyphae" || name == u"warped_stem") { entry |= Sustains; }
-            } else if (block == Block::OakLog) {
-                entry |= Sustains;
-            }
-        }
-        return entry;
-    };
-    struct Position { int x, z, y; };
-    std::vector<Position> queue;
-    std::unordered_map<qint64, quint8> distance;
-    const auto key = [](int x, int z, int y) { return (qint64(x + 0x100000) << 42) | (qint64(z + 0x100000) << 21) | qint64(y + 0x1000); };
-    for (int cx = area.left(); cx <= area.right(); ++cx) {
-        for (int cz = area.top(); cz <= area.bottom(); ++cz) {
-            const auto found = chunks.find({cx, cz});
-            if (found == chunks.end()) { continue; }
-            auto &chunk = found->second;
-            for (int section = 0; section < int(chunk.blocks.size()); ++section) {
-                const auto &blocks = chunk.blocks[section];
-                for (int i = 0; i < int(blocks.size()); ++i) {
-                    if (!(traitsOf(blocks[i]) & Leaf)) { continue; }
-                    const int x = cx * ChunkSize + (i & 15), z = cz * ChunkSize + ((i >> 4) & 15);
-                    const int y = (chunk.firstSection + section) * ChunkSize + (i >> 8);
-                    distance.emplace(key(x, z, y), 7);
-                    queue.push_back({x, z, y});
-                }
-            }
-        }
-    }
-    if (queue.empty()) { return; }
-    const auto inArea = [&](int x, int z) {
-        return area.contains(floorDiv(x, ChunkSize), floorDiv(z, ChunkSize));
-    };
-    constexpr std::array<std::array<int, 3>, 6> steps{{{0, 1, 0}, {-1, 0, 0}, {0, 0, -1}, {1, 0, 0}, {0, 0, 1}, {0, -1, 0}}};
-    std::vector<Position> frontier;
-    for (const auto &leaf : queue) {
-        for (const auto &[dx, dz, dy] : steps) {
-            const int x = leaf.x + dx, z = leaf.z + dz;
-            if (inArea(x, z) && (traitsOf(blockAt(chunks, x, z, leaf.y + dy)) & Sustains)) {
-                distance[key(leaf.x, leaf.z, leaf.y)] = 1;
-                frontier.push_back(leaf);
-                break;
-            }
-        }
-    }
-    for (quint8 level = 1; level < 7 && !frontier.empty(); ++level) {
-        std::vector<Position> next;
-        for (const auto &leaf : frontier) {
-            for (const auto &[dx, dz, dy] : steps) {
-                const auto found = distance.find(key(leaf.x + dx, leaf.z + dz, leaf.y + dy));
-                if (found == distance.end() || found->second <= level + 1) { continue; }
-                found->second = level + 1;
-                next.push_back({leaf.x + dx, leaf.z + dz, leaf.y + dy});
-            }
-        }
-        frontier = std::move(next);
-    }
-    for (const auto &leaf : queue) {
-        auto *block = blockForEditing(chunks, leaf.x, leaf.z, leaf.y);
-        const int value = distance[key(leaf.x, leaf.z, leaf.y)];
-        if (*block < Block::Count) { continue; }
-        auto material = catalog.material(*block);
-        const auto text = QString::number(value);
-        if (material.properties.value("distance") == text) { continue; }
-        material.properties.insert("distance", text);
-        *block = catalog.add(material);
-    }
 }
 
 // The exporter's region cache as seen by the shared object renderer (x and y horizontal, z up).
@@ -3887,6 +3804,105 @@ void parallelFor(int count, Work &&work, bool background = false) {
     if (failure) { std::rethrow_exception(failure); }
 }
 
+// WorldPainter's leaf distance pass: every leaf block gets the distance to the nearest log through other leaves, capped
+// at 7, over the region and its ring of neighbouring chunks (the chunks Java's per-region world holds). The result is the
+// fixed point of Java's repeated passes, computed here as a breadth-first search from the leaves next to a log.
+void calculateLeafDistances(RenderCache &chunks, QRect area, BlockCatalog &catalog) {
+    enum : quint8 { Known = 1, Leaf = 2, Sustains = 4 };
+    const auto classify = [&](Block block) -> quint8 {
+        quint8 entry = Known;
+        if (block >= Block::Count) {
+            const auto &material = catalog.material(block);
+            const auto name = QStringView(material.id).mid(material.id.indexOf(':') + 1);
+            if (name.endsWith(u"_leaves")) { entry |= Leaf; }
+            if (name.endsWith(u"_log") || name.endsWith(u"_wood") || name == u"crimson_hyphae" || name == u"crimson_stem" ||
+                name == u"warped_hyphae" || name == u"warped_stem") { entry |= Sustains; }
+        } else if (block == Block::OakLog) {
+            entry |= Sustains;
+        }
+        return entry;
+    };
+    struct Position { int x, z, y; };
+    std::vector<std::pair<int, int>> coordinates;
+    for (int cx = area.left(); cx <= area.right(); ++cx) {
+        for (int cz = area.top(); cz <= area.bottom(); ++cz) {
+            const auto found = chunks.find({cx, cz});
+            if (found != chunks.end() && !found->second.blocks.empty()) { coordinates.emplace_back(cx, cz); }
+        }
+    }
+    // Classify every block type once, then scan the chunks in parallel for leaves.
+    std::vector<quint8> traits(std::size_t(int(Block::Count) + catalog.count()));
+    for (std::size_t at = 0; at < traits.size(); ++at) { traits[at] = classify(Block(at)); }
+    std::vector<std::vector<Position>> found(coordinates.size());
+    parallelFor(int(coordinates.size()), [&](int index) {
+        const auto [cx, cz] = coordinates[std::size_t(index)];
+        const auto &chunk = chunks.at({cx, cz});
+        auto &leaves = found[std::size_t(index)];
+        for (int section = 0; section < int(chunk.blocks.size()); ++section) {
+            const auto &blocks = chunk.blocks[std::size_t(section)];
+            for (int i = 0; i < int(blocks.size()); ++i) {
+                const auto at = std::size_t(blocks[std::size_t(i)]);
+                if (at >= traits.size() || !(traits[at] & Leaf)) { continue; }
+                leaves.push_back({cx * ChunkSize + (i & 15), cz * ChunkSize + ((i >> 4) & 15),
+                                  (chunk.firstSection + section) * ChunkSize + (i >> 8)});
+            }
+        }
+    });
+    std::vector<Position> queue;
+    for (auto &leaves : found) { queue.insert(queue.end(), leaves.begin(), leaves.end()); }
+    if (queue.empty()) { return; }
+    const auto traitsOf = [&](Block block) {
+        const auto at = std::size_t(block);
+        return at < traits.size() ? traits[at] : classify(block);
+    };
+    std::unordered_map<qint64, quint8> distance;
+    distance.reserve(queue.size() * 2);
+    const auto key = [](int x, int z, int y) { return (qint64(x + 0x100000) << 42) | (qint64(z + 0x100000) << 21) | qint64(y + 0x1000); };
+    for (const auto &leaf : queue) { distance.emplace(key(leaf.x, leaf.z, leaf.y), 7); }
+    const auto inArea = [&](int x, int z) { return area.contains(floorDiv(x, ChunkSize), floorDiv(z, ChunkSize)); };
+    constexpr std::array<std::array<int, 3>, 6> steps{{{0, 1, 0}, {-1, 0, 0}, {0, 0, -1}, {1, 0, 0}, {0, 0, 1}, {0, -1, 0}}};
+    std::vector<Position> frontier;
+    for (const auto &leaf : queue) {
+        for (const auto &[dx, dz, dy] : steps) {
+            const int x = leaf.x + dx, z = leaf.z + dz;
+            if (inArea(x, z) && (traitsOf(blockAt(chunks, x, z, leaf.y + dy)) & Sustains)) {
+                distance[key(leaf.x, leaf.z, leaf.y)] = 1;
+                frontier.push_back(leaf);
+                break;
+            }
+        }
+    }
+    for (quint8 level = 1; level < 7 && !frontier.empty(); ++level) {
+        std::vector<Position> next;
+        for (const auto &leaf : frontier) {
+            for (const auto &[dx, dz, dy] : steps) {
+                const auto entry = distance.find(key(leaf.x + dx, leaf.z + dz, leaf.y + dy));
+                if (entry == distance.end() || entry->second <= level + 1) { continue; }
+                entry->second = level + 1;
+                next.push_back({leaf.x + dx, leaf.z + dz, leaf.y + dy});
+            }
+        }
+        frontier = std::move(next);
+    }
+    std::map<std::pair<Block, int>, Block> withDistance;
+    for (const auto &leaf : queue) {
+        auto *block = blockForEditing(chunks, leaf.x, leaf.z, leaf.y);
+        const int value = distance[key(leaf.x, leaf.z, leaf.y)];
+        auto [cached, added] = withDistance.try_emplace({*block, value});
+        if (added) {
+            auto material = catalog.material(*block);
+            const auto text = QString::number(value);
+            if (material.properties.value("distance") == text) { cached->second = *block; }
+            else {
+                material.properties.insert("distance", text);
+                cached->second = catalog.add(material);
+            }
+        }
+        *block = cached->second;
+    }
+}
+
+
 QByteArray chunkData(RenderedChunk &chunk, int chunkX, int chunkZ, qint64 now, const ExportSettings &settings, const BlockCatalog &catalog,
                      const ChunkLight &lighting = {}, std::vector<int> *writtenSections = nullptr) {
     if (chunk.blocks.empty()) { return {}; }
@@ -5247,6 +5263,7 @@ static void exportDimension(const World &world, const World *ceiling, const QDir
         if (lush) { validateCavePlants(cache, core, *lush, catalog); }
         if (legacyFlow) { flowLegacyFluids(cache, QRect(QPoint(minX, minZ), QPoint(maxX, maxZ)), catalog); }
         if (fluids) { scheduleFluidUpdates(cache, QRect(QPoint(minX, minZ), QPoint(maxX, maxZ)), fluidRandom, catalog); }
+        phase("leaves");
         if (leafDistances) { calculateLeafDistances(cache, QRect(QPoint(rx * 32 - 1, rz * 32 - 1), QPoint(rx * 32 + 32, rz * 32 + 32)), catalog); }
         phase("encode-start");
         const int inner = xMajor ? maxZ - minZ + 1 : maxX - minX + 1;
