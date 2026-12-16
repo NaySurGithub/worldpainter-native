@@ -447,6 +447,7 @@ public:
     void setCustomTerrain(Terrain slot, std::optional<CustomTerrain> definition);
     void setGroundCover(QString id, std::optional<GroundCoverSettings> settings);
     void setUndergroundPockets(QString id, std::optional<UndergroundPockets> settings);
+    void setCombinedLayer(QString id, std::optional<CombinedLayer> settings);
     void setAnnotationSettings(AnnotationSettings settings);
     void importGroundCoverPresets(QMap<QString, GroundCoverSettings> presets);
     void importLayerPresets(QMap<QString, CustomLayerPreset> presets);

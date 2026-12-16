@@ -1,4 +1,5 @@
 #include "editor.h"
+#include "combined_layers.h"
 #include "custom_terrain.h"
 #include "custom_terrain_dialog.h"
 #include "anvil.h"
@@ -13,6 +14,7 @@
 #include <QButtonGroup>
 #include <QCheckBox>
 #include <QCloseEvent>
+#include <QColorDialog>
 #include <QComboBox>
 #include <QDialog>
 #include <QDialogButtonBox>
@@ -28,6 +30,7 @@
 #include <QFrame>
 #include <QFutureWatcher>
 #include <QGridLayout>
+#include <QHeaderView>
 #include <QInputDialog>
 #include <QImageReader>
 #include <QLabel>
@@ -49,6 +52,7 @@
 #include <QSpinBox>
 #include <QStackedWidget>
 #include <QStandardPaths>
+#include <QTableWidget>
 #include <QTimer>
 #include <QToolButton>
 #include <QtConcurrentRun>
@@ -497,6 +501,9 @@ QWidget *Editor::buildInspector() {
     auto *pockets = new QPushButton("Underground Pockets…", layerPanel);
     connect(pockets, &QPushButton::clicked, this, &Editor::manageUndergroundPockets);
     layerLayout->addWidget(pockets);
+    auto *combined = new QPushButton("Combined Layers…", layerPanel);
+    connect(combined, &QPushButton::clicked, this, &Editor::manageCombinedLayers);
+    layerLayout->addWidget(combined);
     paintPages_->addWidget(layerPanel);
     auto *fluid = new QComboBox;
     fluid->addItems({"Water", "Lava"});
@@ -627,6 +634,7 @@ void Editor::buildMenus() {
     edit->addAction("Terrain layers…", this, &Editor::editTerrainLayers);
     edit->addAction("Ground Cover…", this, &Editor::manageGroundCover)->setObjectName("GroundCoverAction");
     edit->addAction("Underground Pockets…", this, &Editor::manageUndergroundPockets)->setObjectName("UndergroundPocketsAction");
+    edit->addAction("Combined Layers…", this, &Editor::manageCombinedLayers)->setObjectName("CombinedLayersAction");
     edit->addAction("Place text…", QKeySequence(QStringLiteral("X")), this, &Editor::placeText)->setObjectName("PlaceTextAction");
     auto *exportAnnotations = edit->addAction("Export annotations as wool");
     exportAnnotations->setCheckable(true);
@@ -893,7 +901,8 @@ void Editor::manageGroundCover() {
     if (result == Import) { importLayerPresets(); return; }
     if (result == Export) { exportLayerPreset(id, false); return; }
     if (result == Remove) {
-        document_.setGroundCover(id, std::nullopt);
+        try { document_.setGroundCover(id, std::nullopt); }
+        catch (const std::exception &error) { showError(QString::fromUtf8(error.what())); }
         return;
     }
     auto settings = id.isEmpty() ? GroundCoverSettings{.material = {.name = "Gravel", .rows = {{legacyTerrainMaterial(13, 0)}}}}
@@ -944,7 +953,8 @@ void Editor::manageUndergroundPockets() {
     if (result == Import) { importLayerPresets(); return; }
     if (result == Export) { exportLayerPreset(id, true); return; }
     if (result == Remove) {
-        document_.setUndergroundPockets(id, std::nullopt);
+        try { document_.setUndergroundPockets(id, std::nullopt); }
+        catch (const std::exception &error) { showError(QString::fromUtf8(error.what())); }
         return;
     }
     if (const auto edited = editUndergroundPockets(this, id.isEmpty()
@@ -959,6 +969,202 @@ void Editor::manageUndergroundPockets() {
                 break;
             }
         }
+        selectTool(Tool::Layer);
+    }
+}
+
+void Editor::manageCombinedLayers() {
+    if (busy_) { return; }
+    const auto &world = document_.world();
+    QDialog picker(this);
+    picker.setObjectName("CombinedLayerPicker");
+    auto *pickerLayout = form(picker, "Combined Layers");
+    auto *choices = new QComboBox(&picker);
+    choices->addItem("New Combined Layer", QString{});
+    for (auto it = world.combinedLayers.cbegin(); it != world.combinedLayers.cend(); ++it) {
+        choices->addItem(swatch(QColor::fromRgb(it->color)), it->name, it.key());
+    }
+    choices->setCurrentIndex(std::max(0, choices->findData(canvas_->brush().combinedLayer)));
+    pickerLayout->addRow("Layer", choices);
+    auto *buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &picker);
+    auto *removeLayer = buttons->addButton("Remove", QDialogButtonBox::DestructiveRole);
+    constexpr int Remove = 2;
+    const auto refresh = [&] {
+        const bool existing = choices->currentIndex() > 0;
+        buttons->button(QDialogButtonBox::Ok)->setText(existing ? "Edit" : "Create");
+        removeLayer->setEnabled(existing);
+    };
+    connect(choices, &QComboBox::currentIndexChanged, &picker, refresh);
+    connect(buttons, &QDialogButtonBox::accepted, &picker, &QDialog::accept);
+    connect(buttons, &QDialogButtonBox::rejected, &picker, &QDialog::reject);
+    connect(removeLayer, &QPushButton::clicked, &picker, [&] { picker.done(Remove); });
+    pickerLayout->addRow(buttons);
+    refresh();
+    const int result = picker.exec();
+    if (result == QDialog::Rejected) { return; }
+    auto id = choices->currentData().toString();
+    if (result == Remove) {
+        try { document_.setCombinedLayer(id, std::nullopt); }
+        catch (const std::exception &error) { showError(QString::fromUtf8(error.what())); }
+        return;
+    }
+    auto settings = id.isEmpty() ? CombinedLayer{.description = "A combined layer", .palette = "Custom Layers", .color = 0xffffa500}
+                                 : world.combinedLayers.value(id);
+    QDialog dialog(this);
+    dialog.setObjectName("CombinedLayerSettings");
+    auto *layout = form(dialog, id.isEmpty() ? "New Combined Layer" : "Edit Combined Layer");
+    auto *name = new QLineEdit(settings.name, &dialog);
+    name->setObjectName("CombinedLayerName");
+    layout->addRow("Name", name);
+    auto *terrain = new QComboBox(&dialog);
+    terrain->addItem("None", QString{});
+    for (int i = 0; i < int(Terrain::Count); ++i) {
+        const auto material = Terrain(i);
+        if (!isCustomTerrain(material) || world.customTerrain.contains(material)) {
+            terrain->addItem(swatch(world.terrainColor(material)), world.terrainName(material), javaTerrainName(material));
+        }
+    }
+    if (terrain->findData(settings.terrain) < 0) { terrain->addItem(settings.terrain, settings.terrain); }
+    terrain->setCurrentIndex(terrain->findData(settings.terrain));
+    layout->addRow("Terrain", terrain);
+    auto *biome = new QComboBox(&dialog);
+    biome->addItem("None", -1);
+    for (int i = 0; i < int(Biome::Count); ++i) { biome->addItem(swatch(color(Biome(i))), QString::fromLatin1(wp::name(Biome(i))), int(JavaBiomeIds[i])); }
+    if (biome->findData(settings.biome) < 0) { biome->addItem(QString::number(settings.biome), settings.biome); }
+    biome->setCurrentIndex(biome->findData(settings.biome));
+    layout->addRow("Biome", biome);
+    auto *surface = new QCheckBox("Apply terrain and biome on export", &dialog);
+    auto *enabled = new QCheckBox("Include in Minecraft export", &dialog);
+    auto *hidden = new QCheckBox("Hide paint on the map", &dialog);
+    surface->setChecked(settings.applyTerrainAndBiome);
+    enabled->setChecked(settings.exportLayer);
+    hidden->setChecked(settings.hidden);
+    layout->addRow(surface);
+    layout->addRow(enabled);
+    auto *appearance = new QHBoxLayout;
+    auto *paint = new QPushButton("Paint colour…", &dialog);
+    paint->setIcon(swatch(QColor::fromRgb(settings.color)));
+    connect(paint, &QPushButton::clicked, &dialog, [&] {
+        const auto selected = QColorDialog::getColor(QColor::fromRgb(settings.color), &dialog);
+        if (selected.isValid()) { settings.color = selected.rgb(); paint->setIcon(swatch(selected)); }
+    });
+    auto *opacity = new QDoubleSpinBox(&dialog);
+    opacity->setRange(0, 100);
+    opacity->setDecimals(2);
+    opacity->setSuffix("%");
+    opacity->setValue(settings.opacity * 100.0);
+    const double originalOpacity = opacity->value();
+    appearance->addWidget(paint);
+    appearance->addWidget(new QLabel("Opacity", &dialog));
+    appearance->addWidget(opacity);
+    appearance->addWidget(hidden);
+    layout->addRow(appearance);
+    auto *table = new QTableWidget(0, 2, &dialog);
+    table->setObjectName("CombinedLayerComponents");
+    table->setHorizontalHeaderLabels({"Layer", "Weight"});
+    table->horizontalHeader()->setSectionResizeMode(0, QHeaderView::Stretch);
+    table->horizontalHeader()->setSectionResizeMode(1, QHeaderView::ResizeToContents);
+    table->verticalHeader()->hide();
+    table->setSelectionBehavior(QAbstractItemView::SelectRows);
+    table->setSelectionMode(QAbstractItemView::SingleSelection);
+    table->setEditTriggers(QAbstractItemView::NoEditTriggers);
+    table->setMinimumSize(420, 160);
+    layout->addRow(table);
+    const auto available = combinedLayerComponents(world);
+    using Components = QVector<CombinedLayer::Component>;
+    const auto readRows = [&] {
+        Components rows = settings.components;
+        for (int row = 0; row < table->rowCount(); ++row) {
+            const auto *weight = qobject_cast<QDoubleSpinBox *>(table->cellWidget(row, 1));
+            if (weight->value() != weight->property("initialPercent").toDouble()) { rows[row].factor = float(weight->value() / 100.0); }
+        }
+        return rows;
+    };
+    const auto displayRows = [&] {
+        table->setRowCount(0);
+        for (const auto &component : settings.components) {
+            const auto item = std::find_if(available.cbegin(), available.cend(), [&](const auto &candidate) { return candidate.second.id == component.id; });
+            const int row = table->rowCount();
+            table->insertRow(row);
+            table->setItem(row, 0, new QTableWidgetItem(item == available.cend() ? component.id : item->first));
+            auto *weight = new QDoubleSpinBox(table);
+            weight->setDecimals(5);
+            weight->setSuffix("%");
+            const double percent = component.factor * 100.0;
+            weight->setRange(std::min(1.0, percent), std::max(1500.0, percent));
+            weight->setValue(percent);
+            weight->setProperty("initialPercent", weight->value());
+            table->setCellWidget(row, 1, weight);
+        }
+    };
+    auto *controls = new QHBoxLayout;
+    auto *componentPicker = new QComboBox(&dialog);
+    componentPicker->setObjectName("CombinedComponentPicker");
+    for (const auto &[label, component] : available) {
+        if (component.id != id) { componentPicker->addItem(label, component.id); }
+    }
+    controls->addWidget(componentPicker, 1);
+    auto *add = new QPushButton("Add", &dialog);
+    add->setObjectName("AddCombinedComponent");
+    auto *remove = new QPushButton("Remove", &dialog);
+    auto *up = new QPushButton("Move up", &dialog);
+    auto *down = new QPushButton("Move down", &dialog);
+    for (auto *button : {add, remove, up, down}) { controls->addWidget(button); }
+    layout->addRow(controls);
+    const auto updateControls = [&] {
+        const int row = table->currentRow();
+        const auto selected = componentPicker->currentData().toString();
+        add->setEnabled(!selected.isEmpty() && std::none_of(settings.components.cbegin(), settings.components.cend(),
+                                                           [&](const auto &component) { return component.id == selected; }));
+        remove->setEnabled(row >= 0);
+        up->setEnabled(row > 0);
+        down->setEnabled(row >= 0 && row + 1 < table->rowCount());
+    };
+    const auto changeRows = [&](int offset) {
+        const int row = table->currentRow();
+        settings.components = readRows();
+        if (offset) { settings.components.swapItemsAt(row, row + offset); }
+        else { settings.components.removeAt(row); }
+        displayRows();
+        if (!settings.components.isEmpty()) { table->selectRow(std::min(row + offset, int(settings.components.size()) - 1)); }
+        updateControls();
+    };
+    connect(add, &QPushButton::clicked, &dialog, [&] {
+        const auto selected = componentPicker->currentData().toString();
+        const auto item = std::find_if(available.cbegin(), available.cend(), [&](const auto &candidate) { return candidate.second.id == selected; });
+        if (item == available.cend()) { return; }
+        settings.components = readRows();
+        settings.components.push_back(item->second);
+        displayRows();
+        table->selectRow(table->rowCount() - 1);
+        updateControls();
+    });
+    connect(remove, &QPushButton::clicked, &dialog, [&] { changeRows(0); });
+    connect(up, &QPushButton::clicked, &dialog, [&] { changeRows(-1); });
+    connect(down, &QPushButton::clicked, &dialog, [&] { changeRows(1); });
+    connect(table, &QTableWidget::itemSelectionChanged, &dialog, updateControls);
+    connect(componentPicker, &QComboBox::currentIndexChanged, &dialog, updateControls);
+    displayRows();
+    updateControls();
+    if (id.isEmpty()) { id = QUuid::createUuid().toString(QUuid::WithoutBraces); }
+    auto *saveButtons = new QDialogButtonBox(QDialogButtonBox::Save | QDialogButtonBox::Cancel, &dialog);
+    connect(saveButtons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+    connect(saveButtons, &QDialogButtonBox::accepted, &dialog, [&] {
+        settings.name = name->text();
+        settings.terrain = terrain->currentData().toString();
+        settings.biome = biome->currentData().toInt();
+        settings.applyTerrainAndBiome = surface->isChecked();
+        settings.exportLayer = enabled->isChecked();
+        settings.hidden = hidden->isChecked();
+        if (opacity->value() != originalOpacity) { settings.opacity = float(opacity->value() / 100.0); }
+        settings.components = readRows();
+        try { document_.setCombinedLayer(id, settings); }
+        catch (const std::exception &error) { showError(QString::fromUtf8(error.what())); return; }
+        dialog.accept();
+    });
+    layout->addRow(saveButtons);
+    if (dialog.exec() == QDialog::Accepted) {
+        layers_->setCurrentIndex(layers_->findData(id));
         selectTool(Tool::Layer);
     }
 }

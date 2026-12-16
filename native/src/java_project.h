@@ -101,11 +101,18 @@ struct JavaCustomLayerEdit {
     JavaLayerDefinition original;
 };
 
+struct JavaCombinedLayerEdit {
+    const java::Object *dimension;
+    const World *world;
+    QMap<QString, std::optional<CombinedLayer>> original;
+};
+
 void patchJavaProject(java::Stream &graph, const java::Object &root, std::vector<JavaTileLayerBuffer> buffers,
                       const std::vector<JavaTileMapEdit> &tileMaps, const std::vector<JavaNewDimension> &dimensions,
                       const std::vector<JavaCustomTerrainEdit> &materials,
                       const std::vector<JavaTerrainLayerEdit> &terrainLayers,
-                      const std::vector<JavaCustomLayerEdit> &customLayers, const std::vector<JavaAnnotationEdit> &annotations,
+                      const std::vector<JavaCustomLayerEdit> &customLayers, const std::vector<JavaCombinedLayerEdit> &combinedLayers,
+                      const std::vector<JavaAnnotationEdit> &annotations,
                       const std::vector<JavaCavePatchEdit> &cavePatches);
 
 } // namespace wp

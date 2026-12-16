@@ -43,6 +43,13 @@ bool isCustomLayer(const Object *layer, QStringView id, bool bitLayer) {
     return identity && identity->text == id;
 }
 
+QString combinedBuiltinClass(const QString &id) {
+    if (id == "org.pepsoft.Annotations") { return "Annotations"; }
+    if (id == "Read Only") { return "ReadOnly"; }
+    if (id == "Lava") { return "FloodWithLava"; }
+    return id;
+}
+
 const Object &namedEntry(const Object &map, const QString &name) {
     for (std::size_t i = 0; i + 1 < map.children.size(); i += 2) {
         if (map.children[i] && map.children[i]->text == name && map.children[i + 1]) { return *map.children[i + 1]; }
@@ -279,6 +286,45 @@ private:
         return value;
     }
 
+    Object &floating(float number) {
+        auto &value = clone(type("float"));
+        value.scalars["value"] = std::bit_cast<qint32>(number);
+        return value;
+    }
+
+    Object &combinedLayer(const QString &id, const CombinedLayer &settings, const World &world) {
+        auto &value = clone(type("combinedLayer"));
+        value.fields["id"] = &string(id);
+        value.fields["name"] = &string(settings.name);
+        value.fields["description"] = settings.description.isNull() ? nullptr : &string(settings.description);
+        value.fields["palette"] = layerPalette(settings.palette);
+        value.fields["terrain"] = settings.terrain.isEmpty() ? nullptr : &constant("terrain", settings.terrain);
+        value.scalars["biome"] = settings.biome;
+        value.scalars["colour"] = qint32(settings.color);
+        value.scalars["opacity"] = std::bit_cast<qint32>(settings.opacity);
+        value.scalars["hide"] = settings.hidden;
+        value.scalars["export"] = settings.exportLayer;
+        value.scalars["applyTerrainAndBiomeOnExport"] = settings.applyTerrainAndBiome;
+        if (settings.terrain.startsWith("CUSTOM_")) {
+            const auto slot = std::find_if(world.customTerrain.keyBegin(), world.customTerrain.keyEnd(),
+                                           [&](Terrain terrain) { return javaTerrainName(terrain) == settings.terrain; });
+            if (slot == world.customTerrain.keyEnd()) { throw std::runtime_error("The Combined Layer needs its custom terrain material."); }
+            value.scalars["customTerrainPresent"] = 1;
+            value.annotations.push_back({.object = &mixedMaterial(*slot, world.customTerrain.constFind(*slot).value()), .declaringClass = value.descriptor});
+        }
+        return value;
+    }
+
+    static void bindComponents(Object &layer, Object &list, Object &factors, Entries entries) {
+        std::vector<const Object *> components;
+        components.reserve(entries.size());
+        for (const auto &[component, factor] : entries) { components.push_back(component); }
+        setArrayList(list, components);
+        setHashMap(factors, std::move(entries));
+        layer.fields["layers"] = &list;
+        layer.fields["factors"] = &factors;
+    }
+
     const Object &gameMaterial(const TerrainMaterial &material) {
         const auto cached = std::find_if(materials_.cbegin(), materials_.cend(), [&](const auto &entry) {
             return entry.first == material;
@@ -476,7 +522,7 @@ private:
     }
 
     Object *tile(const World &world, int tileX, int tileZ, int minimum, int maximum, const QMap<QString, const Object *> &covers = {},
-                 const QMap<QString, const Object *> &pockets = {}) {
+                 const QMap<QString, const Object *> &pockets = {}, const QMap<QString, Object *> &combined = {}) {
         const QPoint origin(tileX * TileSize, tileZ * TileSize);
         const QRect bounds(origin, QSize(TileSize, TileSize));
         const auto overlap = bounds.intersected(world.bounds);
@@ -581,6 +627,11 @@ private:
         for (auto it = pockets.cbegin(); it != pockets.cend(); ++it) {
             auto nibbles = pocketsNibbles(world, *world.undergroundPockets.constFind(it.key()), origin);
             if (!nibbles.isEmpty()) { otherLayers.emplace_back(it.value(), &array(byteArray, std::move(nibbles))); }
+        }
+        for (auto it = combined.cbegin(); it != combined.cend(); ++it) {
+            const auto &tiles = world.combinedLayers.constFind(it.key())->tiles;
+            const auto paint = tiles.constFind(origin);
+            if (paint != tiles.cend()) { otherLayers.emplace_back(it.value(), &array(byteArray, *paint)); }
         }
         value.fields["layerData"] = &hashMap(field(prototype, "layerData"), std::move(otherLayers));
         return &value;
@@ -923,13 +974,30 @@ private:
             pockets.insert(it.key(), definition);
             customLayers.push_back(definition);
         }
+        QMap<QString, Object *> combined;
+        for (auto it = world.combinedLayers.cbegin(); it != world.combinedLayers.cend(); ++it) {
+            auto *definition = &combinedLayer(it.key(), it.value(), world);
+            combined.insert(it.key(), definition);
+            customLayers.push_back(definition);
+        }
+        for (auto it = world.combinedLayers.cbegin(); it != world.combinedLayers.cend(); ++it) {
+            Entries entries;
+            for (const auto &component : it->components) {
+                const Object *key = combined.value(component.id);
+                if (!key) { key = covers.value(component.id); }
+                if (!key) { key = pockets.value(component.id); }
+                if (!key) { key = &layer(combinedBuiltinClass(component.id)); }
+                entries.emplace_back(key, &floating(component.factor));
+            }
+            bindComponents(*combined.value(it.key()), clone(type("overlays")), clone(field(*dimension_, "layerSettings")), std::move(entries));
+        }
         if (!customLayers.empty()) { dimension.fields["customLayers"] = &list(type("overlays"), customLayers); }
 
         Entries tiles;
         QRect tileBounds;
         for (int z = world.bounds.top() >> 7; z <= world.bounds.bottom() >> 7; ++z) {
             for (int x = world.bounds.left() >> 7; x <= world.bounds.right() >> 7; ++x) {
-                if (const auto *value = tile(world, x, z, minimum, maximum, covers, pockets)) {
+                if (const auto *value = tile(world, x, z, minimum, maximum, covers, pockets, combined)) {
                     tiles.emplace_back(&point({x, z}), value);
                     tileBounds |= QRect(x, z, 1, 1);
                 }
@@ -1094,6 +1162,82 @@ public:
             if (replacement) { match->first = replacement; }
             else { entries.erase(match); }
             setHashMap(edit(*bits), std::move(entries));
+        }
+    }
+
+    void updateCombinedLayers(const JavaCombinedLayerEdit &update) {
+        auto &dimension = edit(*update.dimension);
+        const auto *custom = dimension.get("customLayers");
+        auto palette = custom ? custom->children : std::vector<const Object *>{};
+        QMap<QString, Object *> changed;
+        bool paletteChanged = false;
+        for (auto it = update.original.cbegin(); it != update.original.cend(); ++it) {
+            const auto *original = it.value() ? findCustomLayer(&dimension, it.key(), false) : nullptr;
+            const auto after = update.world->combinedLayers.constFind(it.key());
+            if (after == update.world->combinedLayers.cend()) {
+                if (original) { paletteChanged |= std::erase(palette, original) != 0; }
+                continue;
+            }
+            const auto &source = builder_.combinedLayer(it.key(), after.value(), *update.world);
+            if (!original) {
+                auto *created = &edit(*transplant(&source));
+                changed.insert(it.key(), created);
+                palette.push_back(created);
+                paletteChanged = true;
+                continue;
+            }
+            const auto &before = it->value();
+            auto &target = edit(*original);
+            const auto setField = [&](const char *name, bool edited) {
+                if (edited) { target.fields[name] = transplant(source.get(name)); }
+            };
+            setField("name", before.name != after->name);
+            setField("description", before.description != after->description || before.description.isNull() != after->description.isNull());
+            setField("palette", before.palette != after->palette || before.palette.isNull() != after->palette.isNull());
+            setField("terrain", before.terrain != after->terrain);
+            if (before.color != after->color) {
+                target.fields["storedIcon"] = nullptr;
+                target.fields["storedPattern"] = nullptr;
+            }
+            for (const char *scalar : {"version", "biome", "colour", "opacity", "hide", "export", "applyTerrainAndBiomeOnExport",
+                                       "customTerrainPresent"}) {
+                target.scalars[scalar] = source.number(scalar);
+            }
+            std::erase_if(target.annotations, [&](const auto &part) { return part.declaringClass == target.descriptor; });
+            for (const auto &part : source.annotations) {
+                target.annotations.push_back({.object = transplant(part.object), .declaringClass = target.descriptor});
+            }
+            if (before.components != after->components) { changed.insert(it.key(), &target); }
+        }
+        if (paletteChanged) {
+            const auto *prototype = transplant(&builder_.type("overlays"));
+            auto &list = target_.create(Object::Kind::Instance);
+            list = custom && custom->is("java.util.ArrayList") ? *custom : *prototype;
+            setArrayList(list, palette);
+            dimension.fields["customLayers"] = &list;
+        }
+        for (auto it = changed.cbegin(); it != changed.cend(); ++it) {
+            const auto &definition = update.world->combinedLayers.constFind(it.key()).value();
+            Entries entries;
+            for (const auto &component : definition.components) {
+                const Object *key = changed.value(component.id);
+                if (!key) { key = findCustomLayer(&dimension, component.id, component.size == CombinedLayer::Component::Size::Bit); }
+                if (!key) {
+                    if (const auto *existing = it.value()->get("layers")) {
+                        for (const auto *candidate : existing->children) {
+                            const auto *id = candidate ? candidate->get("id") : nullptr;
+                            if (id && id->text == component.id) { key = candidate; break; }
+                        }
+                    }
+                }
+                if (!key) { key = &layer(combinedBuiltinClass(component.id)); }
+                entries.emplace_back(key, transplant(&builder_.floating(component.factor)));
+            }
+            auto &components = target_.create(Object::Kind::Instance);
+            components = *transplant(&builder_.type("overlays"));
+            auto &factors = target_.create(Object::Kind::Instance);
+            factors = *transplant(&field(*builder_.dimension_, "layerSettings"));
+            ProjectWriter::bindComponents(*it.value(), components, factors, std::move(entries));
         }
     }
 
@@ -1443,7 +1587,7 @@ private:
             if (entry != existingEnums_.end()) { return entry->second; }
         } else if (value->kind == Object::Kind::Instance &&
                    value->descriptor->text.startsWith("org.pepsoft.worldpainter.layers.") &&
-                   !value->is(GroundCoverClass) && !value->is(UndergroundPocketsClass) &&
+                   !value->is(GroundCoverClass) && !value->is(UndergroundPocketsClass) && !value->is(CombinedLayerClass) &&
                    value->get("id") && value->get("id")->kind == Object::Kind::String) {
             layerName = value->descriptor->text.section('.', -1);
             const auto entry = existingLayers_.find(layerName);
@@ -1479,7 +1623,10 @@ private:
         }
         for (auto &field : copy.fields) { field.second = transplant(field.second); }
         for (auto &child : copy.children) { child = transplant(child); }
-        for (auto &annotation : copy.annotations) { annotation.object = transplant(annotation.object); }
+        for (auto &annotation : copy.annotations) {
+            annotation.object = transplant(annotation.object);
+            annotation.declaringClass = transplant(annotation.declaringClass);
+        }
         if (!value->shadowFields.empty() || !value->shadowScalars.empty()) {
             copy.shadowFields.clear();
             copy.shadowScalars.clear();
@@ -1525,11 +1672,6 @@ static void writeJavaFile(QByteArrayView data, const QString &path) {
 }
 
 void writeJavaProject(const Project &project, const QString &path, std::optional<qint64> clockMillis) {
-    if (std::any_of(project.dimensions.cbegin(), project.dimensions.cend(), [](const World &world) {
-        return !world.combinedLayers.isEmpty();
-    })) {
-        throw std::runtime_error("Save as .wpnative to preserve the Combined Layers from this workspace.");
-    }
     writeJavaFile(ProjectWriter(projectSchema(), clockMillis.value_or(QDateTime::currentMSecsSinceEpoch())).write(project), path);
 }
 
@@ -1549,9 +1691,11 @@ void patchJavaProject(java::Stream &graph, const java::Object &root, std::vector
                       const std::vector<JavaTileMapEdit> &tileMaps, const std::vector<JavaNewDimension> &dimensions,
                       const std::vector<JavaCustomTerrainEdit> &materials,
                       const std::vector<JavaTerrainLayerEdit> &terrainLayers, const std::vector<JavaCustomLayerEdit> &customLayers,
+                      const std::vector<JavaCombinedLayerEdit> &combinedLayers,
                       const std::vector<JavaAnnotationEdit> &annotations, const std::vector<JavaCavePatchEdit> &cavePatches) {
     ProjectEditor editor(graph);
     for (const auto &layer : customLayers) { editor.updateCustomLayer(layer); }
+    for (const auto &layer : combinedLayers) { editor.updateCombinedLayers(layer); }
     for (auto &buffer : buffers) { editor.put(std::move(buffer)); }
     for (const auto &tileMap : tileMaps) { editor.resize(tileMap); }
     editor.addDimensions(root, dimensions);

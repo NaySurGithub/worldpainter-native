@@ -146,6 +146,7 @@ public final class ExportReference {
             final var io = new WorldIO();
             try (var source = new FileInputStream(args[1])) { io.load(source); }
             final var world = io.getWorld();
+            for (int i = 0; i < Terrain.CUSTOM_TERRAIN_COUNT; i++) { Terrain.setCustomMaterial(i, world.getMixedMaterial(i)); }
             final var folder = Files.createDirectories(Path.of(args[2])).toFile();
             seedCombinedRandom(world.getDimension(Dimension.Anchor.NORMAL_DETAIL).getSeed());
             final var flags = new WorldExportSettings(null, null, Set.of(WorldExportSettings.Step.CAVES,

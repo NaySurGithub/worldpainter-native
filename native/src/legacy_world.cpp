@@ -986,6 +986,7 @@ void writeLegacyCopy(QByteArrayView source, const Project &project, const QStrin
     std::vector<std::pair<DimensionKey, const std::optional<AnnotationSettings> *>> annotationEdits;
     std::vector<std::tuple<DimensionKey, Layer, const CaveLayerSettings *, std::array<bool, 2>>> caveEdits;
     std::vector<std::tuple<DimensionKey, const World *, QString, JavaLayerDefinition>> customLayerEdits;
+    std::vector<std::tuple<DimensionKey, const World *, QMap<QString, std::optional<CombinedLayer>>>> combinedLayerEdits;
     for (auto it = project.dimensions.cbegin(); it != project.dimensions.cend(); ++it) {
         const auto key = it.key();
         const auto &world = it.value();
@@ -995,20 +996,39 @@ void writeLegacyCopy(QByteArrayView source, const Project &project, const QStrin
                 "The edited Java dimension has invalid terrain bounds.");
         if (!dimensions.contains(key)) {
             require(root->get("dimensionsByAnchor"), "This historical Java project cannot store added dimensions.");
-            require(world.combinedLayers.isEmpty(), "Save as .wpnative to preserve the Combined Layers in the added dimension.");
             newDimensions.push_back({key, &world});
             altered = true;
             continue;
         }
         const auto surface = surfaceOf(*root, key, dimensions.value(key));
         const auto initial = decode(surface).world;
-        require(world.combinedLayers.keys() == initial.combinedLayers.keys(),
-                "Save as .wpnative to preserve the added or removed Combined Layers.");
+        QMap<QString, std::optional<CombinedLayer>> combined;
         for (auto it = world.combinedLayers.cbegin(); it != world.combinedLayers.cend(); ++it) {
-            auto settings = it.value();
-            const auto &original = initial.combinedLayers.constFind(it.key()).value();
-            settings.tiles = original.tiles;
-            require(settings == original, "Save as .wpnative to preserve the changed Combined Layer settings.");
+            const auto original = initial.combinedLayers.constFind(it.key());
+            if (original == initial.combinedLayers.cend()) {
+                combined.insert(it.key(), std::nullopt);
+            } else {
+                auto before = original.value();
+                before.tiles = it->tiles;
+                const bool terrainUpdated = std::any_of(materialEdits.begin(), materialEdits.end(), [&](const auto &edit) {
+                    return it->terrain == javaTerrainName(edit.slot);
+                });
+                if (before != it.value() || terrainUpdated) {
+                    before.tiles.clear();
+                    combined.insert(it.key(), std::move(before));
+                }
+            }
+        }
+        for (auto it = initial.combinedLayers.cbegin(); it != initial.combinedLayers.cend(); ++it) {
+            if (!world.combinedLayers.contains(it.key())) {
+                auto before = it.value();
+                before.tiles.clear();
+                combined.insert(it.key(), std::move(before));
+            }
+        }
+        if (!combined.isEmpty()) {
+            combinedLayerEdits.emplace_back(key, &world, std::move(combined));
+            altered = true;
         }
         if (world.annotationSettings != initial.annotationSettings) {
             annotationEdits.emplace_back(key, &world.annotationSettings);
@@ -1101,6 +1121,11 @@ void writeLegacyCopy(QByteArrayView source, const Project &project, const QStrin
             const auto materials = array(*tile, "terrain");
             bool ignored = false;
             const auto masks = layers(*tile, ignored);
+            for (auto original = masks.combined.cbegin(); original != masks.combined.cend(); ++original) {
+                if (!world.combinedLayers.contains(original.key())) {
+                    deferred.push_back({key, tileIndex, original.key(), false, {}, true, true});
+                }
+            }
             std::map<std::tuple<QString, bool, bool>, std::size_t> pending;
             const auto writableLayer = [&](const QString &name, QByteArrayView original, int index, int width, int length, bool bits, bool custom = false) {
                 if (const auto previous = pending.find({name, custom, bits}); previous != pending.end()) {
@@ -1285,7 +1310,7 @@ void writeLegacyCopy(QByteArrayView source, const Project &project, const QStrin
         if (removedTiles || !addedTiles.empty()) { deferredMaps.push_back({key, &world, std::move(addedTiles)}); }
     }
     if (!deferred.empty() || !deferredMaps.empty() || !newDimensions.empty() || !materialEdits.empty() ||
-        !layerEdits.empty() || !customLayerEdits.empty() || !annotationEdits.empty() || !caveEdits.empty()) {
+        !layerEdits.empty() || !customLayerEdits.empty() || !combinedLayerEdits.empty() || !annotationEdits.empty() || !caveEdits.empty()) {
         auto graph = java::read(std::move(data));
         const auto *structuralRoot = findWorld(graph);
         const auto structuralDimensions = findDimensions(*structuralRoot);
@@ -1312,13 +1337,17 @@ void writeLegacyCopy(QByteArrayView source, const Project &project, const QStrin
         for (auto &[key, world, id, original] : customLayerEdits) {
             customLayers.push_back({structuralDimensions.value(key), world, std::move(id), std::move(original)});
         }
+        std::vector<JavaCombinedLayerEdit> combinedLayers;
+        for (auto &[key, world, original] : combinedLayerEdits) {
+            combinedLayers.push_back({structuralDimensions.value(key), world, std::move(original)});
+        }
         std::vector<JavaAnnotationEdit> annotations;
         for (const auto &[key, settings] : annotationEdits) { annotations.push_back({structuralDimensions.value(key), settings}); }
         std::vector<JavaCavePatchEdit> cavePatches;
         for (const auto &[key, layer, settings, changes] : caveEdits) {
             cavePatches.push_back({structuralDimensions.value(key), layer, settings, changes});
         }
-        patchJavaProject(graph, *structuralRoot, std::move(updates), tileMaps, newDimensions, materialEdits, terrainLayers, customLayers,
+        patchJavaProject(graph, *structuralRoot, std::move(updates), tileMaps, newDimensions, materialEdits, terrainLayers, customLayers, combinedLayers,
                          annotations, cavePatches);
         data = java::write(graph);
     }

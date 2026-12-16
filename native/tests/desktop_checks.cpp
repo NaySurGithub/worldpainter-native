@@ -13,6 +13,7 @@
 #include <QComboBox>
 #include <QDialog>
 #include <QDialogButtonBox>
+#include <QDoubleSpinBox>
 #include <QDragEnterEvent>
 #include <QDropEvent>
 #include <QMimeData>
@@ -37,6 +38,7 @@ private slots:
     void paintGroundCover();
     void paintUndergroundPockets();
     void paintCombinedLayer();
+    void authorCombinedLayer();
     void dropMixedLayerPresets();
     void paintAnnotations();
     void placeText();
@@ -393,6 +395,54 @@ void DesktopChecks::paintCombinedLayer() {
     QVERIFY(document->world().combinedLayers.value("Reference combined outer") != original.value("Reference combined outer"));
     document->history().undo();
     QCOMPARE(document->world().combinedLayers, original);
+}
+
+void DesktopChecks::authorCombinedLayer() {
+    using namespace wp;
+    Editor editor;
+    editor.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&editor));
+    auto *document = editor.findChild<Document *>();
+    auto *action = editor.findChild<QAction *>("CombinedLayersAction");
+    QVERIFY(document && action);
+    QTimer watchdog;
+    watchdog.setSingleShot(true);
+    connect(&watchdog, &QTimer::timeout, &editor, [] {
+        while (auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget())) { dialog->reject(); }
+    });
+    watchdog.start(3000);
+    QTimer::singleShot(0, &editor, [&] {
+        auto *picker = editor.findChild<QDialog *>("CombinedLayerPicker");
+        QVERIFY(picker);
+        picker->findChild<QDialogButtonBox *>()->button(QDialogButtonBox::Ok)->click();
+        QTimer::singleShot(0, &editor, [&] {
+            auto *settings = editor.findChild<QDialog *>("CombinedLayerSettings");
+            QVERIFY(settings);
+            settings->findChild<QLineEdit *>("CombinedLayerName")->setText("Frosted caverns");
+            auto *component = settings->findChild<QComboBox *>("CombinedComponentPicker");
+            auto *add = settings->findChild<QPushButton *>("AddCombinedComponent");
+            QVERIFY(component && add);
+            component->setCurrentIndex(component->findData(QStringLiteral("Frost")));
+            add->click();
+            component->setCurrentIndex(component->findData(QStringLiteral("Caverns")));
+            add->click();
+            auto *table = settings->findChild<QTableWidget *>("CombinedLayerComponents");
+            QVERIFY(table);
+            auto *weight = qobject_cast<QDoubleSpinBox *>(table->cellWidget(1, 1));
+            QVERIFY(weight);
+            weight->setValue(84);
+            settings->findChild<QDialogButtonBox *>()->button(QDialogButtonBox::Save)->click();
+        });
+    });
+    action->trigger();
+    QCOMPARE(document->world().combinedLayers.size(), 1);
+    const auto &layer = document->world().combinedLayers.cbegin().value();
+    QCOMPARE(layer.name, QStringLiteral("Frosted caverns"));
+    QCOMPARE(layer.components.size(), 2);
+    QCOMPARE(layer.components.at(0).id, QStringLiteral("Frost"));
+    QCOMPARE(layer.components.at(1).factor, 0.84f);
+    document->history().undo();
+    QVERIFY(document->world().combinedLayers.isEmpty());
 }
 
 void DesktopChecks::dropMixedLayerPresets() {

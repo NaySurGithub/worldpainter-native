@@ -75,23 +75,23 @@ private:
         if (value ? value->kind != Object::Kind::Descriptor : !allowNull) { fail("invalid class descriptor"); }
         return value;
     }
-    void annotations(Object &owner, int depth) {
+    void annotations(Object &owner, int depth, const Object *declaringClass = nullptr) {
         for (;;) {
             if (rest_.isEmpty()) { fail("incomplete object annotations"); }
             switch (quint8(rest_.front())) {
                 case End: take(1); return;
                 case Block:
                     take(1);
-                    owner.annotations.push_back({.block = take(scalar<quint8>()).toByteArray()});
+                    owner.annotations.push_back({.block = take(scalar<quint8>()).toByteArray(), .declaringClass = declaringClass});
                     break;
                 case LongBlock:
                     take(1);
-                    owner.annotations.push_back({.block = take(scalar<qint32>()).toByteArray(), .longBlock = true});
+                    owner.annotations.push_back({.block = take(scalar<qint32>()).toByteArray(), .longBlock = true, .declaringClass = declaringClass});
                     break;
                 default: {
                     const auto *child = object(depth + 1);
                     owner.children.push_back(child);
-                    owner.annotations.push_back({.object = child});
+                    owner.annotations.push_back({.object = child, .declaringClass = declaringClass});
                     break;
                 }
             }
@@ -112,7 +112,7 @@ private:
         fields(owner, type->descriptor, depth + 1);
         if (type->flags & Externalizable) {
             if (!(type->flags & BlockData)) { fail("unframed externalizable class"); }
-            annotations(owner, depth);
+            annotations(owner, depth, type);
             return;
         }
         if (type->flags & Serializable) {
@@ -139,7 +139,7 @@ private:
                     }
                 }
             }
-            if (type->flags & WriteMethod) { annotations(owner, depth); }
+            if (type->flags & WriteMethod) { annotations(owner, depth, type); }
         }
     }
 
@@ -262,8 +262,11 @@ private:
         bytes_.append(encoded);
     }
 
-    void annotations(const Object &owner, int depth) {
+    void annotations(const Object &owner, int depth, const Object *declaringClass = nullptr) {
+        const auto *defaultClass = declaringClass ? owner.descriptor : nullptr;
+        while (defaultClass && !(defaultClass->flags & (WriteMethod | Externalizable))) { defaultClass = defaultClass->descriptor; }
         for (const auto &part : owner.annotations) {
+            if ((part.declaringClass ? part.declaringClass : defaultClass) != declaringClass) { continue; }
             if (part.block.isNull()) {
                 object(part.object, depth + 1);
             } else {
@@ -284,7 +287,7 @@ private:
         if (!type) { return; }
         if (depth > 256) { throw std::runtime_error("Java class hierarchy is too deep."); }
         fields(owner, type->descriptor, depth + 1);
-        if (type->flags & Externalizable) { annotations(owner, depth); }
+        if (type->flags & Externalizable) { annotations(owner, depth, type); }
         if (!(type->flags & Serializable)) { return; }
         for (const auto &field : type->definitions) {
             const auto shadow = owner.shadowScalars.find(&field);
@@ -301,7 +304,7 @@ private:
                 }
             }
         }
-        if (type->flags & WriteMethod) { annotations(owner, depth); }
+        if (type->flags & WriteMethod) { annotations(owner, depth, type); }
     }
 
     void registerHandle(const Object *value) {

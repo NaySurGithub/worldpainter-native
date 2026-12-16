@@ -455,6 +455,63 @@ public final class ProjectReference {
         System.out.println("Java reopened both projects and verified the Combined Layer settings and every painted column.");
     }
 
+    private static void checkAuthoredCombined(String path, boolean edited) throws Exception {
+        final var world = load(path);
+        final var surface = world.getDimension(Dimension.Anchor.NORMAL_DETAIL);
+        final var outer = combinedLayer(surface, "native-combined-mix");
+        final var inner = combinedLayer(surface, "native-combined-nested");
+        final var embedded = CombinedLayer.class.getDeclaredField("customTerrainMaterial");
+        embedded.setAccessible(true);
+        if (!outer.getName().equals(edited ? "Clay ridges" : "Terracotta hills") || outer.getTerrain() != Terrain.CUSTOM_1 ||
+                outer.getBiome() != 37 || !outer.getPalette().equals("Landscapes") || world.getMixedMaterial(0) == null ||
+                !world.getMixedMaterial(0).getName().equals("Clay cap") || !world.getMixedMaterial(0).equals(embedded.get(outer)) ||
+                surface.getLayerValueAt(outer, 21, 22) != 15 ||
+                !inner.getLayers().get(0).equals(Frost.INSTANCE) || inner.getFactors().get(Frost.INSTANCE) != 0.7f ||
+                inner.getOpacity() != 0.6f || outer.getLayers().get(edited ? 2 : 0) != inner ||
+                outer.getFactors().get(inner) != (edited ? 0.5f : 0.75f)) {
+            throw new IllegalStateException("Java did not recover the authored Combined Layer settings");
+        }
+        if (edited) {
+            final var extra = combinedLayer(surface, "native-combined-extra");
+            if (outer.getLayers().get(1) != extra || extra.getBiome() != 12 || outer.getFactors().get(extra) != 0.8f ||
+                    surface.getCustomLayers().stream().anyMatch(layer -> layer.getId().equals("native-combined-discard"))) {
+                throw new IllegalStateException("Java did not recover the edited Combined Layer references");
+            }
+        } else {
+            final var discard = combinedLayer(surface, "native-combined-discard");
+            if (discard.isExport() || surface.getLayerValueAt(discard, 21, 22) != 15) {
+                throw new IllegalStateException("Java did not recover the disabled layer's paint");
+            }
+        }
+        System.out.println("Java verified the custom terrain, nested Combined Layer settings, and saved paint.");
+    }
+
+    private static void editAuthoredCombined(String source, String output) throws Exception {
+        final var world = load(source);
+        final var surface = world.getDimension(Dimension.Anchor.NORMAL_DETAIL);
+        final var outer = combinedLayer(surface, "native-combined-mix");
+        final var inner = combinedLayer(surface, "native-combined-nested");
+        final var discard = combinedLayer(surface, "native-combined-discard");
+        final var deposit = outer.getLayers().get(1);
+        final var extra = new CombinedLayer("Cold slopes", null, new Color(0xa68362));
+        extra.setPalette(null);
+        final var id = org.pepsoft.worldpainter.layers.Layer.class.getDeclaredField("id");
+        id.setAccessible(true);
+        id.set(extra, "native-combined-extra");
+        extra.setBiome(12);
+        extra.setLayers(new ArrayList<>(java.util.List.of(Frost.INSTANCE)));
+        extra.setFactors(new HashMap<>(Map.of(Frost.INSTANCE, 1.4f)));
+        outer.setName("Clay ridges");
+        outer.setLayers(new ArrayList<>(java.util.List.of(deposit, extra, inner)));
+        outer.setFactors(new HashMap<>(Map.of(deposit, 0.65f, extra, 0.8f, inner, 0.5f)));
+        final var layers = new ArrayList<>(surface.getCustomLayers());
+        layers.remove(discard);
+        layers.add(extra);
+        surface.setCustomLayers(layers);
+        for (var tile : surface.getTiles()) { tile.clearLayerData(discard); }
+        write(output, world, null);
+    }
+
     private static void writeFactoryResize(String kind, String source, String resized) throws Exception {
         final int min = -64, max = 320;
         final HeightMapTileFactory factory;
@@ -535,6 +592,7 @@ public final class ProjectReference {
         types.put("lushCaveSettings", new CaveDecorationSettings(false, false, true, false));
         types.put("decorationRange", new int[]{0, 0});
         types.put("integer", Integer.valueOf(175));
+        types.put("float", Float.valueOf(1));
         types.put("terrain", Terrain.values());
         types.put("borders", Dimension.Border.values());
         types.put("walls", Dimension.WallType.values());
@@ -550,6 +608,7 @@ public final class ProjectReference {
         types.put("groundCoverAnchors", GroundCoverLayer.LayerAnchor.values());
         types.put("undergroundPockets", new UndergroundPocketsLayer("Schema deposit", (MixedMaterial) types.get("customMaterial"),
                 null, 100, -32, 24, 100, Color.ORANGE));
+        types.put("combinedLayer", new CombinedLayer("Schema combined layer", "A combined layer", Color.ORANGE));
         types.put("generators", Generator.values());
         types.put("netherGenerator", new SeededGenerator(Generator.NETHER, SEED));
         types.put("endGenerator", new SeededGenerator(Generator.END, SEED));
@@ -583,6 +642,8 @@ public final class ProjectReference {
             case "authored-underground-pockets" -> authorUndergroundPockets(args[1], args[2]);
             case "paint-combined-layers" -> paintCombinedLayers(args[1], args[2]);
             case "check-combined-layer-paint" -> checkCombinedLayerPaint(args[1], args[2]);
+            case "check-authored-combined" -> checkAuthoredCombined(args[1], args[2].equals("edited"));
+            case "edit-authored-combined" -> editAuthoredCombined(args[1], args[2]);
             case "authored-annotations" -> {
                 final var world = flatWorld("Created in C++ 🌍");
                 final var surface = world.getDimension(Dimension.Anchor.NORMAL_DETAIL);

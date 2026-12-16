@@ -75,6 +75,7 @@ private:
     void manageCustomTerrain();
     void manageGroundCover();
     void manageUndergroundPockets();
+    void manageCombinedLayers();
     void placeText();
     bool importLayerPresets(QStringList paths = {});
     void exportLayerPreset(const QString &id, bool pockets);

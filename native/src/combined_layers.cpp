@@ -199,6 +199,26 @@ quint8 CombinedLayer::intensityAt(QPoint point) const {
     return intensity(*paint, point.x() - origin.x(), point.y() - origin.y());
 }
 
+QList<std::pair<QString, CombinedLayer::Component>> combinedLayerComponents(const World &world) {
+    using Size = CombinedLayer::Component::Size;
+    QList<std::pair<QString, CombinedLayer::Component>> result{
+        {"Frost", {"Frost", 1, Size::Bit}}, {"Void", {"Void", 1, Size::Bit}}, {"Lava", {"Lava", 1, Size::Bit}},
+        {"Resources", {"Resources"}}, {"Caverns", {"Caverns"}}, {"Chasms", {"Chasms"}}, {"Caves", {"Caves"}},
+        {"Read Only", {"Read Only", 1, Size::ChunkBit}}, {"Annotations", {"org.pepsoft.Annotations"}},
+        {"Biome", {"Biome", 1, Size::Byte}}
+    };
+    for (auto it = world.groundCover.cbegin(); it != world.groundCover.cend(); ++it) {
+        result.append({it->settings.name, {it.key(), 1, Size::Bit}});
+    }
+    for (auto it = world.undergroundPockets.cbegin(); it != world.undergroundPockets.cend(); ++it) {
+        result.append({it->name, {it.key()}});
+    }
+    for (auto it = world.combinedLayers.cbegin(); it != world.combinedLayers.cend(); ++it) {
+        result.append({it->name, {it.key()}});
+    }
+    return result;
+}
+
 void CombinedLayer::setIntensityAt(QPoint point, quint8 value) {
     const auto origin = tileOrigin(point);
     auto tile = tiles.find(origin);

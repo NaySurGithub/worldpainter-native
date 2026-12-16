@@ -102,7 +102,18 @@ QJsonArray customLayers(const World &world, std::optional<QPoint> point = std::n
     for (auto it = world.combinedLayers.cbegin(); it != world.combinedLayers.cend(); ++it) {
         QJsonObject layer{{"id", it.key()}, {"name", it->name}, {"type", "Combined Layer"}, {"paintable", true},
                           {"export", it->exportLayer}};
-        if (point) { layer["value"] = it->intensityAt(*point); }
+        if (point) {
+            layer["value"] = it->intensityAt(*point);
+        } else {
+            QJsonArray components;
+            for (const auto &component : it->components) {
+                components.append(QJsonObject{{"id", component.id}, {"factor", component.factor}});
+            }
+            layer["components"] = components;
+            layer["terrain"] = it->terrain;
+            layer["biome"] = it->biome;
+            layer["applyTerrainAndBiome"] = it->applyTerrainAndBiome;
+        }
         layers.append(layer);
     }
     return layers;

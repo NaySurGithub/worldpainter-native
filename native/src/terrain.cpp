@@ -1,5 +1,7 @@
 #include "terrain.h"
+#include "combined_layers.h"
 #include "custom_terrain.h"
+#include "java_project.h"
 #include "legacy_world.h"
 #include "nbt.h"
 #include "perlin_noise.h"
@@ -932,9 +934,11 @@ void Document::setTerrainLayers(std::optional<Terrain> subsurface, bool topFollo
 }
 
 bool Document::usesTerrain(Terrain terrain) const {
-    const auto uses = [terrain](const World &world) {
+    const auto uses = [terrain, terrainName = javaTerrainName(terrain)](const World &world) {
         return (world.surfaceSettings && world.surfaceSettings->subsurface == terrain) ||
                (world.tileFactory && world.tileFactory->topTerrain == terrain) ||
+               std::any_of(world.combinedLayers.cbegin(), world.combinedLayers.cend(), [&](const CombinedLayer &layer) { return layer.terrain == terrainName; }) ||
+               std::any_of(world.undergroundPockets.cbegin(), world.undergroundPockets.cend(), [terrain](const UndergroundPockets &layer) { return layer.terrain == terrain; }) ||
                std::any_of(world.cells.cbegin(), world.cells.cend(), [terrain](const Cell &cell) { return cell.terrain == terrain; });
     };
     return uses(world_) || std::any_of(inactive_.cbegin(), inactive_.cend(), uses);
@@ -967,6 +971,12 @@ void Document::setCustomTerrain(Terrain slot, std::optional<CustomTerrain> defin
     }
 }
 
+static bool usesCombinedComponent(const World &world, const QString &id) {
+    return std::any_of(world.combinedLayers.cbegin(), world.combinedLayers.cend(), [&](const CombinedLayer &layer) {
+        return std::any_of(layer.components.cbegin(), layer.components.cend(), [&](const auto &component) { return component.id == id; });
+    });
+}
+
 void Document::setGroundCover(QString id, std::optional<GroundCoverSettings> settings) {
     endStroke();
     auto layers = world_.groundCover;
@@ -980,6 +990,7 @@ void Document::setGroundCover(QString id, std::optional<GroundCoverSettings> set
         }
         layer.settings = std::move(*settings);
     } else {
+        require(!usesCombinedComponent(world_, id), "This Ground Cover is used by a Combined Layer.");
         layers.remove(id);
     }
     if (layers != world_.groundCover) {
@@ -1000,11 +1011,66 @@ void Document::setUndergroundPockets(QString id, std::optional<UndergroundPocket
         settings->painted = layer.painted;
         layer = std::move(*settings);
     } else {
+        require(!usesCombinedComponent(world_, id), "These Underground Pockets are used by a Combined Layer.");
         layers.remove(id);
     }
     if (layers != world_.undergroundPockets) {
         history_.push(new CustomLayerCommand(*this, &World::undergroundPockets, std::move(layers),
                                             settings ? "Edit Underground Pockets" : "Remove Underground Pockets"));
+    }
+}
+
+void Document::setCombinedLayer(QString id, std::optional<CombinedLayer> settings) {
+    endStroke();
+    require(!id.isEmpty() && id.size() <= 4096 && !world_.groundCover.contains(id) && !world_.undergroundPockets.contains(id),
+            "Choose a unique Combined Layer identity.");
+    auto layers = world_.combinedLayers;
+    if (settings) {
+        require(layers.contains(id) || layers.size() < 1024, "This dimension has reached the Combined Layer limit.");
+        const auto previous = layers.constFind(id);
+        settings->name = settings->name.trimmed();
+        const int ingredients = settings->components.size() + int(!settings->terrain.isEmpty()) + int(settings->biome != -1);
+        require(!settings->name.isEmpty() && settings->name.size() <= 4096 && ingredients >= 2 &&
+                settings->opacity >= 0 && settings->opacity <= 1, "Enter a name and choose at least two terrain, biome, or layer components.");
+        const auto available = combinedLayerComponents(world_);
+        QSet<QString> componentIds;
+        for (auto &component : settings->components) {
+            require(!componentIds.contains(component.id) && component.id != id && std::isfinite(component.factor) && component.factor > 0,
+                    "Choose distinct component layers with positive weights.");
+            componentIds.insert(component.id);
+            const auto supported = std::find_if(available.cbegin(), available.cend(), [&](const auto &candidate) {
+                return candidate.second.id == component.id;
+            });
+            if (supported != available.cend()) { component.size = supported->second.size; }
+            else {
+                require(previous != layers.cend() &&
+                        std::any_of(previous->components.cbegin(), previous->components.cend(), [&](const auto &existing) {
+                            return existing.id == component.id && existing.size == component.size;
+                        }), "The Combined Layer references an unavailable component.");
+            }
+        }
+        QStringList pending = componentIds.values();
+        QSet<QString> visited;
+        while (!pending.isEmpty()) {
+            const auto child = pending.takeLast();
+            require(child != id, "Combined Layers cannot contain a circular reference.");
+            if (visited.contains(child)) { continue; }
+            visited.insert(child);
+            const auto layer = layers.constFind(child);
+            if (layer != layers.cend()) {
+                for (const auto &component : layer->components) { pending.append(component.id); }
+            }
+        }
+        if (previous != layers.cend()) { settings->tiles = previous->tiles; }
+        else { settings->tiles.clear(); }
+        layers.insert(id, std::move(*settings));
+    } else {
+        require(!usesCombinedComponent(world_, id), "This layer is used by another Combined Layer.");
+        layers.remove(id);
+    }
+    if (layers != world_.combinedLayers) {
+        history_.push(new CustomLayerCommand(*this, &World::combinedLayers, std::move(layers),
+                                            settings ? "Edit Combined Layer" : "Remove Combined Layer"));
     }
 }
 

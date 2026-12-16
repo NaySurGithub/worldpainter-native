@@ -15,6 +15,7 @@ struct Object {
         const Object *object = nullptr;
         QByteArray block;
         bool longBlock = false;
+        const Object *declaringClass = nullptr;
     };
     Kind kind = Kind::Instance;
     QString text;

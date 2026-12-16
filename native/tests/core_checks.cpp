@@ -729,11 +729,84 @@ static void paintCombinedLayers(const QString &source, const QString &workspace,
     }
 }
 
+static void authorCombinedLayers(const QString &fixture, const QString &authored, const QString &edited, const QString &save = {}) {
+    using namespace wp;
+    const QString mix = "native-combined-mix", nested = "native-combined-nested", discard = "native-combined-discard";
+    const QString extra = "native-combined-extra";
+    const auto cover = QStringLiteral("Reference combined gravel");
+    const auto pocket = QStringLiteral("Reference combined clay");
+    auto world = readLegacyWorld(fixture).world;
+    world.combinedLayers.clear();
+    world.combinedTileOrder.clear();
+    Document document;
+    document.replace(std::move(world));
+    document.setCustomTerrain(Terrain::CustomFirst, CustomTerrain{.name = "Clay cap", .rows = {{legacyTerrainMaterial(172, 0), 3}},
+        .identity = QUuid("96470723-163b-44e1-a2a1-88f45f681a70")});
+    const CombinedLayer child{.name = "Winter gravel", .description = "Nested components", .palette = "Custom Layers",
+        .color = 0xff5a9fa2, .opacity = 0.6f, .components = {{"Frost", 0.7f}, {cover, 1.25f}}};
+    document.setCombinedLayer(nested, child);
+    CombinedLayer parent{.name = "Terracotta hills", .description = "Terrain and deposits", .palette = "Landscapes",
+        .terrain = "CUSTOM_1", .biome = 37, .color = 0xffba7428, .components = {{nested, 0.75f}, {pocket, 0.4f}}};
+    document.setCombinedLayer(mix, parent);
+    document.setCombinedLayer(discard, CombinedLayer{.name = "Temporary coat", .terrain = "SANDSTONE", .biome = 2,
+                                                     .exportLayer = false});
+    for (const auto &id : {mix, discard}) {
+        document.applyBrush(Brush{.tool = Tool::Layer, .shape = BrushShape::Square, .radius = 3, .strength = 100, .combinedLayer = id}, {21, 22});
+    }
+    writeJavaProject(document.project(), authored, 1700000000000LL);
+    const auto saved = readLegacyWorld(authored);
+    require(saved.world.combinedLayers == document.world().combinedLayers && saved.world.customTerrain == document.world().customTerrain,
+            "Fresh Java project retains nested Combined Layers, custom terrain and paint");
+    document.replace(saved.project());
+    bool cycleRejected = false;
+    try {
+        auto cyclic = child;
+        cyclic.components.push_back({mix});
+        document.setCombinedLayer(nested, cyclic);
+    } catch (const std::runtime_error &) { cycleRejected = true; }
+    require(cycleRejected, "The Combined Layer editor rejects a circular reference");
+    document.setCombinedLayer(discard, std::nullopt);
+    document.setCombinedLayer(extra, CombinedLayer{.name = "Cold slopes", .biome = 12, .components = {{"Frost", 1.4f}}});
+    parent.name = "Clay ridges";
+    parent.components = {{pocket, 0.65f}, {extra, 0.8f}, {nested, 0.5f}};
+    document.setCombinedLayer(mix, parent);
+    require(document.world().combinedLayers.constFind(mix)->intensityAt({21, 22}) == 15,
+            "Editing Combined Layer definitions preserves paint");
+    writeLegacyCopy(saved.sourceBytes, document.project(), edited);
+    const auto reopened = readLegacyWorld(edited);
+    require(reopened.world.combinedLayers == document.world().combinedLayers, "Java editing preserves new references and removes deleted layers");
+    if (!save.isEmpty()) {
+        exportAnvil(reopened.project(), save, {.mode = ExportSettings::Mode::Survival, .allowCommands = false,
+            .layout = ExportSettings::Layout::WorldPainter, .subsurface = ExportSettings::Subsurface::Stone,
+            .starterChest = true, .includeResources = true, .clockMillis = 1700000000000LL});
+    }
+}
+
 int main(int argc, char **argv) {
     QCoreApplication app(argc, argv);
     try {
         using namespace wp;
         const auto arguments = app.arguments();
+        if (arguments.size() >= 5 && arguments[1] == "--author-combined-layers") {
+            authorCombinedLayers(arguments[2], arguments[3], arguments[4], arguments.value(5));
+            return 0;
+        }
+        if (arguments.size() == 3 && arguments[1] == "--check-combined-authoring") {
+            QTemporaryDir directory;
+            require(directory.isValid(), "Could not create a Combined Layer authoring directory");
+            const auto save = directory.filePath("minecraft");
+            authorCombinedLayers(arguments[2], directory.filePath("authored.world"), directory.filePath("edited.world"), save);
+            for (const auto &[name, hash] : {
+                std::pair{"level.dat", "4d7fa5c62b0ad396e66230c43ef62f8085e29767fff6255e05275165ee6592d1"},
+                {"session.lock", "121bd109d766c8df8316f3924cbb3023e02ae3d4e0fdd3174dd7736eba53ac0f"},
+                {"region/r.0.0.mca", "f6d1e6ac8285672ee0d3b1703f69add72e5788852c64fbc5334e5c8dfa368000"}
+            }) {
+                QFile file(QDir(save).filePath(QString::fromLatin1(name)));
+                require(file.open(QIODevice::ReadOnly) && QCryptographicHash::hash(file.readAll(), QCryptographicHash::Sha256).toHex() == hash,
+                        "Export from the edited Combined Layer project differs from Java");
+            }
+            return 0;
+        }
         if (arguments.size() >= 5 && arguments[1] == "--paint-combined-layers") {
             paintCombinedLayers(arguments[2], arguments[3], arguments[4], arguments.value(5));
             return 0;
