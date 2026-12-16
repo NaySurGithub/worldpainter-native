@@ -101,6 +101,12 @@ struct SurfaceSettings {
 };
 
 struct CaveLayerSettings {
+    struct ElevationRange {
+        int bottom = std::numeric_limits<int>::min();
+        int top = std::numeric_limits<int>::max();
+        bool contains(int y) const { return y >= bottom && y <= top; }
+        bool operator==(const ElevationRange &) const = default;
+    };
     int minimumY = std::numeric_limits<int>::min();
     int maximumY = std::numeric_limits<int>::max();
     int waterLevel = std::numeric_limits<int>::min();
@@ -109,6 +115,8 @@ struct CaveLayerSettings {
     bool surfaceBreaking = false;
     bool leaveWater = true;
     bool glassCeiling = false;
+    std::optional<ElevationRange> mushrooms;
+    std::optional<ElevationRange> lichen;
     bool operator==(const CaveLayerSettings &) const = default;
 };
 

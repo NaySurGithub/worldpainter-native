@@ -28,6 +28,8 @@ int main(int argc, char **argv) {
             std::initializer_list<Fixture> files;
             Pass pass = Pass::Terrain;
             DimensionEdges edges;
+            bool decorated = false;
+            bool waterlogged = false;
         };
         const Case cases[]{
             {"1.21.11", ExportSettings::Edition::Java12111, {
@@ -185,6 +187,22 @@ int main(int argc, char **argv) {
                 {"region/r.0.0.mcr", "0c84071a25e596cc22ee535a05159400fec7c319bc20eb8d0cc53ff81f10bc99"},
                 {"session.lock", "121bd109d766c8df8316f3924cbb3023e02ae3d4e0fdd3174dd7736eba53ac0f"}}, Pass::Terrain,
                 {Border::EndlessVoid, 1, 53}},
+            {"1.21.11-decorated-caverns", ExportSettings::Edition::Java12111, {
+                {"level.dat", "4d7fa5c62b0ad396e66230c43ef62f8085e29767fff6255e05275165ee6592d1"},
+                {"session.lock", "121bd109d766c8df8316f3924cbb3023e02ae3d4e0fdd3174dd7736eba53ac0f"},
+                {"region/r.0.0.mca", "82e5b454601bb88ca7c3d918e0589757a0a12b11d6afb0d2d580b15102483802"}}, Pass::Caverns, {}, true},
+            {"1.21.11-decorated-chasms", ExportSettings::Edition::Java12111, {
+                {"level.dat", "4d7fa5c62b0ad396e66230c43ef62f8085e29767fff6255e05275165ee6592d1"},
+                {"session.lock", "121bd109d766c8df8316f3924cbb3023e02ae3d4e0fdd3174dd7736eba53ac0f"},
+                {"region/r.0.0.mca", "6f01745bafec67f3ef27806e25c70a484c7d1dea17d9b1fc9cdda6e0835d82e8"}}, Pass::Chasms, {}, true},
+            {"1.21.11-decorated-caves", ExportSettings::Edition::Java12111, {
+                {"level.dat", "4d7fa5c62b0ad396e66230c43ef62f8085e29767fff6255e05275165ee6592d1"},
+                {"session.lock", "121bd109d766c8df8316f3924cbb3023e02ae3d4e0fdd3174dd7736eba53ac0f"},
+                {"region/r.0.0.mca", "8fa346bb9790bbe4921c20e16d2f098388bdbd101b21af44d83c660cf0115e5f"}}, Pass::Caves, {}, true},
+            {"1.21.11-waterlogged-lichen", ExportSettings::Edition::Java12111, {
+                {"level.dat", "4d7fa5c62b0ad396e66230c43ef62f8085e29767fff6255e05275165ee6592d1"},
+                {"session.lock", "121bd109d766c8df8316f3924cbb3023e02ae3d4e0fdd3174dd7736eba53ac0f"},
+                {"region/r.0.0.mca", "a22d0b50a7472c0807e05b1fff2b444f95a0dbd6515d9f6edae9ead9567c1902"}}, Pass::Caverns, {}, true, true},
         };
         int failures = 0;
         int argument = 1;
@@ -195,7 +213,7 @@ int main(int argc, char **argv) {
                 .subsurface = ExportSettings::Subsurface::Stone, .starterChest = true,
                 .includeResources = test.pass == Pass::Resources,
                 .includeCaverns = test.pass == Pass::Caverns || test.pass == Pass::Chasms || test.pass == Pass::LitCaverns || test.pass == Pass::Caves,
-                .includeLighting = test.pass == Pass::Lighting || test.pass == Pass::LitCaverns,
+                .includeLighting = test.pass == Pass::Lighting || test.pass == Pass::LitCaverns || test.waterlogged,
                 .scheduleFluids = test.pass == Pass::LitCaverns,
                 .selectedOverworldTiles = test.pass == Pass::Selection ? std::optional<QRect>(QRect(1, 0, 1, 1)) : std::nullopt,
                 .clockMillis = 1700000000000LL};
@@ -236,6 +254,11 @@ int main(int argc, char **argv) {
                 const bool caves = test.pass == Pass::Caves;
                 auto &caveSettings = chasms ? input.chasmSettings : caves ? input.caveSettings : input.cavernSettings;
                 caveSettings = CaveLayerSettings{.minimumY = -58, .maximumY = 49, .minimumIntensity = quint8(caves ? 2 : 6)};
+                if (test.decorated) {
+                    caveSettings->mushrooms.emplace();
+                    caveSettings->lichen.emplace();
+                }
+                if (test.waterlogged) { caveSettings->waterLevel = -30; }
                 if (test.pass == Pass::LitCaverns) {
                     caveSettings->waterLevel = -30;
                     caveSettings->floodWithLava = true;
@@ -245,6 +268,19 @@ int main(int argc, char **argv) {
                     for (int x = 26; x < 42; ++x) {
                         auto &cell = input.at({x, z});
                         (chasms ? cell.chasmLevel : caves ? cell.caveLevel : cell.cavernLevel) = 15;
+                    }
+                }
+                if (test.decorated) {
+                    if (argc > argument) {
+                        const QFileInfo save(QString::fromLocal8Bit(argv[argument]));
+                        const auto source = save.dir().filePath(save.fileName() + ".world");
+                        input = readLegacyWorld(source).world;
+                    }
+                    const auto projectPath = path + ".wpnative";
+                    writeProject(input, projectPath);
+                    input = readProject(projectPath);
+                    if (!caveSettings || !caveSettings->mushrooms || !caveSettings->lichen) {
+                        throw std::runtime_error("Cave decorations were lost during project round trip.");
                     }
                 }
             }

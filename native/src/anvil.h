@@ -20,6 +20,7 @@ struct ExportSettings {
     bool starterChest = false;
     bool includeResources = false;
     bool includeCaverns = false;
+    bool includeCaveDecorations = true;
     bool includeLighting = false;
     bool scheduleFluids = false;
     std::optional<QRect> selectedOverworldTiles;

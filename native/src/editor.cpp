@@ -922,6 +922,9 @@ void Editor::exportMinecraftArea(std::optional<QRect> selectedTiles) {
     auto *resources = new QCheckBox("Generate underground resources", &dialog);
     auto *caverns = new QCheckBox("Carve Caverns, Chasms and Caves", &dialog);
     caverns->setChecked(true);
+    auto *decorations = new QCheckBox("Add cave mushrooms and glow lichen", &dialog);
+    decorations->setChecked(true);
+    connect(caverns, &QCheckBox::toggled, decorations, &QCheckBox::setEnabled);
     auto *lighting = new QCheckBox("Calculate skylight and block light", &dialog);
     auto *fluids = new QCheckBox("Schedule water and lava flow", &dialog);
     auto *compatible = new QCheckBox("Use WorldPainter terrain-only encoding", &dialog);
@@ -944,6 +947,7 @@ void Editor::exportMinecraftArea(std::optional<QRect> selectedTiles) {
     layout->addRow(starter);
     layout->addRow(resources);
     layout->addRow(caverns);
+    layout->addRow(decorations);
     layout->addRow(lighting);
     layout->addRow(fluids);
     layout->addRow("Subsurface", subsurface);
@@ -956,7 +960,8 @@ void Editor::exportMinecraftArea(std::optional<QRect> selectedTiles) {
                                                                    : ExportSettings::Layout::ModernAnvil,
                                  .subsurface = ExportSettings::Subsurface(subsurface->currentIndex()),
                                  .starterChest = starter->isChecked(), .includeResources = resources->isChecked(),
-                                 .includeCaverns = caverns->isChecked(), .includeLighting = lighting->isEnabled() && lighting->isChecked(),
+                                 .includeCaverns = caverns->isChecked(), .includeCaveDecorations = decorations->isChecked(),
+                                 .includeLighting = lighting->isEnabled() && lighting->isChecked(),
                                  .scheduleFluids = fluids->isEnabled() && fluids->isChecked(), .selectedOverworldTiles = selectedTiles};
     const auto project = document_.project();
     runTask("Exporting Minecraft regions", [project, path, options](const Progress &progress) {

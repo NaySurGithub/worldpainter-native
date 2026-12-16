@@ -213,12 +213,29 @@ static std::optional<CaveLayerSettings> caveLayerSettings(const Object &dimensio
     if (const auto *value = layerSettingsOf(dimension, type)) {
         const auto minimum = QString::fromLatin1(name(layer)).toLower() + "EverywhereLevel";
         const CaveLayerSettings defaults;
-        return CaveLayerSettings{.minimumY = int(value->number("minimumLevel", defaults.minimumY)),
+        CaveLayerSettings settings{.minimumY = int(value->number("minimumLevel", defaults.minimumY)),
             .maximumY = int(value->number("maximumLevel", defaults.maximumY)),
             .waterLevel = int(value->number("waterLevel", defaults.waterLevel)),
             .minimumIntensity = quint8(std::clamp<qint64>(value->number(minimum), 0, 15)),
             .floodWithLava = bool(value->number("floodWithLava")), .surfaceBreaking = bool(value->number("surfaceBreaking", layer == Layer::Caves)),
             .leaveWater = bool(value->number("leaveWater", 1)), .glassCeiling = bool(value->number("glassCeiling"))};
+        const auto *decoration = value->get("decorationSettings");
+        const auto *enabled = decoration ? decoration->get("enabledDecorations") : nullptr;
+        if (enabled) {
+            for (std::size_t i = 1; i < enabled->children.size(); i += 2) {
+                const auto *name = enabled->children[i - 1];
+                const auto *limit = enabled->children[i];
+                if (!name || (name->text != "BROWN_MUSHROOM" && name->text != "GLOW_LICHEN")) { continue; }
+                auto &range = (name->text == "BROWN_MUSHROOM" ? settings.mushrooms : settings.lichen).emplace();
+                if (limit && limit->data.size() == 8) {
+                    range.bottom = qFromBigEndian<qint32>(limit->data.data());
+                    range.top = std::max(range.bottom, qFromBigEndian<qint32>(limit->data.data() + 4));
+                }
+            }
+        } else if (!decoration) {
+            settings.mushrooms.emplace();
+        }
+        return settings;
     }
     return std::nullopt;
 }

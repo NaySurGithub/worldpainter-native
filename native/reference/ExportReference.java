@@ -146,10 +146,12 @@ public final class ExportReference {
         }
         final boolean controlled = args[0].startsWith("controlled");
         final boolean mineral = args[0].equals("controlledOre");
-        final boolean cavern = args[0].equals("controlledCaverns");
-        final boolean chasm = args[0].equals("controlledChasms");
-        final boolean tunnels = args[0].equals("controlledCaves");
-        final boolean lighting = args[0].equals("controlledLights") || args[0].equals("controlledLightsCave");
+        final boolean cavern = args[0].startsWith("controlledCaverns");
+        final boolean chasm = args[0].startsWith("controlledChasms");
+        final boolean tunnels = args[0].startsWith("controlledCaves");
+        final boolean decorated = args[0].contains("Decorated");
+        final boolean wetDecorations = args[0].equals("controlledCavernsDecoratedWet");
+        final boolean lighting = wetDecorations || args[0].equals("controlledLights") || args[0].equals("controlledLightsCave");
         final boolean lightCave = args[0].equals("controlledLightsCave");
         final File folder = Files.createDirectories(Path.of(args[1])).toFile();
         final boolean legacy = platform == DefaultPlugin.JAVA_MCREGION || platform == DefaultPlugin.JAVA_ANVIL
@@ -226,7 +228,14 @@ public final class ExportReference {
                 settings.setWaterLevel(-30);
                 settings.setSurfaceBreaking(true);
             }
-            settings.setCaveDecorationSettings(new CaveDecorationSettings(false, false, false, false));
+            if (wetDecorations) {
+                settings.setWaterLevel(-30);
+                final var drop = JavaExportSettings.FloatMode.DROP;
+                final var floating = JavaExportSettings.FloatMode.LEAVE_FLOATING;
+                surface.setExportSettings(new JavaExportSettings(drop, drop, floating, floating, floating,
+                        false, false, true, true, false, false, false, true));
+            }
+            settings.setCaveDecorationSettings(new CaveDecorationSettings(decorated, decorated, false, false));
             surface.setLayerSettings(Caverns.INSTANCE, settings);
             for (int x = 26; x < 42; x++) {
                 for (int z = 29; z < 44; z++) { tile.setLayerValue(Caverns.INSTANCE, x, z, 15); }
@@ -237,7 +246,7 @@ public final class ExportReference {
             settings.setMinimumLevel(-58);
             settings.setMaximumLevel(49);
             settings.setChasmsEverywhereLevel(6);
-            settings.setCaveDecorationSettings(new CaveDecorationSettings(false, false, false, false));
+            settings.setCaveDecorationSettings(new CaveDecorationSettings(decorated, decorated, false, false));
             surface.setLayerSettings(Chasms.INSTANCE, settings);
             for (int x = 26; x < 42; x++) {
                 for (int z = 29; z < 44; z++) { tile.setLayerValue(Chasms.INSTANCE, x, z, 15); }
@@ -249,7 +258,7 @@ public final class ExportReference {
             settings.setMaximumLevel(49);
             settings.setCavesEverywhereLevel(2);
             settings.setSurfaceBreaking(false);
-            settings.setCaveDecorationSettings(new CaveDecorationSettings(false, false, false, false));
+            settings.setCaveDecorationSettings(new CaveDecorationSettings(decorated, decorated, false, false));
             surface.setLayerSettings(Caves.INSTANCE, settings);
             for (int x = 26; x < 42; x++) {
                 for (int z = 29; z < 44; z++) { tile.setLayerValue(Caves.INSTANCE, x, z, 15); }

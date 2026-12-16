@@ -189,7 +189,8 @@ private:
             const QJsonObject flag{{"type", "boolean"}};
             tools.append(tool("minecraft_export", "Write a new Minecraft Java save to the configured destination.",
                 schema({{"version", QJsonObject{{"type", "string"}, {"enum", QJsonArray::fromStringList(editions)}}},
-                        {"worldPainterEncoding", flag}, {"resources", flag}, {"caves", flag}, {"lighting", flag}, {"fluidTicks", flag}}), false));
+                        {"worldPainterEncoding", flag}, {"resources", flag}, {"caves", flag}, {"caveDecorations", flag},
+                        {"lighting", flag}, {"fluidTicks", flag}}), false));
         }
         return tools;
     }
@@ -283,6 +284,7 @@ private:
                 .layout = compatible ? ExportSettings::Layout::WorldPainter : ExportSettings::Layout::ModernAnvil,
                 .subsurface = compatible ? ExportSettings::Subsurface::Stone : ExportSettings::Subsurface::StoneAndDeepslate,
                 .includeResources = boolean(arguments, "resources"), .includeCaverns = boolean(arguments, "caves"),
+                .includeCaveDecorations = boolean(arguments, "caveDecorations", true),
                 .includeLighting = boolean(arguments, "lighting"), .scheduleFluids = boolean(arguments, "fluidTicks")});
             return {{"path", exportTarget_}};
         }

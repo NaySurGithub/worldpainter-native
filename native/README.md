@@ -30,6 +30,7 @@ On Linux or Windows, use the same CMake configure and build steps with `CMAKE_PR
 - **Edit → Dimension border** configures finite or endless water, lava, void, and barrier borders, plus bedrock or barrier walls and roofs. Selected-tile export skips finite borders and outer walls. Native projects store these settings, and Java imports retain them.
 - **Generate underground resources** uses resource layer intensity, vertical ranges, and per-material placement settings from an imported Java project. Paint the Resources layer to change local intensity.
 - **Carve Caverns, Chasms and Caves** applies the painted layers with the depth limits and intensity from an imported Java project. The editor supports painting these layers and keeping their settings in a native project.
+- **Add cave mushrooms and glow lichen** uses the decoration ranges from imported Java projects. Glow lichen is available from Minecraft 1.17 onward and can be waterlogged.
 - **Calculate skylight and block light** and **Schedule water and lava flow** are available for the 1.18 or later formats. Lighting propagates between neighboring chunks. Fluid scheduling writes ticks for exposed water and lava sources.
 - The **Frost** layer freezes surface water and places snow with the thickness mode stored in the project. Exports using WorldPainter encoding choose frozen or snowy biomes from Frost coverage where no explicit biome has been painted.
 - **File → Merge terrain into a Minecraft copy** edits existing chunks in a separate Java 1.18 or later save. It transfers elevation, terrain, fluids, and biomes where they differ. Unedited region files are copied byte for byte. The original save stays available.
@@ -90,6 +91,12 @@ for profile in Water Lava Void Barrier Barrier26 Lava17 Water15 Void12 VoidRegio
   java -Djava.awt.headless=true -Duser.home="$ref" -cp '/path/to/worldpainter/lib/*' \
     native/reference/ExportReference.java "controlledEndless$profile" "$ref/endless$profile"
 done
+for layer in Caverns Chasms Caves; do
+  java -Djava.awt.headless=true -Duser.home="$ref" -cp '/path/to/worldpainter/lib/*' \
+    native/reference/ExportReference.java "controlled${layer}Decorated" "$ref/decor$layer"
+done
+java -Djava.awt.headless=true -Duser.home="$ref" -cp '/path/to/worldpainter/lib/*' \
+  native/reference/ExportReference.java controlledCavernsDecoratedWet "$ref/decorWet"
 native/build/terrain_parity "$ref/tiles"
 native/build/export_parity "$ref/exports/Controlled Flat" "$ref/exports26/Controlled Flat" \
   "$ref/ores/Controlled Flat" "$ref/caverns/Controlled Flat" "$ref/chasms/Controlled Flat" \
@@ -102,14 +109,16 @@ native/build/export_parity "$ref/exports/Controlled Flat" "$ref/exports26/Contro
   "$ref/borderVoid/Controlled Flat" "$ref/borderBarrier/Controlled Flat" \
   "$ref/endlessWater/Controlled Flat" "$ref/endlessLava/Controlled Flat" "$ref/endlessVoid/Controlled Flat" \
   "$ref/endlessBarrier/Controlled Flat" "$ref/endlessBarrier26/Controlled Flat" "$ref/endlessLava17/Controlled Flat" \
-  "$ref/endlessWater15/Controlled Flat" "$ref/endlessVoid12/Controlled Flat" "$ref/endlessVoidRegion/Controlled Flat"
+  "$ref/endlessWater15/Controlled Flat" "$ref/endlessVoid12/Controlled Flat" "$ref/endlessVoidRegion/Controlled Flat" \
+  "$ref/decorCaverns/Controlled Flat" "$ref/decorChasms/Controlled Flat" "$ref/decorCaves/Controlled Flat" \
+  "$ref/decorWet/Controlled Flat"
 native/build/height_map_parity "$ref/heightmaps"
 ```
 
-Seven terrain fixtures compare fixed-point elevations, water levels, terrain IDs, and relevant layer data. They include a Master dimension filling exterior terrain and a missing detail chunk. Eight brush fixtures cover 12 shapes, raise and lower, smoothing and flattening, erosion, water and lava fills, the sponge, mountain, both pyramids, painting and erasing layers, and filtered height edits. They include negative coordinates, pressure, and multiple ticks. Thirty-two controlled Minecraft exports compare complete level metadata, `session.lock`, and regions. The fixtures cover all nine format targets, resource settings, all three cave carving layers without decorations, lighting, scheduled lava ticks, an inverted ceiling, Frost, selected tiles, and finite and endless dimension borders. The fixtures fix the clock and the lava tick fixture also fixes Java's random seed. The border fixtures disable fluid scheduling.
+Seven terrain fixtures compare fixed-point elevations, water levels, terrain IDs, and relevant layer data. They include a Master dimension filling exterior terrain and a missing detail chunk. Eight brush fixtures cover 12 shapes, raise and lower, smoothing and flattening, erosion, water and lava fills, the sponge, mountain, both pyramids, painting and erasing layers, and filtered height edits. They include negative coordinates, pressure, and multiple ticks. Thirty-six controlled Minecraft exports compare complete level metadata, `session.lock`, and regions. The fixtures cover all nine format targets, resource settings, all three cave carving layers, cave mushrooms and glow lichen including waterlogged lichen and block light, scheduled lava ticks, an inverted ceiling, Frost, selected tiles, and finite and endless dimension borders. The fixtures fix the clock and the lava tick fixture also fixes Java's random seed. The border fixtures disable fluid scheduling.
 
 Eight height-map export fixtures compare the complete PNG or TIFF bytes, including missing tiles, negative tile coordinates, hidden chunks, and a legacy project with a different build-height baseline. Two height-map import fixtures compare raw heights, water, terrain IDs, and void flags after PNG or 32-bit TIFF import. The official portable distribution's TIFF writer throws when asked to write 32-bit floating-point pixels. The native editor currently offers the integer sample formats for export.
 
 ## Remaining parity work
 
-General export still needs cave decorations, legacy lighting, detailed terrain and object placement, leaf processing, and broader fluid post-processing. Java projects still need arbitrary layer and custom material data and general-purpose `.world` creation. Cave floor export and secondary layer interactions on ceilings remain incomplete. Master export supports a combined 4096-block extent per axis and uses edge elevations when it cannot reconstruct a project's tile factory. Other gaps include full Minecraft merge behavior, additional brush and paint modes, WorldPainter scripting and plugin migration, and native coverage for the full import and export settings. For 1.21.11 or 26.1, select **Use WorldPainter terrain-only encoding** in the export dialog to use the tested Minecraft codec. The other targets always use that codec.
+General export still needs lush cave and dripstone features, legacy lighting, detailed terrain and object placement, leaf processing, and broader fluid post-processing. Java projects still need arbitrary layer and custom material data and general-purpose `.world` creation. Cave floor export and secondary layer interactions on ceilings remain incomplete. Master export supports a combined 4096-block extent per axis and uses edge elevations when it cannot reconstruct a project's tile factory. Other gaps include full Minecraft merge behavior, additional brush and paint modes, WorldPainter scripting and plugin migration, and native coverage for the full import and export settings. For 1.21.11 or 26.1, select **Use WorldPainter terrain-only encoding** in the export dialog to use the tested Minecraft codec. The other targets always use that codec.

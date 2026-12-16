@@ -81,14 +81,19 @@ enum class Block : quint8 {
     Ice, OakLog, OakLeaves, CoarseDirt, Chest, Netherrack, EndStone, Sandstone, GoldOre, IronOre, CoalOre, LapisOre, DiamondOre, RedstoneOre, EmeraldOre,
     CopperOre, NetherGoldOre, NetherQuartzOre, AncientDebris, DeepGoldOre, DeepIronOre, DeepCoalOre, DeepLapisOre,
     DeepDiamondOre, DeepRedstoneOre, DeepEmeraldOre, DeepCopperOre, Glass, Snow2, Snow3, Snow4, Snow5, Snow6, Snow7, Snow8,
-    Clay, Barrier, SnowyGrass, Count
+    Clay, Barrier, SnowyGrass, BrownMushroom,
+    LichenDown, LichenUp, LichenNorth, LichenSouth, LichenEast, LichenWest,
+    WetLichenDown, WetLichenUp, WetLichenNorth, WetLichenSouth, WetLichenEast, WetLichenWest, Count
 };
 constexpr const char *blocks[]{"air", "grass_block", "sand", "stone", "dirt", "gravel", "snow_block",
     "terracotta", "deepslate", "mud", "bedrock", "water", "lava", "snow", "ice", "oak_log", "oak_leaves", "coarse_dirt", "chest", "netherrack", "end_stone", "sandstone", "gold_ore", "iron_ore", "coal_ore", "lapis_ore", "diamond_ore",
     "redstone_ore", "emerald_ore", "copper_ore", "nether_gold_ore", "nether_quartz_ore", "ancient_debris",
     "deepslate_gold_ore", "deepslate_iron_ore", "deepslate_coal_ore", "deepslate_lapis_ore", "deepslate_diamond_ore",
     "deepslate_redstone_ore", "deepslate_emerald_ore", "deepslate_copper_ore", "glass",
-    "snow", "snow", "snow", "snow", "snow", "snow", "snow", "clay", "barrier", "grass_block"};
+    "snow", "snow", "snow", "snow", "snow", "snow", "snow", "clay", "barrier", "grass_block", "brown_mushroom",
+    "glow_lichen", "glow_lichen", "glow_lichen", "glow_lichen", "glow_lichen", "glow_lichen",
+    "glow_lichen", "glow_lichen", "glow_lichen", "glow_lichen", "glow_lichen", "glow_lichen"};
+static_assert(std::size(blocks) == int(Block::Count));
 constexpr const char *biomes[]{"plains", "forest", "desert", "ocean", "snowy_plains", "taiga", "badlands", "jungle",
     "swamp", "nether_wastes", "the_end", "river", "frozen_ocean", "frozen_river", "deep_ocean", "snowy_taiga", "the_void"};
 
@@ -129,6 +134,10 @@ int snowThickness(Block block) {
     return 0;
 }
 
+bool isLichen(Block block) { return block >= Block::LichenDown && block <= Block::WetLichenWest; }
+bool waterlogged(Block block) { return block >= Block::WetLichenDown && block <= Block::WetLichenWest; }
+bool containsWater(Block block) { return block == Block::Water || waterlogged(block); }
+
 Tag blockState(Block block, bool referenceFormat) {
     Tag::Compound state{{"Name", string(id(blocks[int(block)]))}};
     if (block == Block::OakLeaves) {
@@ -145,6 +154,12 @@ Tag blockState(Block block, bool referenceFormat) {
             : compound({{"facing", string("north")}, {"type", string("single")}, {"waterlogged", string("false")}});
     } else if (block == Block::Water || block == Block::Lava) {
         state["Properties"] = compound({{"level", string("0")}});
+    } else if (isLichen(block)) {
+        const auto dryFace = Block(int(block) - (waterlogged(block) ? int(Block::WetLichenDown) - int(Block::LichenDown) : 0));
+        const auto flag = [](bool enabled) { return string(enabled ? "true" : "false"); };
+        state["Properties"] = ordered({{"east", flag(dryFace == Block::LichenEast)}, {"waterlogged", flag(waterlogged(block))},
+            {"south", flag(dryFace == Block::LichenSouth)}, {"north", flag(dryFace == Block::LichenNorth)},
+            {"west", flag(dryFace == Block::LichenWest)}, {"up", flag(dryFace == Block::LichenUp)}, {"down", flag(dryFace == Block::LichenDown)}});
     }
     auto tag = compound(std::move(state));
     if (referenceFormat && tag.fields.contains("Properties")) { tag.keyOrder = {"Properties", "Name"}; }
@@ -389,6 +404,7 @@ LegacyBlock numericBlock(Block block, bool region) {
     if (block == Block::Clay) { return {82}; }
     if (block == Block::Barrier) { return {166}; }
     if (block == Block::SnowyGrass) { return {2}; }
+    if (block == Block::BrownMushroom) { return {39}; }
     if (region && block == Block::Terracotta) { return {45}; }
     if (region && block == Block::NetherQuartzOre) { return {87}; }
     return values[int(block)];
@@ -505,9 +521,24 @@ QByteArray legacyChunkData(int x, int z, Edition edition, qint64 now, const std:
         {"LiquidTicks", list(Type::Compound)}, {"TileEntities", tileEntities}, {"Entities", entities}})}, {"DataVersion", integer(DataVersion115)}})));
 }
 
+int caveIntensity(Layer layer, const Cell &cell, const CaveLayerSettings &settings) {
+    return std::max(settings.minimumIntensity, layer == Layer::Caverns ? cell.cavernLevel
+        : layer == Layer::Chasms ? cell.chasmLevel : cell.caveLevel);
+}
+
+float caveBias(const CaveLayerSettings &settings, int y, int ground, int cover, int intensity, int firstY, bool bottomless) {
+    const int roofDistance = settings.surfaceBreaking ? std::numeric_limits<int>::max() : ground - cover - y;
+    const int floorDistance = bottomless ? std::numeric_limits<int>::max()
+                                         : qint32(quint32(y - 1) - quint32(settings.minimumY));
+    const int distanceBias = qint32(10U - quint32(std::min({roofDistance, floorDistance, 10})));
+    float bias = 0.5f * std::max(0.1f * distanceBias, 1.0f - intensity / 15.0f);
+    if (bottomless && y < firstY + 5) { bias -= (firstY + 5 - y) * 0.05f; }
+    return bias;
+}
+
 void carveCaveColumn(const World &world, QPoint point, int column, int ground, const Cell &cell, int firstY, int lastY,
                      Layer layer, const CaveLayerSettings &settings, const SurfacePattern &pattern, std::span<SectionBlocks> sections) {
-    const int intensity = std::max(settings.minimumIntensity, layer == Layer::Chasms ? cell.chasmLevel : cell.cavernLevel);
+    const int intensity = caveIntensity(layer, cell, settings);
     if (!cell.present || hasLayer(cell, Layer::Void) || intensity == 0) { return; }
     const int maximum = std::min(settings.maximumY, lastY);
     const int terrain = std::min(ground, maximum);
@@ -529,12 +560,7 @@ void carveCaveColumn(const World &world, QPoint point, int column, int ground, c
             breached = true;
             continue;
         }
-        const int roofDistance = settings.surfaceBreaking ? std::numeric_limits<int>::max() : terrain - cover - y;
-        const int floorDistance = fallThrough ? std::numeric_limits<int>::max()
-                                             : qint32(quint32(y - 1) - quint32(settings.minimumY));
-        const int distanceBias = qint32(10U - quint32(std::min({roofDistance, floorDistance, 10})));
-        float bias = 0.5f * std::max(0.1f * distanceBias, 1.0f - intensity / 15.0f);
-        if (fallThrough && y < firstY + 5) { bias -= (firstY + 5 - y) * 0.05f; }
+        const auto bias = caveBias(settings, y, terrain, cover, intensity, firstY, fallThrough);
         if (!pattern.excavates(layer, point, y, bias)) { continue; }
         if (!breached && y < maximum && y < lastY) {
             if (settings.glassCeiling) {
@@ -568,7 +594,7 @@ struct SectionLight {
 };
 
 int opacity(Block block) {
-    if (snowThickness(block)) { return 0; }
+    if (snowThickness(block) || isLichen(block) || block == Block::BrownMushroom) { return 0; }
     switch (block) {
         case Block::Ice: return 3;
         case Block::OakLeaves:
@@ -607,7 +633,7 @@ public:
                             opacity_[pos] = loss;
                             sky_[pos] = daylight && (loss == 0 || (material == Block::Water && above == Block::Air)) ? 15 : 0;
                             daylight = daylight && loss == 0;
-                            block_[pos] = material == Block::Lava ? 15 : 0;
+                            block_[pos] = material == Block::Lava ? 15 : isLichen(material) ? 7 : material == Block::BrownMushroom ? 1 : 0;
                             above = material;
                         }
                     }
@@ -707,7 +733,83 @@ Block blockAt(RenderCache &chunks, int x, int z, int y) {
 }
 
 bool solidForFluids(Block block) {
-    return block != Block::Air && block != Block::Water && block != Block::Lava && !snowThickness(block) && block != Block::OakLeaves;
+    return block != Block::Air && block != Block::Water && block != Block::Lava && !snowThickness(block) &&
+           block != Block::OakLeaves && block != Block::BrownMushroom && !isLichen(block);
+}
+
+bool decoratesCaves(const CaveLayerSettings &settings, Edition edition) {
+    return settings.mushrooms.has_value() || (edition <= Edition::Java117 && settings.lichen.has_value());
+}
+
+CaveLayerSettings defaultCaveSettings(Layer layer) {
+    return CaveLayerSettings{.surfaceBreaking = layer == Layer::Caves, .mushrooms = CaveLayerSettings::ElevationRange{},
+                             .lichen = CaveLayerSettings::ElevationRange{}};
+}
+
+void decorateCaveBlock(RenderCache &chunks, int x, int z, int y, const CaveLayerSettings &settings, Edition edition,
+                       JavaRandom &random, int minimumY, int maximumY) {
+    auto *block = blockForEditing(chunks, x, z, y);
+    if (!block || (*block != Block::Air && *block != Block::Water)) { return; }
+    const bool wet = *block == Block::Water;
+    const bool lichen = edition <= Edition::Java117 && settings.lichen && settings.lichen->contains(y);
+    const auto setLichen = [&](Block face) {
+        *block = Block(int(face) + (wet ? int(Block::WetLichenDown) - int(Block::LichenDown) : 0));
+    };
+    if (y > minimumY && solidForFluids(blockAt(chunks, x, z, y - 1))) {
+        if (settings.mushrooms && settings.mushrooms->contains(y) && random.nextInt(250) == 0 && !wet) {
+            *block = Block::BrownMushroom;
+            return;
+        }
+        if (lichen && random.nextInt(250) == 0) { setLichen(Block::LichenDown); return; }
+    }
+    if (!lichen) { return; }
+    if (y < maximumY && solidForFluids(blockAt(chunks, x, z, y + 1)) && random.nextInt(250) == 0) {
+        setLichen(Block::LichenUp);
+        return;
+    }
+    std::array<Block, 4> walls;
+    int count = 0;
+    if (solidForFluids(blockAt(chunks, x, z - 1, y))) { walls[count++] = Block::LichenNorth; }
+    if (solidForFluids(blockAt(chunks, x, z + 1, y))) { walls[count++] = Block::LichenSouth; }
+    if (solidForFluids(blockAt(chunks, x + 1, z, y))) { walls[count++] = Block::LichenEast; }
+    if (solidForFluids(blockAt(chunks, x - 1, z, y))) { walls[count++] = Block::LichenWest; }
+    if (count && random.nextInt(250) == 0) { setLichen(walls[random.nextInt(count)]); }
+}
+
+void decorateCaveLayer(RenderCache &chunks, const World &world, const SurfacePattern &pattern, QRect area, Layer layer,
+                       const CaveLayerSettings &settings, Edition edition, int firstY, int lastY) {
+    const QRect span = area.intersected(world.bounds);
+    if (span.isEmpty()) { return; }
+    JavaRandom random(qint64(quint64(world.surfaceSettings ? world.surfaceSettings->terrainSeed : world.seed) + 38));
+    const bool fallThrough = settings.minimumY == firstY && pattern.bottomless();
+    const int bottom = fallThrough ? firstY : std::max(firstY + 1, settings.minimumY);
+    for (int tileX = span.left() >> 7; tileX <= span.right() >> 7; ++tileX) {
+        for (int tileZ = span.top() >> 7; tileZ <= span.bottom() >> 7; ++tileZ) {
+            const auto tile = QRect(tileX * TileSize, tileZ * TileSize, TileSize, TileSize).intersected(span);
+            for (int chunkX = tile.left() >> 4; chunkX <= tile.right() >> 4; ++chunkX) {
+                for (int chunkZ = tile.top() >> 4; chunkZ <= tile.bottom() >> 4; ++chunkZ) {
+                    if (!chunks.contains({chunkX, chunkZ}) || chunks.at({chunkX, chunkZ}).blocks.empty()) { continue; }
+                    const auto chunk = QRect(chunkX * ChunkSize, chunkZ * ChunkSize, ChunkSize, ChunkSize).intersected(tile);
+                    for (int x = chunk.left(); x <= chunk.right(); ++x) {
+                        for (int z = chunk.top(); z <= chunk.bottom(); ++z) {
+                            const QPoint point(x, z);
+                            const auto &cell = world.at(point);
+                            const int intensity = caveIntensity(layer, cell, settings);
+                            if (!cell.present || hasLayer(cell, Layer::Void) || intensity == 0) { continue; }
+                            const int ground = std::min({int(std::floor(cell.height + 0.5)), settings.maximumY, lastY});
+                            const int cover = std::max(pattern.depth(world, point, ground, false), 3);
+                            for (int y = ground; y >= bottom; --y) {
+                                const auto bias = caveBias(settings, y, ground, cover, intensity, firstY, fallThrough);
+                                if (pattern.excavates(layer, point, y, bias)) {
+                                    decorateCaveBlock(chunks, x, z, y, settings, edition, random, firstY, lastY);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
 }
 
 void applyFrost(RenderedChunk &chunk, const World &world, int chunkX, int chunkZ, JavaRandom &random) {
@@ -820,8 +922,10 @@ template <class Visit> void visitTunnelBall(TunnelPoint point, float radius, Vis
     }
 }
 
+using TunnelCuts = std::set<std::array<int, 3>>;
+
 void excavateTunnel(RenderCache &chunks, const World &world, const SurfacePattern &pattern, QRect area, QRect exported,
-                    const CaveLayerSettings &settings, int floor, TunnelPoint point, float radius) {
+                    const CaveLayerSettings &settings, int floor, TunnelPoint point, float radius, TunnelCuts *cuts) {
     if (point.x + radius < exported.left() || point.x - radius > exported.right() + 1 ||
         point.z + radius < exported.top() || point.z - radius > exported.bottom() + 1) { return; }
     visitTunnelBall(point, radius, [&](int x, int z, int y, float distance) {
@@ -832,10 +936,11 @@ void excavateTunnel(RenderCache &chunks, const World &world, const SurfacePatter
         if (y > ceiling) { return; }
         auto *block = blockForEditing(chunks, x, z, y);
         if (!block) { return; }
-        const auto cut = [&](int elevation) {
-            return elevation > settings.waterLevel ? Block::Air : settings.floodWithLava ? Block::Lava : Block::Water;
+        const auto cut = [&](Block &at, int xx, int zz, int yy) {
+            at = yy > settings.waterLevel ? Block::Air : settings.floodWithLava ? Block::Lava : Block::Water;
+            if (cuts) { cuts->insert({yy, zz, xx}); }
         };
-        *block = cut(y);
+        cut(*block, x, z, y);
         if (radius - distance > 2) { return; }
         const auto checkFloating = [&](int xx, int zz, int yy) {
             auto *candidate = blockForEditing(chunks, xx, zz, yy);
@@ -845,7 +950,7 @@ void excavateTunnel(RenderCache &chunks, const World &world, const SurfacePatter
             const bool thinSoil = *candidate == Block::Grass || *candidate == Block::Dirt || *candidate == Block::Sand || *candidate == Block::Gravel;
             if (thinSoil || (!solidForFluids(blockAt(chunks, xx - 1, zz, yy)) && !solidForFluids(blockAt(chunks, xx, zz - 1, yy)) &&
                              !solidForFluids(blockAt(chunks, xx + 1, zz, yy)) && !solidForFluids(blockAt(chunks, xx, zz + 1, yy)))) {
-                *candidate = cut(yy);
+                cut(*candidate, xx, zz, yy);
             }
         };
         checkFloating(x - 1, z, y);
@@ -857,8 +962,8 @@ void excavateTunnel(RenderCache &chunks, const World &world, const SurfacePatter
     });
 }
 
-void carveTunnels(RenderCache &chunks, const World &world, const SurfacePattern &pattern, QRect exported, int minimumY, int maximumY) {
-    const auto settings = world.caveSettings.value_or(CaveLayerSettings{.surfaceBreaking = true});
+void carveTunnels(RenderCache &chunks, const World &world, const SurfacePattern &pattern, QRect exported, int minimumY, int maximumY,
+                  const CaveLayerSettings &settings, TunnelCuts *cuts) {
     const auto area = exported.adjusted(-16, -16, 16, 16);
     const auto spawnArea = exported.adjusted(-132, -132, 132, 132).intersected(world.bounds);
     if (spawnArea.isEmpty()) { return; }
@@ -889,7 +994,7 @@ void carveTunnels(RenderCache &chunks, const World &world, const SurfacePattern 
                         for (float distance = 0; distance < steps;) {
                             const QPoint block(int(point.x), int(point.z));
                             if (settings.minimumIntensity == 0 && (!world.contains(block) || world.at(block).caveLevel == 0)) { break; }
-                            excavateTunnel(chunks, world, pattern, area, exported, settings, floor, point, radius);
+                            excavateTunnel(chunks, world, pattern, area, exported, settings, floor, point, radius, cuts);
                             distance += direction.length();
                             point.add(direction);
                             auto change = tunnelDirection(directionRandom);
@@ -914,15 +1019,16 @@ void scheduleFluidUpdates(RenderCache &chunks, const QRect &target, JavaRandom &
         for (int section = 0; section < int(chunk.blocks.size()); ++section) {
             const auto &states = chunk.blocks[section];
             for (int i = section == 0 ? ChunkColumns : 0; i < int(states.size()); ++i) {
-                const auto fluid = states[i];
+                const auto fluid = waterlogged(states[i]) ? Block::Water : states[i];
                 if (fluid != Block::Lava && fluid != Block::Water) { continue; }
                 const int x = cx * ChunkSize + i % ChunkSize, z = cz * ChunkSize + i / ChunkSize % ChunkSize;
                 const int y = (chunk.firstSection + section) * ChunkSize + i / ChunkColumns;
                 const auto below = blockAt(chunks, x, z, y - 1);
-                if (below == fluid) { continue; }
+                const auto matchesFluid = [fluid](Block block) { return fluid == Block::Water ? containsWater(block) : block == fluid; };
+                if (matchesFluid(below)) { continue; }
                 const auto contains = [&](int neighborX, int neighborZ) {
                     const auto neighbor = blockAt(chunks, neighborX, neighborZ, y);
-                    return neighbor == fluid || solidForFluids(neighbor);
+                    return matchesFluid(neighbor) || solidForFluids(neighbor);
                 };
                 if (!solidForFluids(below) || !contains(x, z - 1) || !contains(x + 1, z) || !contains(x, z + 1) || !contains(x - 1, z)) {
                     updates.push_back({x, z, y, fluid});
@@ -1168,7 +1274,7 @@ QByteArray chunkData(RenderedChunk &chunk, int chunkX, int chunkZ, qint64 now, c
             const bool nextSection = aboveIndex >= int(chunk.blocks[section].size());
             if (nextSection && section + 1 == int(chunk.blocks.size())) { continue; }
             const Block above = chunk.blocks[section + int(nextSection)][aboveIndex % (ChunkSize * ChunkColumns)];
-            if (above == Block::Water || above == Block::Ice || opacity(above) == 15) {
+            if (containsWater(above) || above == Block::Ice || opacity(above) == 15) {
                 block = Block::Dirt;
             } else if (snowThickness(above)) {
                 block = Block::SnowyGrass;
@@ -1203,10 +1309,10 @@ QByteArray chunkData(RenderedChunk &chunk, int chunkX, int chunkZ, qint64 now, c
                 const auto block = states[y * ColumnCount + column];
                 if (block == Block::Air) { continue; }
                 surfaceHeight[column] = height;
-                if (snowThickness(block)) { continue; }
+                if (snowThickness(block) || block == Block::BrownMushroom || (isLichen(block) && !waterlogged(block))) { continue; }
                 motionHeight[column] = height;
                 if (block != Block::OakLeaves) { motionNoLeaves[column] = height; }
-                if (block != Block::Water && block != Block::Lava) { floorHeight[column] = height; }
+                if (!containsWater(block) && block != Block::Lava) { floorHeight[column] = height; }
             }
         }
         const auto *light = lighting.empty() ? nullptr : &lighting[section - firstSection];
@@ -2012,8 +2118,20 @@ static void exportDimension(const World &world, const World *ceiling, const QDir
         return surface;
     };
     JavaRandom fluidRandom(now);
-    const bool tunnels = settings.includeCaverns && ((world.caveSettings && world.caveSettings->minimumIntensity > 0) ||
-        std::any_of(world.cells.begin(), world.cells.end(), [](const Cell &cell) { return cell.caveLevel != 0; }));
+    const auto caverns = world.cavernSettings.value_or(defaultCaveSettings(Layer::Caverns));
+    const auto chasms = world.chasmSettings.value_or(defaultCaveSettings(Layer::Chasms));
+    const auto caves = world.caveSettings.value_or(defaultCaveSettings(Layer::Caves));
+    const auto present = [&](Layer layer, const CaveLayerSettings &cave) {
+        return cave.minimumIntensity || std::any_of(world.cells.cbegin(), world.cells.cend(),
+            [&](const Cell &cell) { return cell.present && caveIntensity(layer, cell, cave) > 0; });
+    };
+    const bool tunnels = settings.includeCaverns && present(Layer::Caves, caves);
+    const bool decorations = settings.includeCaverns && settings.includeCaveDecorations;
+    const bool decorateTunnels = decorations && tunnels && decoratesCaves(caves, settings.edition);
+    const bool decorateCaverns = decorations && decoratesCaves(caverns, settings.edition) && present(Layer::Caverns, caverns);
+    const bool decorateChasms = decorations && decoratesCaves(chasms, settings.edition) && present(Layer::Chasms, chasms);
+    const bool fluids = settings.scheduleFluids && !usesOldBuildHeight(settings.edition);
+    const bool cacheRegion = fluids || tunnels || decorateCaverns || decorateChasms;
     for (const auto [rz, rx] : regions) {
         const auto extension = settings.edition == Edition::McRegion ? "mcr" : "mca";
         RegionWriter region(output.filePath(QStringLiteral("%1/r.%2.%3.%4").arg(regionDirectory).arg(rx).arg(rz).arg(extension)), now / 1000);
@@ -2021,25 +2139,33 @@ static void exportDimension(const World &world, const World *ceiling, const QDir
         const int minZ = std::max(top, rz * RegionSize), maxZ = std::min(bottom, rz * RegionSize + RegionSize - 1);
         const bool xMajor = usesWorldPainterCodec(settings);
         const bool light = settings.includeLighting && !usesOldBuildHeight(settings.edition);
-        const bool fluids = settings.scheduleFluids && !usesOldBuildHeight(settings.edition);
         JavaRandom frostRandom(qint64(quint64(now) + quint64(qint64(rx) * 65537 + rz)));
         RenderCache cache;
         const auto render = [&](int x, int z) -> RenderedChunk & {
             auto [it, added] = cache.try_emplace({x, z});
             if (added) {
                 it->second = renderTerrain(x, z);
-                if (!fluids && !tunnels) { applyFrost(it->second, world, x, z, frostRandom); }
+                if (!cacheRegion) { applyFrost(it->second, world, x, z, frostRandom); }
             }
             return it->second;
         };
-        if (fluids || tunnels) {
+        if (cacheRegion) {
             for (int z = minZ - 1; z <= maxZ + 1; ++z) {
                 for (int x = minX - 1; x <= maxX + 1; ++x) { render(x, z); }
             }
-            if (tunnels) {
-                const bool oldHeight = usesOldBuildHeight(settings.edition);
-                carveTunnels(cache, world, pattern, QRect(rx * 512, rz * 512, 512, 512), key == Overworld && !oldHeight ? MinY : 0,
-                             key == Overworld || oldHeight ? lastBuildHeight(settings.edition) : 255);
+            const bool oldHeight = usesOldBuildHeight(settings.edition);
+            const int minY = key == Overworld && !oldHeight ? MinY : 0;
+            const int maxY = key == Overworld || oldHeight ? lastBuildHeight(settings.edition) : 255;
+            const QRect core(rx * 512, rz * 512, 512, 512);
+            const auto area = core.adjusted(-16, -16, 16, 16);
+            TunnelCuts cuts;
+            if (tunnels) { carveTunnels(cache, world, pattern, core, minY, maxY, caves, decorateTunnels ? &cuts : nullptr); }
+            if (decorateCaverns) { decorateCaveLayer(cache, world, pattern, area, Layer::Caverns, caverns, settings.edition, minY, maxY); }
+            if (decorateChasms) { decorateCaveLayer(cache, world, pattern, area, Layer::Chasms, chasms, settings.edition, minY, maxY); }
+            if (decorateTunnels) {
+                const auto seed = quint64(world.surfaceSettings ? world.surfaceSettings->terrainSeed : world.seed);
+                JavaRandom random(qint64((seed + quint64(core.x())) & quint64(65537 + core.y())));
+                for (const auto &[y, z, x] : cuts) { decorateCaveBlock(cache, x, z, y, caves, settings.edition, random, minY, maxY); }
             }
             for (auto &[position, chunk] : cache) { applyFrost(chunk, world, position.first, position.second, frostRandom); }
             if (fluids) { scheduleFluidUpdates(cache, QRect(QPoint(minX, minZ), QPoint(maxX, maxZ)), fluidRandom); }
@@ -2059,7 +2185,7 @@ static void exportDimension(const World &world, const World *ceiling, const QDir
                         }
                         region.add(x, z, chunkData(center, x, z, now, settings, LightVolume(neighbors).center()));
                     }
-                } else if (fluids || tunnels) {
+                } else if (cacheRegion) {
                     region.add(x, z, chunkData(render(x, z), x, z, now, settings));
                 } else {
                     auto chunk = renderTerrain(x, z);

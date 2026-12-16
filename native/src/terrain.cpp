@@ -972,7 +972,7 @@ static void writeWorld(const World &world, QIODevice &file) {
     stream.setVersion(StreamVersion);
     stream.writeRawData(Magic, 8);
     // Store bounded byte lengths so file input never allocates through QDataStream's container deserializers.
-    stream << quint16(11) << world.seed << qint16(world.seaLevel) << world.bounds << world.spawn << quint16(title.size());
+    stream << quint16(12) << world.seed << qint16(world.seaLevel) << world.bounds << world.spawn << quint16(title.size());
     require(stream.writeRawData(title.constData(), title.size()) == title.size(), file.errorString());
     stream << quint8(world.surfaceSettings.has_value());
     if (world.surfaceSettings) {
@@ -1017,6 +1017,13 @@ static void writeWorld(const World &world, QIODevice &file) {
     }
     stream << quint8(world.edges.border) << qint32(world.edges.width) << qint32(world.edges.level)
            << quint8(world.edges.wall) << quint8(world.edges.roof);
+    for (const auto *settings : {&world.cavernSettings, &world.chasmSettings, &world.caveSettings}) {
+        if (!*settings) { continue; }
+        for (const auto *decoration : {&settings->value().mushrooms, &settings->value().lichen}) {
+            stream << quint8(decoration->has_value());
+            if (*decoration) { stream << qint32(decoration->value().bottom) << qint32(decoration->value().top); }
+        }
+    }
     require(file.write(payload) == payload.size() && stream.status() == QDataStream::Ok, file.errorString());
 }
 
@@ -1029,7 +1036,7 @@ static World readWorld(QIODevice &file, qint64 length) {
     quint16 version, titleSize;
     qint16 sea;
     stream >> version >> world.seed >> sea >> world.bounds >> world.spawn >> titleSize;
-    require(stream.status() == QDataStream::Ok && version >= 1 && version <= 11, "Unsupported Native project format.");
+    require(stream.status() == QDataStream::Ok && version >= 1 && version <= 12, "Unsupported Native project format.");
     validateBounds(world.bounds);
     require(sea >= MinY && sea <= MaxY && titleSize <= 4096 && world.bounds.contains(world.spawn),
             "Invalid project metadata.");
@@ -1153,6 +1160,20 @@ static World readWorld(QIODevice &file, qint64 length) {
         world.edges.border = DimensionEdges::Border(border);
         world.edges.wall = DimensionEdges::Boundary(wall);
         world.edges.roof = DimensionEdges::Boundary(roof);
+    }
+    if (version >= 12) {
+        for (auto *settings : {&world.cavernSettings, &world.chasmSettings, &world.caveSettings}) {
+            if (!*settings) { continue; }
+            for (auto *decoration : {&settings->value().mushrooms, &settings->value().lichen}) {
+                quint8 enabled;
+                stream >> enabled;
+                require(stream.status() == QDataStream::Ok && enabled <= 1, "Invalid cave decoration flag.");
+                if (!enabled) { continue; }
+                auto &range = decoration->emplace();
+                stream >> range.bottom >> range.top;
+                require(stream.status() == QDataStream::Ok && range.bottom <= range.top, "Invalid cave decoration elevations.");
+            }
+        }
     }
     const auto count = qsizetype(world.bounds.width()) * world.bounds.height();
     const int cellBytes = version == 1 ? FirstCellBytes : version == 2 ? SecondCellBytes : version < 5 ? ResourceCellBytes : CellBytes;
