@@ -218,22 +218,31 @@ int main(int argc, char **argv) {
                 const auto loaded = readLegacyWorld(QDir(QString::fromLocal8Bit(argv[1])).filePath(fixture));
                 require(!loaded.world.cells.isEmpty() && loaded.world.bounds.width() >= 128,
                         "Java WorldPainter fixture import");
+                Document imported;
+                imported.replace(loaded.project());
+                const auto nativePath = dir.filePath("imported.wpnative");
+                writeWorkspace(imported.project(), nativePath);
+                const auto reopened = readWorkspace(nativePath);
+                imported.replace(reopened);
+                require(imported.hasLegacySource() && imported.project().legacySource == loaded.sourceBytes,
+                        "native workspace preserves the original Java project bytes");
                 const auto cleanPath = dir.filePath("unchanged.world");
-                writeLegacyCopy(loaded.sourceBytes, loaded.world, cleanPath);
+                writeLegacyCopy(reopened.legacySource, reopened, cleanPath);
                 QFile clean(cleanPath);
                 require(clean.open(QIODevice::ReadOnly) && clean.readAll() == loaded.sourceBytes,
                         "unchanged Java copy byte identity");
-                auto edited = loaded.world;
-                const auto point = edited.spawn;
-                auto &cell = edited.at(point);
+                auto edited = reopened;
+                auto &surface = edited.dimensions[Overworld];
+                const auto point = surface.spawn;
+                auto &cell = surface.at(point);
                 cell.height = std::max(cell.height - 1, 0.0f);
                 cell.terrain = Terrain::Sand;
                 const auto modifiedPath = dir.filePath("edited.world");
-                writeLegacyCopy(loaded.sourceBytes, edited, modifiedPath);
+                writeLegacyCopy(reopened.legacySource, edited, modifiedPath);
                 const auto modified = readLegacyWorld(modifiedPath);
-                require(modified.world.at(point) == edited.at(point), "Java copy preserves edited columns");
+                require(modified.world.at(point) == surface.at(point), "Java copy preserves edited columns");
                 if (argc > 3 && QString::fromLatin1(fixture).endsWith("Generated World.world")) {
-                    writeLegacyCopy(loaded.sourceBytes, edited, QString::fromLocal8Bit(argv[3]));
+                    writeLegacyCopy(reopened.legacySource, edited, QString::fromLocal8Bit(argv[3]));
                 }
             }
         }

@@ -161,8 +161,8 @@ QString safeFolderName(QString name) {
 Editor::Result::Result(World world, QString title, bool notice)
     : Result(Project{{{Overworld, std::move(world)}}}, std::move(title), notice) {}
 
-Editor::Result::Result(Project workspace, QString title, bool notice, QByteArray source)
-    : project(std::move(workspace)), message(std::move(title)), explain(notice), legacySource(std::move(source)) {}
+Editor::Result::Result(Project workspace, QString title, bool notice)
+    : project(std::move(workspace)), message(std::move(title)), explain(notice) {}
 
 Editor::Result::Result(std::nullopt_t, QString title, bool notice) : message(std::move(title)), explain(notice) {}
 
@@ -558,11 +558,10 @@ void Editor::adopt(World world, QString path) {
     adopt(Project{{{Overworld, std::move(world)}}}, std::move(path));
 }
 
-void Editor::adopt(Project project, QString path, QByteArray legacySource) {
+void Editor::adopt(Project project, QString path) {
     projectPath_ = std::move(path);
-    legacySource_ = std::move(legacySource);
-    legacySave_->setEnabled(!legacySource_.isEmpty());
     document_.replace(std::move(project));
+    legacySave_->setEnabled(document_.hasLegacySource());
     canvas_->setFocus();
 }
 
@@ -693,7 +692,7 @@ bool Editor::save(bool choosePath) {
 }
 
 void Editor::saveLegacy() {
-    if (busy_ || legacySource_.isEmpty()) { return; }
+    if (busy_ || !document_.hasLegacySource()) { return; }
     document_.endStroke();
     QFileDialog dialog(this, "Save Java WorldPainter copy");
     dialog.setAcceptMode(QFileDialog::AcceptSave);
@@ -703,9 +702,8 @@ void Editor::saveLegacy() {
     if (dialog.exec() != QDialog::Accepted) { return; }
     const auto path = dialog.selectedFiles().first();
     const auto project = document_.project();
-    const auto original = legacySource_;
-    runTask("Writing Java WorldPainter project", [project, original, path](const Progress &) {
-        writeLegacyCopy(original, project, path);
+    runTask("Writing Java WorldPainter project", [project, path](const Progress &) {
+        writeLegacyCopy(project.legacySource, project, path);
         return Result{std::nullopt, QStringLiteral("Java WorldPainter copy saved to\n%1").arg(path), true};
     }, false);
 }
@@ -728,7 +726,7 @@ bool Editor::open(const QString &path) {
                     message += QStringLiteral(" %1 dimension(s) could not be opened.").arg(result.skippedDimensions);
                 }
             }
-            return Result{result.project(), message, true, std::move(result.sourceBytes)};
+            return Result{result.project(), message, true};
         });
         return true;
     }
@@ -1299,7 +1297,7 @@ void Editor::runTask(QString title, Task task, bool cancellable) {
         dialog->deleteLater();
         if (cancelled) { return; }
         if (!job.error.isEmpty()) { showError(job.error); return; }
-        if (job.result.project) { adopt(std::move(*job.result.project), {}, std::move(job.result.legacySource)); }
+        if (job.result.project) { adopt(std::move(*job.result.project)); }
         if (job.result.explain && !job.result.message.isEmpty()) {
             QMessageBox::information(this, "WorldPainter Native", job.result.message);
         }

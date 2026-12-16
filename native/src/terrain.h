@@ -2,6 +2,7 @@
 
 #include "java_random.h"
 
+#include <QByteArray>
 #include <QImage>
 #include <QMap>
 #include <QPoint>
@@ -21,6 +22,7 @@ inline constexpr int MinY = -64;
 inline constexpr int MaxY = 319;
 inline constexpr int MinExtent = 16;
 inline constexpr int MaxExtent = 4096;
+inline constexpr qsizetype MaxLegacyProjectBytes = 256 * 1024 * 1024;
 
 enum class Terrain : quint8 { Grass, Sand, Stone, Dirt, Gravel, Snow, Terracotta, Deepslate, Mud, Beach, CoarseDirt, StoneMix, Netherrack, EndStone, Sandstone, Count };
 enum class Biome : quint8 {
@@ -195,6 +197,7 @@ inline constexpr DimensionKey End{.id = 2};
 
 struct Project {
     QMap<DimensionKey, World> dimensions;
+    QByteArray legacySource;
 };
 
 struct SelectionCopy {
@@ -215,6 +218,7 @@ public:
     explicit Document(QObject *parent = nullptr);
 
     const World &world() const { return world_; }
+    bool hasLegacySource() const { return !legacySource_.isEmpty(); }
     QUndoStack &history() { return history_; }
     void replace(World world);
     void replace(Project project);
@@ -270,6 +274,7 @@ private:
     float flattenHeight_ = 64;
     float pressure_ = 1;
     JavaRandom erosionRandom_{0};
+    QByteArray legacySource_;
     bool stroking_ = false;
     bool inverted_ = false;
 };

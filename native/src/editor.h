@@ -32,12 +32,11 @@ private:
     struct Result {
         Result() = default;
         Result(World world, QString message, bool explain = false);
-        Result(Project project, QString message, bool explain, QByteArray source = {});
+        Result(Project project, QString message, bool explain);
         Result(std::nullopt_t, QString message, bool explain);
         std::optional<Project> project;
         QString message;
         bool explain = false;
-        QByteArray legacySource;
     };
     using Task = std::function<Result(const std::function<bool(int)> &)>;
 
@@ -49,7 +48,7 @@ private:
     QWidget *buildFooter();
     void selectTool(Tool tool);
     void adopt(World world, QString path = {});
-    void adopt(Project project, QString path, QByteArray legacySource = {});
+    void adopt(Project project, QString path = {});
     void updateDocumentLabels();
     void updateDimensionChoices();
     void newDimension();
@@ -89,7 +88,6 @@ private:
     QLabel *position_ = nullptr;
     QLabel *zoom_ = nullptr;
     QString projectPath_;
-    QByteArray legacySource_;
     QAction *legacySave_ = nullptr;
     McpWindow *mcp_ = nullptr;
     ReliefWindow *relief_ = nullptr;

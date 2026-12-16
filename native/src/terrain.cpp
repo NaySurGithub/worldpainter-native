@@ -487,13 +487,14 @@ void Document::replace(Project project) {
     world_ = project.dimensions.take(Overworld);
     active_ = Overworld;
     inactive_ = std::move(project.dimensions);
+    legacySource_ = std::move(project.legacySource);
     erosionRandom_ = JavaRandom(world_.seed);
     emit dimensionsChanged();
     emit reset();
 }
 
 Project Document::project() const {
-    Project project{inactive_};
+    Project project{inactive_, legacySource_};
     project.dimensions.insert(active_, world_);
     return project;
 }
@@ -1386,7 +1387,7 @@ Project readWorkspace(const QString &path) {
     stream.setVersion(StreamVersion);
     quint16 version, count;
     stream >> version >> count;
-    require(stream.status() == QDataStream::Ok && version == 1 && count > 0 && count <= 254,
+    require(stream.status() == QDataStream::Ok && (version == 1 || version == 2) && count > 0 && count <= 254,
             "Unsupported WorldPainter workspace format.");
     for (int i = 0; i < count; ++i) {
         qint32 dimension, layer;
@@ -1400,6 +1401,14 @@ Project readWorkspace(const QString &path) {
         require(!project.dimensions.contains(key), "The workspace contains a duplicate dimension.");
         project.dimensions.insert(key, readWorld(file, length));
     }
+    if (version == 2) {
+        qint64 length;
+        stream >> length;
+        require(stream.status() == QDataStream::Ok && length >= 2 && length <= MaxLegacyProjectBytes &&
+                length == file.size() - file.pos(), "The workspace contains an invalid Java project length.");
+        project.legacySource = file.read(length);
+        require(project.legacySource.size() == length, "The original Java project is incomplete.");
+    }
     require(file.atEnd() && project.dimensions.contains(Overworld), "The workspace has an invalid dimension list.");
     return project;
 }
@@ -1407,7 +1416,10 @@ Project readWorkspace(const QString &path) {
 void writeWorkspace(const Project &project, const QString &path) {
     require(project.dimensions.contains(Overworld) && project.dimensions.size() <= 254,
             "A workspace needs an Overworld and supports up to 254 dimensions.");
-    if (project.dimensions.size() == 1) {
+    const bool preserveJava = !project.legacySource.isEmpty();
+    require(!preserveJava || (project.legacySource.size() >= 2 && project.legacySource.size() <= MaxLegacyProjectBytes),
+            "The original Java project has an invalid size.");
+    if (project.dimensions.size() == 1 && !preserveJava) {
         writeProject(project.dimensions.constFind(Overworld).value(), path);
         return;
     }
@@ -1416,7 +1428,7 @@ void writeWorkspace(const Project &project, const QString &path) {
     QDataStream stream(&file);
     stream.setVersion(StreamVersion);
     stream.writeRawData(WorkspaceMagic, 8);
-    stream << quint16(1) << quint16(project.dimensions.size());
+    stream << quint16(preserveJava ? 2 : 1) << quint16(project.dimensions.size());
     for (auto it = project.dimensions.cbegin(); it != project.dimensions.cend(); ++it) {
         const auto key = it.key();
         stream << qint32(key.id) << quint8(key.role) << quint8(key.inverted) << qint32(key.layer);
@@ -1428,6 +1440,10 @@ void writeWorkspace(const Project &project, const QString &path) {
         require(file.seek(offset), file.errorString());
         stream << qint64(end - began);
         require(file.seek(end) && stream.status() == QDataStream::Ok, file.errorString());
+    }
+    if (preserveJava) {
+        stream << qint64(project.legacySource.size());
+        require(stream.status() == QDataStream::Ok && file.write(project.legacySource) == project.legacySource.size(), file.errorString());
     }
     require(file.commit(), file.errorString());
 }

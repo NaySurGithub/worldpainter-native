@@ -406,7 +406,7 @@ static LegacyImport decode(const Surface &surface) {
 LegacyImport readLegacyWorld(const QString &path) {
     QFile file(path);
     if (!file.open(QIODevice::ReadOnly)) { throw std::runtime_error(file.errorString().toStdString()); }
-    require(file.size() <= 256 * 1024 * 1024, "WorldPainter file exceeds the supported import size.");
+    require(file.size() <= MaxLegacyProjectBytes, "WorldPainter file exceeds the supported import size.");
     auto bytes = file.readAll();
     const auto stream = java::read(nbt::unzip(bytes, 512 * 1024 * 1024));
     const auto *root = findWorld(stream);
@@ -428,7 +428,7 @@ LegacyImport readLegacyWorld(const QString &path) {
 }
 
 Project LegacyImport::project() const {
-    Project project{otherDimensions};
+    Project project{otherDimensions, sourceBytes};
     project.dimensions.insert(Overworld, world);
     return project;
 }
