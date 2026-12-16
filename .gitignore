@@ -1,7 +1,4 @@
+/build*/
+.DS_Store
 .idea
-*.iml
-logs
-exporttimings.csv
-target
 *.code-workspace
-exports

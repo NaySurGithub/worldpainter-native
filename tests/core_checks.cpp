@@ -1,0 +1,1486 @@
+#include "anvil.h"
+#include "custom_terrain.h"
+#include "java_project.h"
+#include "java_serialization.h"
+#include "legacy_world.h"
+#include "nbt.h"
+#include "upstream_terrain.h"
+
+#include <QCoreApplication>
+#include <QCryptographicHash>
+#include <QDir>
+#include <QFile>
+#include <QTemporaryDir>
+#include <cmath>
+#include <iostream>
+#include <stdexcept>
+
+namespace {
+void require(bool condition, const char *description) {
+    if (!condition) { throw std::runtime_error(description); }
+}
+
+wp::Project flatJavaProject() {
+    using namespace wp;
+    World world{.name = "Created in C++ 🌍", .seed = 123, .seaLevel = 62, .bounds = {0, 0, 128, 128}, .spawn = {64, 64}};
+    world.cells.fill(Cell{.height = 58, .water = 62, .terrain = Terrain::Stone}, 128 * 128);
+    world.surfaceSettings = SurfaceSettings{.terrainSeed = 123, .coverSteepTerrain = true, .subsurface = Terrain::Stone};
+    world.flatFactoryHeight = 58;
+    world.showOverlays = false;
+    return Project{{{Overworld, world}}};
+}
+
+wp::Project complexJavaProject() {
+    using namespace wp;
+    auto project = flatJavaProject();
+    auto &surface = project.dimensions[Overworld];
+    surface.name = "Painted Java project 🌲";
+    surface.bounds = QRect(-128, 0, 256, 128);
+    surface.cells.fill(Cell{.height = 65, .water = 62, .terrain = Terrain::Stone}, 256 * 128);
+    surface.spawn = {-64, 64};
+    surface.showOverlays = true;
+    surface.overlays = {{"reference-map.png", {-94, 18}, 0.75f, 0.25f, true}};
+    surface.edges = {DimensionEdges::Border::Water, 3, 60, DimensionEdges::Boundary::Bedrock, DimensionEdges::Boundary::Barrier};
+    surface.surfaceSettings->subsurface = Terrain::Deepslate;
+    surface.surfaceSettings->undergroundBiome = Biome::LushCaves;
+    surface.surfaceSettings->resourceMinimum = 2;
+    surface.surfaceSettings->deposits = {{"minecraft:iron_ore", -61, 93, 7, -489L}};
+    surface.cavernSettings = CaveLayerSettings{.minimumY = -48, .maximumY = 44, .minimumIntensity = 3,
+        .mushrooms = CaveLayerSettings::ElevationRange{-24, -16}, .lichen = CaveLayerSettings::ElevationRange{}};
+    surface.frostSettings = FrostSettings{.mode = FrostSettings::Mode::SmoothEverywhere, .everywhere = false, .underTrees = true};
+    auto &changed = surface.at({-68, 51});
+    changed = Cell{.height = 58.25, .water = 70, .terrain = Terrain::Terracotta, .biome = Biome::Badlands,
+        .layers = quint8(quint16(Layer::Lava) | quint16(Layer::Frost) | quint16(Layer::Trees)), .resourceLevel = 13,
+        .cavernLevel = 5, .chasmLevel = 7, .caveLevel = 9, .biomeExplicit = true, .selected = true};
+    for (int z = 32; z < 48; ++z) {
+        for (int x = 48; x < 64; ++x) { surface.at({x, z}).readOnly = true; }
+    }
+    for (int z = 112; z < 128; ++z) {
+        for (int x = 112; x < 128; ++x) {
+            surface.at({x, z}).present = false;
+            surface.at({x, z}).hasHiddenHeightSample = true;
+        }
+    }
+    surface.at({-118, 9}).present = false;
+    surface.at({-118, 9}).hasHiddenHeightSample = true;
+    auto nether = generate(surface.name, QRect(0, 0, 128, 128), 703, 32, Landscape::Flat);
+    nether.surfaceSettings = defaultSurfaceSettings(nether.seed, Nether);
+    nether.flatFactoryHeight = 38;
+    nether.cells.fill(Cell{.height = 38, .water = 32, .terrain = Terrain::Netherrack, .biome = Biome::NetherWastes}, 128 * 128);
+    project.dimensions.insert(Nether, std::move(nether));
+    auto ceiling = project.dimensions.value(Overworld);
+    ceiling.bounds = QRect(-128, 0, 128, 128);
+    ceiling.spawn = {-64, 64};
+    ceiling.cells.fill(Cell{.height = -48, .terrain = Terrain::Stone}, 128 * 128);
+    ceiling.ceilingHeight = 257;
+    ceiling.overlays.clear();
+    project.dimensions.insert(DimensionKey{.inverted = true}, std::move(ceiling));
+    return project;
+}
+
+void checkComplexJavaProject(const QString &path) {
+    using namespace wp;
+    const auto project = complexJavaProject();
+    writeJavaProject(project, path, 1700000000000LL);
+    const auto reopened = readLegacyWorld(path).project();
+    const auto &initial = project.dimensions.value(Overworld);
+    const auto &surface = reopened.dimensions.value(Overworld);
+    require(reopened.dimensions.size() == 3 && surface.name == initial.name && surface.bounds == initial.bounds &&
+        surface.spawn == initial.spawn && surface.overlays == initial.overlays,
+        "New Java project retains name, bounds, spawn, overlays and dimensions");
+    require(surface.at({-68, 51}) == initial.at({-68, 51}) && surface.at({48, 32}).readOnly &&
+        !surface.contains({-118, 9}) && !surface.contains({112, 112}) && surface.contains({-117, 9}),
+        "New Java project retains edited terrain, biome, layer and sparse-column data");
+    require(surface.surfaceSettings == initial.surfaceSettings && surface.frostSettings == initial.frostSettings &&
+        surface.cavernSettings == initial.cavernSettings && surface.edges == initial.edges,
+        "New Java project retains dimension export and cave settings");
+    require(reopened.dimensions.value(Nether).at({55, 60}).terrain == Terrain::Netherrack &&
+        reopened.dimensions.value(DimensionKey{.inverted = true}).ceilingHeight == 257,
+        "New Java project retains Nether materials and inverted dimension settings");
+}
+
+void addJavaProjectLayers(const QString &source, const QString &path) {
+    using namespace wp;
+    const auto imported = readLegacyWorld(source);
+    auto world = imported.world;
+    world.at({22, 38}).layers |= quint8(Layer::Frost);
+    world.at({9, 61}).layers |= quint8(Layer::Lava);
+    world.at({119, 87}).resourceLevel = 11;
+    world.at({19, 52}).layers |= quint8(Layer::Trees);
+    world.at({64, 64}).biome = Biome::Badlands;
+    world.at({64, 64}).biomeExplicit = true;
+    writeLegacyCopy(imported.sourceBytes, world, path);
+    const auto reopened = readLegacyWorld(path);
+    require(reopened.world.cells == world.cells, "Edited Java project gained bit, nibble and biome layer buffers");
+}
+
+void checkJavaTileEdit(const QString &source, const QString &path, const QString &edit) {
+    using namespace wp;
+    const auto imported = readLegacyWorld(source);
+    Document document;
+    document.replace(imported.project());
+    if (edit == "expand" || edit == "expand-noise") {
+        document.resizeWorld({-128, 0, 256, 128});
+    } else if (edit == "replace") {
+        document.resizeWorld({-128, 0, 128, 128});
+        document.setSpawn({-64, 64});
+    } else if (edit == "crop") {
+        document.resizeWorld({19, 3, 104, 100});
+    } else if (edit == "reopen") {
+        auto project = document.project();
+        project.dimensions[Overworld].at({5, 5}) = Cell{.height = 74.25f, .water = 62, .terrain = Terrain::Sand};
+        document.replace(std::move(project));
+    } else if (edit == "nether") {
+        document.addDimension(Nether, complexJavaProject().dimensions.value(Nether));
+    } else {
+        throw std::runtime_error("Unknown Java tile edit.");
+    }
+    const auto project = document.project();
+    const auto &surface = *project.dimensions.constFind(Overworld);
+    writeLegacyCopy(imported.sourceBytes, project, path);
+    const auto edited = readLegacyWorld(path);
+    require(edited.world.spawn == surface.spawn, "Structural edits retain spawn");
+    if (edit == "expand-noise") {
+        require(edited.world.bounds == surface.bounds && edited.world.cells == surface.cells &&
+                edited.world.at({-1, 0}).rawHeight() != edited.world.at({-128, 127}).rawHeight(),
+                "The saved noise extension retains the generated terrain");
+    } else if (edit == "expand" || edit == "replace") {
+        require(edited.world.bounds == surface.bounds && edited.world.at({-1, 0}).height == 58 &&
+                edited.world.at({-128, 127}).terrain == Terrain::Stone && edited.world.at({-64, 64}).water == 62,
+                "Added Java tiles use the original flat factory");
+    } else if (edit == "crop") {
+        require(edited.world.contains({19, 3}) && edited.world.contains({122, 102}) &&
+                !edited.world.contains({18, 3}) && !edited.world.contains({123, 102}) &&
+                !edited.world.contains({5, 5}) && !edited.world.contains({100, 103}) &&
+                edited.world.at({18, 3}).hasHiddenHeightSample && edited.world.at({19, 3}).terrain == Terrain::Stone,
+                "Partial crops retain surviving columns and mask whole and partial chunks");
+    } else if (edit == "reopen") {
+        const auto &cell = edited.world.at({5, 5});
+        require(cell.present && cell.height == 74.25f && cell.water == 62 && cell.terrain == Terrain::Sand &&
+                !hasLayer(cell, Layer::Void) && !edited.world.contains({5, 6}) && !edited.world.contains({0, 0}),
+                "Reopened Java columns clear chunk and block masks and keep neighbouring columns absent");
+    } else {
+        require(edited.otherDimensions.contains(Nether) &&
+                edited.otherDimensions.value(Nether).at({55, 60}).terrain == Terrain::Netherrack &&
+                edited.world.cells == imported.world.cells, "New Java dimension retains the existing Overworld");
+    }
+}
+
+void checkAuthoredTileFactory(const QString &kind, const QString &javaPath, const QString &resizedJavaPath) {
+    using namespace wp;
+    const bool flat = kind == "flat";
+    require(flat || kind == "noise", "Unknown authored factory type");
+    const qint64 seed = flat ? 99746213LL : -193476233LL;
+    const auto settings = flat ?
+        TileFactorySettings{.shape = TileFactorySettings::Shape::Flat, .baseHeight = 267, .waterLevel = 36,
+                            .beaches = false, .topTerrain = Terrain::Sand} :
+        TileFactorySettings{.baseHeight = 54, .waterLevel = 62, .range = 18.75f, .scale = 0.825, .floodWithLava = true};
+    auto world = generateUpstreamTerrain("Authored " + kind + " factory", QRect(0, 0, 1, 1), seed, settings);
+    world.spawn = {64, 64};
+    world.showOverlays = false;
+    world.surfaceSettings = SurfaceSettings{.terrainSeed = seed, .coverSteepTerrain = true, .subsurface = Terrain::Stone};
+
+    QTemporaryDir directory;
+    require(directory.isValid(), "Could not create an authored project test directory");
+    const auto nativePath = QDir(directory.path()).filePath("authored.wpnative");
+    writeProject(world, nativePath);
+    auto reopened = readProject(nativePath);
+    require(reopened.tileFactory == settings, "The native project preserves the authored tile factory settings");
+    Document native;
+    native.replace(std::move(reopened));
+    native.resizeWorld({-128, 0, 256, 128});
+
+    writeJavaProject(Project{{{Overworld, world}}}, javaPath, 1700000000000LL);
+    const auto imported = readLegacyWorld(javaPath);
+    Document java;
+    java.replace(imported.project());
+    java.resizeWorld({-128, 0, 256, 128});
+    writeLegacyCopy(imported.sourceBytes, java.project(), resizedJavaPath);
+    const auto edited = readLegacyWorld(resizedJavaPath).world;
+    require(edited.bounds == native.world().bounds && edited.spawn == native.world().spawn,
+            "The native and Java projects extend to the same bounds");
+    for (int z = 0; z < 128; ++z) {
+        for (int x = -128; x < 128; ++x) {
+            const auto &actual = edited.at({x, z});
+            const auto &expected = native.world().at({x, z});
+            require(actual.rawHeight() == expected.rawHeight() && actual.water == expected.water &&
+                    actual.terrain == expected.terrain && actual.layers == expected.layers,
+                    "The authored factory generates the same terrain after either project format is reopened");
+        }
+    }
+}
+
+void exportCustomTerrain(const QString &source, const QString &destination, wp::ExportSettings::Edition edition) {
+    using namespace wp;
+    const auto imported = readLegacyWorld(source);
+    const auto &world = imported.world;
+    require(world.customTerrain.size() >= 4 && world.terrainName(world.at({0, 0}).terrain) == "Cross grain" &&
+            world.at({48, 23}).terrain == Terrain(int(Terrain::CustomFirst) + 1) &&
+            world.surfaceSettings && world.surfaceSettings->topLayersFollowTerrain &&
+            world.surfaceSettings->subsurfaceLayersFollowTerrain &&
+            world.surfaceSettings->subsurface == Terrain(int(Terrain::CustomFirst) + 3),
+            "Imported custom terrain retains materials, columns, and anchors");
+    QTemporaryDir directory;
+    require(directory.isValid(), "Could not create a custom terrain test directory");
+    const auto path = QDir(directory.path()).filePath("custom.wpnative");
+    writeWorkspace(imported.project(), path);
+    auto reopened = readWorkspace(path);
+    const auto &saved = *reopened.dimensions.constFind(Overworld);
+    require(saved.customTerrain == world.customTerrain && saved.surfaceSettings == world.surfaceSettings &&
+            saved.cells == world.cells, "Native workspace retained custom terrain");
+    const auto copy = QDir(directory.path()).filePath("painted.world");
+    auto painted = reopened;
+    painted.dimensions[Overworld].at({120, 120}).terrain = Terrain::CustomFirst;
+    writeLegacyCopy(painted.legacySource, painted, copy);
+    const auto changed = readLegacyWorld(copy).world;
+    require(changed.customTerrain == world.customTerrain && changed.at({120, 120}).terrain == Terrain::CustomFirst,
+            "Java copy preserves the configured custom terrain and the painted material slot");
+    exportAnvil(reopened, destination, {.mode = ExportSettings::Mode::Survival, .allowCommands = false,
+        .edition = edition, .layout = ExportSettings::Layout::WorldPainter, .subsurface = ExportSettings::Subsurface::Project,
+        .starterChest = true, .clockMillis = 1700000000000LL});
+}
+
+void exportGroundCover(const QString &source, const QString &destination, wp::ExportSettings::Edition edition, const QString &copy = {}) {
+    using namespace wp;
+    const auto imported = readLegacyWorld(source);
+    const auto &world = imported.world;
+    const auto layer = std::find_if(world.groundCover.cbegin(), world.groundCover.cend(), [](const auto &candidate) {
+        return candidate.settings.name == "Buried bands";
+    });
+    require(layer != world.groundCover.cend(), "Imported project is missing the buried Ground Cover layer");
+    const bool isEdited = world.hasGroundCover(*layer, {-112, 40});
+    require(world.groundCover.size() == 4 && layer->settings.thickness == -8 &&
+            layer->settings.color == qRgb(255, 200, 0) && layer->settings.exportIndex == 2 &&
+            layer->settings.edge == GroundCoverSettings::Edge::Linear && layer->settings.anchor == GroundCoverSettings::Anchor::Terrain &&
+            world.hasGroundCover(*layer, {12, 12}) != isEdited, "Imported Ground Cover retains its settings and placement");
+    QTemporaryDir directory;
+    require(directory.isValid(), "Could not create a Ground Cover test directory");
+    const auto workspace = QDir(directory.path()).filePath("ground-cover.wpnative");
+    writeWorkspace(imported.project(), workspace);
+    const auto saved = readWorkspace(workspace);
+    require(saved.dimensions.constFind(Overworld)->groundCover == world.groundCover, "Native workspace retained Ground Cover");
+    if (!copy.isEmpty()) {
+        Document document;
+        document.replace(saved);
+        const Brush brush{.tool = Tool::Layer, .shape = BrushShape::Square, .radius = 1, .strength = 100,
+                          .layer = Layer::ReadOnly, .groundCover = layer.key()};
+        const auto covered = [&](QPoint point) {
+            return document.world().hasGroundCover(*document.world().groundCover.constFind(layer.key()), point);
+        };
+        document.applyBrush(brush, {-112, 40});
+        document.applyBrush(brush, {12, 12}, true);
+        require(covered({-112, 40}) && !covered({12, 12}), "Ground Cover brush paints and erases");
+        document.history().undo();
+        document.history().undo();
+        require(!covered({-112, 40}) && covered({12, 12}), "Ground Cover brush undo restores both masks");
+        document.history().redo();
+        document.history().redo();
+        const auto edited = document.project();
+        writeLegacyCopy(edited.legacySource, edited, copy);
+        require(readLegacyWorld(copy).world.groundCover == document.world().groundCover, "Java project copy retained both Ground Cover edits");
+    }
+    exportAnvil(saved, destination, {.mode = ExportSettings::Mode::Survival, .allowCommands = false,
+        .edition = edition, .layout = ExportSettings::Layout::WorldPainter, .subsurface = ExportSettings::Subsurface::Project,
+        .starterChest = true, .clockMillis = 1700000000000LL});
+}
+
+void exportUndergroundPockets(const QString &source, const QString &destination, wp::ExportSettings::Edition edition, const QString &copy = {}) {
+    using namespace wp;
+    const auto imported = readLegacyWorld(source);
+    const auto &world = imported.world;
+    const auto layer = std::find_if(world.undergroundPockets.cbegin(), world.undergroundPockets.cend(), [](const auto &candidate) {
+        return candidate.name == "Banded ore";
+    });
+    require(world.undergroundPockets.size() == 3 && layer != world.undergroundPockets.cend() && layer->frequency == 183 &&
+            layer->scale == 175 && world.pocketIntensity(*layer, {-4, 17}) == 14 && !imported.convertedLayers,
+            "Imported Underground Pockets retain material settings and negative-coordinate paint");
+    QTemporaryDir directory;
+    require(directory.isValid(), "Could not create an Underground Pockets test directory");
+    const auto path = directory.filePath("pockets.wpnative");
+    writeWorkspace(imported.project(), path);
+    const auto saved = readWorkspace(path);
+    require(saved.dimensions.constFind(Overworld)->undergroundPockets == world.undergroundPockets,
+            "Native workspace retained Underground Pockets");
+    if (!copy.isEmpty()) {
+        const auto gravel = std::find_if(world.undergroundPockets.cbegin(), world.undergroundPockets.cend(), [](const auto &candidate) {
+            return candidate.name == "Gravel deposit";
+        });
+        require(gravel != world.undergroundPockets.cend(), "Missing gravel deposit layer");
+        Document document;
+        document.replace(saved);
+        const Brush brush{.tool = Tool::Layer, .shape = BrushShape::Square, .radius = 1, .strength = 100, .undergroundPockets = gravel.key()};
+        const auto intensity = [&](QPoint point) { return document.world().pocketIntensity(*document.world().undergroundPockets.constFind(gravel.key()), point); };
+        document.applyBrush(brush, {-112, 40});
+        document.applyBrush(brush, {34, 48}, true);
+        require(intensity({-112, 40}) == 15 && intensity({34, 48}) == 0, "Underground Pockets painting and erasing");
+        document.history().undo();
+        document.history().undo();
+        require(intensity({-112, 40}) == 0 && intensity({34, 48}) == 15, "Underground Pockets paint undo");
+        document.history().redo();
+        document.history().redo();
+        const auto edited = document.project();
+        writeLegacyCopy(edited.legacySource, edited, copy);
+        require(readLegacyWorld(copy).world.undergroundPockets == document.world().undergroundPockets,
+                "Java copy retained both Underground Pockets edits");
+    }
+    exportAnvil(saved, destination, {.mode = ExportSettings::Mode::Survival, .allowCommands = false,
+        .edition = edition, .layout = ExportSettings::Layout::WorldPainter, .subsurface = ExportSettings::Subsurface::Project,
+        .starterChest = true, .includeResources = true, .clockMillis = 1700000000000LL});
+}
+
+void exportAnnotations(const QString &source, const QString &destination, wp::ExportSettings::Edition edition, const QString &copy = {}) {
+    using namespace wp;
+    const auto imported = readLegacyWorld(source);
+    require(imported.world.at({11, 12}).annotation == 9 && imported.world.annotationSettings &&
+            imported.world.annotationSettings->exportAnnotations && !imported.convertedLayers, "Imported project retained its annotations");
+    QTemporaryDir directory;
+    require(directory.isValid(), "Could not create an annotation test directory");
+    const auto path = directory.filePath("annotated.wpnative");
+    writeWorkspace(imported.project(), path);
+    const auto saved = readWorkspace(path);
+    const auto &world = *saved.dimensions.constFind(Overworld);
+    require(world.annotationSettings == imported.world.annotationSettings && world.cells == imported.world.cells,
+            "Native workspace retained annotation colours and settings");
+    if (!copy.isEmpty()) {
+        Document document;
+        document.replace(saved);
+        const Brush brush{.tool = Tool::Layer, .shape = BrushShape::Square, .radius = 1, .strength = 100,
+                          .layer = Layer::Annotations, .annotation = 14};
+        document.applyBrush(brush, {91, 55});
+        document.applyBrush(brush, {11, 12}, true);
+        require(document.world().at({91, 55}).annotation == 14 && document.world().at({11, 12}).annotation == 0,
+                "Annotation brush paints and erases colour");
+        document.history().undo();
+        require(document.world().at({11, 12}).annotation == 9, "Annotation undo restored the original colour");
+        document.history().redo();
+        document.setAnnotationSettings({true, "Serif", 24});
+        const auto project = document.project();
+        writeLegacyCopy(project.legacySource, project, copy);
+        const auto changed = readLegacyWorld(copy).world;
+        require(changed.annotationSettings == document.world().annotationSettings && changed.cells == document.world().cells,
+                "Java copy retained annotation edits and settings");
+    }
+    exportAnvil(saved, destination, {.mode = ExportSettings::Mode::Survival, .allowCommands = false,
+        .edition = edition, .layout = ExportSettings::Layout::WorldPainter, .subsurface = ExportSettings::Subsurface::Project,
+        .starterChest = true, .clockMillis = 1700000000000LL});
+}
+
+void authorAnnotations(const QString &destination) {
+    using namespace wp;
+    Document document;
+    document.replace(flatJavaProject());
+    document.setAnnotationSettings({true, "SansSerif", 18});
+    document.applyBrush({.tool = Tool::Layer, .shape = BrushShape::Square, .radius = 1, .strength = 100,
+                        .layer = Layer::Annotations, .annotation = 14}, {12, 14});
+    writeJavaProject(document.project(), destination, 1700000000000LL);
+    const auto reopened = readLegacyWorld(destination).world;
+    require(reopened.annotationSettings == document.world().annotationSettings &&
+            std::equal(reopened.cells.cbegin(), reopened.cells.cend(), document.world().cells.cbegin(), document.world().cells.cend(),
+                       [](const auto &a, const auto &b) { return a.annotation == b.annotation; }),
+            "Java project retained newly authored annotations");
+}
+
+void copySelectionToNewTiles(const QString &source, const QString &destination) {
+    using namespace wp;
+    const auto imported = readLegacyWorld(source);
+    Document document;
+    document.replace(imported.project());
+    document.copySelection({260, 30}, {.annotations = true, .createNewTiles = true});
+    require(document.world().bounds == QRect(0, 0, 384, 128) && !document.world().contains({128, 24}),
+            "Selection copy added the destination tile and retained the ungenerated gap");
+    const auto painted = document.world().at({260, 30});
+    require(painted.annotation == 14 && painted.terrain == Terrain::Sandstone && painted.water == 74 && painted.biome == Biome::Badlands &&
+            painted.height == imported.world.at({10, 12}).height,
+            "The destination tile received the selected height, terrain, water, annotations, and biome");
+    require(document.world().at({280, 50}).height == 58 && !document.world().at({280, 50}).annotation,
+            "Unpainted columns in the destination tile used the project tile factory");
+    require(document.history().count() == 1, "Selection copy created one undo command");
+    document.history().undo();
+    require(document.world().bounds == imported.world.bounds && document.world().cells == imported.world.cells,
+            "Selection copy undo removed the new tile and restored the source");
+    document.history().redo();
+    const auto written = document.project();
+    writeLegacyCopy(written.legacySource, written, destination);
+    const auto reopened = readLegacyWorld(destination).world;
+    require(reopened.bounds == document.world().bounds && reopened.at({260, 30}) == painted && !reopened.contains({128, 24}),
+            "Java copy retained the pasted tile, its annotations, and the gap");
+}
+
+void checkDripstoneProjects(const QString &source, const QString &authored, const QString &edited, const QString &cleared) {
+    using namespace wp;
+    const CaveLayerSettings::Patch original{{-38, 35}, {650, 0, 2.25f, 11}};
+    const CaveLayerSettings::Patch replacement{{-30, 25}, {750, 2, 1.75f, 23}};
+    Document document;
+    document.replace(flatJavaProject());
+    document.setCavePatch(Layer::Chasms, CavePatchKind::Dripstone, replacement);
+    writeJavaProject(document.project(), authored, 1700000000000LL);
+    const auto fresh = readLegacyWorld(authored).world;
+    require(fresh.chasmSettings && fresh.chasmSettings->dripstone == replacement,
+            "The Java authoring path retained the dripstone settings");
+    require(fresh.chasmSettings->mushrooms && fresh.chasmSettings->lichen,
+            "Adding a dripstone patch retained the other default cave decorations");
+
+    const auto imported = readLegacyWorld(source);
+    require(imported.world.cavernSettings && imported.world.cavernSettings->dripstone == original,
+            "The Java source contained the expected dripstone settings");
+    auto expected = *imported.world.cavernSettings;
+    expected.dripstone = replacement;
+    document.replace(imported.project());
+    document.setCavePatch(Layer::Caverns, CavePatchKind::Dripstone, replacement);
+    document.history().undo();
+    require(document.world().cavernSettings == imported.world.cavernSettings, "Undo restored the original patch settings");
+    document.history().redo();
+    auto updated = document.project();
+    writeLegacyCopy(updated.legacySource, updated, edited);
+    const auto readable = readLegacyWorld(edited);
+    require(readable.world.cavernSettings == expected && readable.world.cells == imported.world.cells,
+            "Editing a Java patch retained the other cave and terrain data");
+
+    document.replace(readable.project());
+    document.setCavePatch(Layer::Caverns, CavePatchKind::Dripstone, std::nullopt);
+    expected.dripstone.reset();
+    updated = document.project();
+    writeLegacyCopy(updated.legacySource, updated, cleared);
+    require(readLegacyWorld(cleared).world.cavernSettings == expected, "The Java project retained the cave settings after removing the patch");
+}
+
+void checkLushCaveProjects(const QString &source, const QString &authored, const QString &edited) {
+    using namespace wp;
+    const CaveLayerSettings::Patch original{{12, 39}, {625, 1, 2.0f, 13}};
+    const CaveLayerSettings::Patch replacement{{-21, 31}, {725, 3, 1.5f, 26}};
+    Document document;
+    document.replace(flatJavaProject());
+    document.setCavePatch(Layer::Chasms, CavePatchKind::Lush, replacement);
+    writeJavaProject(document.project(), authored, 1700000000000LL);
+    const auto fresh = readLegacyWorld(authored).world;
+    require(fresh.chasmSettings && fresh.chasmSettings->lush == replacement && !fresh.chasmSettings->dripstone,
+            "The Java authoring path retained the lush cave settings");
+
+    const auto imported = readLegacyWorld(source);
+    require(imported.world.cavernSettings && imported.world.cavernSettings->lush == original &&
+            imported.world.cavernSettings->dripstone.has_value(), "The source project contained both cave patches");
+    auto expected = *imported.world.cavernSettings;
+    expected.lush = replacement;
+    document.replace(imported.project());
+    document.setCavePatch(Layer::Caverns, CavePatchKind::Lush, replacement);
+    document.history().undo();
+    require(document.world().cavernSettings == imported.world.cavernSettings, "Undo restored both cave patch settings");
+    document.history().redo();
+    const auto updated = document.project();
+    writeLegacyCopy(updated.legacySource, updated, edited);
+    const auto readable = readLegacyWorld(edited).world;
+    require(readable.cavernSettings == expected && readable.cells == imported.world.cells,
+            "Editing a lush cave patch retained the other Java cave and terrain data");
+}
+
+void blendSelection(const QString &source, const QString &destination) {
+    using namespace wp;
+    const auto imported = readLegacyWorld(source);
+    Document document;
+    document.replace(imported.project());
+    document.copySelection({108, 27}, {.annotations = true, .blendEdges = true});
+    const auto &blended = document.world();
+    const QPoint edge(108, 27);
+    const auto edgeHeight = blended.at(edge).rawHeight();
+    require(edgeHeight != imported.world.at(edge).rawHeight() && edgeHeight != imported.world.at({98, 18}).rawHeight(),
+            "The edge elevation was blended with the destination");
+    const QPoint interior(132, 53);
+    const auto &center = blended.at(interior);
+    require(center.rawHeight() == imported.world.at(interior - QPoint(10, 9)).rawHeight(),
+            "The center kept the source elevation");
+    const auto updated = blended.cells;
+    require(document.history().count() == 1, "Blending a selection produced one undo command");
+    document.history().undo();
+    require(document.world().cells == imported.world.cells, "Undo restored the original selection destination");
+    document.history().redo();
+    require(document.world().cells == updated, "Redo restored the blended cells");
+    const auto written = document.project();
+    writeLegacyCopy(written.legacySource, written, destination);
+}
+
+void checkCustomMaterialAuthoring(const QString &original, const QString &edited) {
+    using namespace wp;
+    const auto slot = [](int offset) { return Terrain(int(Terrain::CustomFirst) + offset); };
+    const auto identity = [](int offset) { return QUuid(0x456789ab, 0xcd12, 0x4000, 0x81, 0, 0, 0, 0, 0, 0, offset); };
+    const auto stone = legacyTerrainMaterial(1, 0);
+    const auto gravel = legacyTerrainMaterial(13, 0);
+    Document document;
+    document.replace(flatJavaProject());
+    document.setCustomTerrain(slot(0), CustomTerrain{.name = "Oak rail", .rows = {{legacyTerrainMaterial(17, 4), 3, 1}},
+        .biome = Biome::Desert, .color = 0x997755, .identity = identity(0)});
+    document.setCustomTerrain(slot(1), CustomTerrain{.name = "Silt layers", .mode = CustomTerrain::Mode::Layered,
+        .rows = {{stone, 4, 1}, {legacyTerrainMaterial(159, 1), 2, 1}}, .repeat = true, .xSlope = 0.125, .zSlope = -0.0625,
+        .variation = CustomTerrain::Variation{3, 2, 0.875f, 27}, .identity = identity(1)});
+    document.setCustomTerrain(slot(2), CustomTerrain{.name = "Stony veins", .mode = CustomTerrain::Mode::Blobs,
+        .rows = {{stone, 8, 1}, {gravel, 2, 0.75f}}, .scale = 1.25f, .identity = identity(2)});
+    document.setCustomTerrain(slot(3), CustomTerrain{.name = "Loose fill", .mode = CustomTerrain::Mode::Noise,
+        .rows = {{legacyTerrainMaterial(3, 0), 7, 1}, {gravel, 3, 1}}, .identity = identity(3)});
+    document.setTerrainLayers(slot(1), true, true);
+    auto native = document.project();
+    native.dimensions[Overworld].at({12, 14}).terrain = slot(0);
+    writeJavaProject(native, original, 1700000000000LL);
+    const auto read = readLegacyWorld(original);
+    require(read.world.customTerrain == native.dimensions.constFind(Overworld)->customTerrain, "Authored Java mixes round trip");
+    const auto presets = readLegacyTerrainPresets(original);
+    require(presets == read.world.customTerrain, "Java mixes can be read independently of terrain columns");
+    QTemporaryDir library;
+    require(library.isValid(), "Could not create a terrain preset test directory");
+    const std::array digests{
+        "e095c39af52d77e05ecd2f1abcfc4a6cab17afd4c5e92e4cb440ceee59beec46",
+        "79f9712b13904f3b798177602fec86d63c37ec89b736637e913b9918ec5bf21b",
+        "4be395d375bf3244fbe7672f356bb1e6cc5ae18df69e5c90b653cb5e65f2c98c",
+        "7dbfc43e41b53297ea45f0abaf9adc8a1c1916cb3107338e2dd3a041a4e38ed2"
+    };
+    for (auto it = presets.cbegin(); it != presets.cend(); ++it) {
+        const auto path = QDir(library.path()).filePath(QString::number(int(it.key())) + ".terrain");
+        writeJavaTerrainPreset(it.value(), path);
+        require(readJavaTerrainPreset(path) == it.value(), "A standalone preset retains its entire material definition");
+        QFile file(path);
+        require(file.open(QIODevice::ReadOnly) &&
+                QCryptographicHash::hash(file.readAll(), QCryptographicHash::Sha256).toHex() ==
+                    digests.at(int(it.key()) - int(Terrain::CustomFirst)),
+                "The standalone preset matches the complete Java reference file");
+    }
+    const auto biomePreset = QDir(library.path()).filePath("biome-id.terrain");
+    auto javaBiome = CustomTerrain{.name = "Highland grass", .rows = {{legacyTerrainMaterial(2, 0), 3, 1}},
+                                  .identity = identity(16), .javaBiomeId = 200};
+    writeJavaTerrainPreset(javaBiome, biomePreset);
+    require(readJavaTerrainPreset(biomePreset) == javaBiome, "A preset preserves Java biome IDs outside the native palette");
+    QFile biomeReference(biomePreset);
+    require(biomeReference.open(QIODevice::ReadOnly) &&
+            QCryptographicHash::hash(biomeReference.readAll(), QCryptographicHash::Sha256).toHex() ==
+                "6dd5b68c2d63ad47d90bc174dbdd0e80ffcd14d3765e39d1c11ad1ba145049d7",
+            "The preset with an additional Java biome matches the complete Java reference file");
+
+    Document target;
+    target.replace(flatJavaProject());
+    target.setCustomTerrain(slot(1), presets.value(slot(1)));
+    const auto identities = target.importCustomTerrains({presets.value(slot(0)), presets.value(slot(0))}, true);
+    require(identities == QList{slot(0), slot(2)} &&
+            target.world().customTerrain.value(slot(0)).identity != target.world().customTerrain.value(slot(2)).identity &&
+            target.world().customTerrain.value(slot(0)).identity != presets.value(slot(0)).identity,
+            "Preset import fills available slots with independent copies");
+    const auto imported = target.importCustomTerrains({presets.value(slot(1))}, false);
+    require(imported == QList{slot(3)} && target.world().customTerrain.value(slot(3)) == target.world().customTerrain.value(slot(1)),
+            "Project import shares the identity of an existing mix");
+    target.history().undo();
+    target.history().undo();
+    require(target.world().customTerrain.keys() == QList{slot(1)}, "Batch preset import is one undo operation");
+    target.importCustomTerrains({javaBiome}, false);
+    const auto workspace = QDir(library.path()).filePath("terrain-library.wpnative");
+    writeWorkspace(target.project(), workspace);
+    require(readProject(workspace).customTerrain.value(slot(0)) == javaBiome,
+            "A native workspace preserves the Java biome ID from an imported preset");
+    require(read.world.surfaceSettings->subsurface == slot(1) && read.world.surfaceSettings->topLayersFollowTerrain &&
+            read.world.surfaceSettings->subsurfaceLayersFollowTerrain && read.world.at({12, 14}).terrain == slot(0),
+            "Authored Java material assignments round trip");
+    document.replace(read.project());
+    document.setCustomTerrain(slot(5), CustomTerrain{.name = "Pressed sand", .rows = {{legacyTerrainMaterial(24, 0), 3, 1}},
+        .identity = identity(5)});
+    document.setCustomTerrain(slot(3), std::nullopt);
+    auto renamed = document.world().customTerrain.value(slot(0));
+    renamed.name = "Weathered oak";
+    document.setCustomTerrain(slot(0), renamed);
+    document.setTerrainLayers(slot(5), false, true);
+    native = document.project();
+    native.dimensions[Overworld].at({13, 14}).terrain = slot(5);
+    writeLegacyCopy(read.sourceBytes, native, edited);
+    const auto restored = readLegacyWorld(edited).world;
+    require(restored.customTerrain == document.world().customTerrain && restored.surfaceSettings == document.world().surfaceSettings &&
+            restored.at({13, 14}).terrain == slot(5), "Edited Java material identities, assignments, and mixes round trip");
+}
+
+void authorGroundCover(const QString &original, const QString &edited) {
+    using namespace wp;
+    const auto identity = [](int offset) { return QUuid(0x456789ab, 0xcd12, 0x4000, 0x81, 0, 0, 0, 0, 0, 0, offset); };
+    const QString riverId = "river-gravel.1", snowId = "snow-trim.2", clayId = "clay-bed.3";
+    Document document;
+    document.replace(flatJavaProject());
+    auto river = GroundCoverSettings{.name = "River gravel", .palette = "Rivers",
+        .material = {.name = "Gravel mix", .rows = {{legacyTerrainMaterial(13, 0), 3}}, .identity = identity(17)},
+        .exportIndex = 31, .color = qRgb(128, 72, 59), .opacity = 0.625f, .thickness = 5, .edgeWidth = 6,
+        .edge = GroundCoverSettings::Edge::Linear, .variation = CustomTerrain::Variation{3, 2, 0.875f, 27}};
+    document.setGroundCover(riverId, river);
+    document.setGroundCover(snowId, GroundCoverSettings{.name = "Snow trim",
+        .material = {.name = "Snow", .rows = {{legacyTerrainMaterial(78, 7), 3}}, .identity = identity(18)},
+        .color = qRgb(255, 255, 255), .thickness = 2});
+    auto brush = Brush{.tool = Tool::Layer, .shape = BrushShape::Square, .radius = 1, .strength = 100, .groundCover = riverId};
+    document.applyBrush(brush, {12, 14});
+    auto project = document.project();
+    auto &authored = project.dimensions[Overworld];
+    auto &snow = authored.groundCover[snowId].painted;
+    snow.resize(authored.cells.size());
+    snow.setBit(authored.index({52, 33}));
+    writeJavaProject(project, original, 1700000000000LL);
+    const auto opened = readLegacyWorld(original);
+    require(opened.world.groundCover == authored.groundCover, "New Java project retained authored Ground Cover");
+
+    document.replace(opened.project());
+    river.name = "Shallow gravel";
+    river.thickness = -3;
+    river.color = qRgb(76, 113, 95);
+    document.setGroundCover(riverId, river);
+    document.setGroundCover(snowId, std::nullopt);
+    document.history().undo();
+    require(document.world().hasGroundCover(*document.world().groundCover.constFind(snowId), {52, 33}),
+            "Undo restored the removed Ground Cover and its paint");
+    document.history().redo();
+    document.setGroundCover(clayId, GroundCoverSettings{.name = "Clay bed",
+        .material = {.name = "Clay mix", .rows = {{legacyTerrainMaterial(82, 0), 3}}, .identity = identity(19)},
+        .color = qRgb(208, 166, 117), .thickness = -5});
+    brush.groundCover = clayId;
+    document.applyBrush(brush, {72, 74});
+    project = document.project();
+    writeLegacyCopy(project.legacySource, project, edited);
+    require(readLegacyWorld(edited).world.groundCover == project.dimensions.constFind(Overworld)->groundCover,
+            "Edited Java project retained the added and edited Ground Cover layers");
+}
+
+void authorUndergroundPockets(const QString &original, const QString &edited) {
+    using namespace wp;
+    const QString gravelId = "gravel-deposit.1", ironId = "iron-seams.2", clayId = "clay-bed.3";
+    Document document;
+    document.replace(flatJavaProject());
+    auto iron = UndergroundPockets{.name = "Iron seams", .palette = "Custom Layers",
+        .material = CustomTerrain{.name = "Iron ore", .rows = {{legacyTerrainMaterial(15, 0), 3}},
+                                   .identity = QUuid("{456789ab-cd12-4000-8100-000000000015}")},
+        .color = qRgb(128, 72, 59), .frequency = 220, .minimum = -36, .maximum = 40, .scale = 90};
+    document.setUndergroundPockets(ironId, iron);
+    document.setUndergroundPockets(gravelId, UndergroundPockets{.name = "Gravel deposit", .palette = "Custom Layers", .terrain = Terrain::Gravel,
+        .color = qRgb(127, 127, 127), .frequency = 1000, .minimum = -40, .maximum = 20});
+    auto brush = Brush{.tool = Tool::Layer, .shape = BrushShape::Square, .radius = 1, .strength = 100, .undergroundPockets = ironId};
+    document.applyBrush(brush, {12, 14});
+    auto project = document.project();
+    auto &authored = project.dimensions[Overworld];
+    authored.setPocketIntensity(authored.undergroundPockets[gravelId], {34, 52}, 4);
+    writeJavaProject(project, original, 1700000000000LL);
+    const auto opened = readLegacyWorld(original);
+    require(opened.world.undergroundPockets == authored.undergroundPockets, "New Java project retained authored Underground Pockets");
+    document.replace(opened.project());
+    iron.name = "Deep iron seams";
+    iron.frequency = 280;
+    iron.minimum = -60;
+    iron.color = qRgb(76, 113, 95);
+    document.setUndergroundPockets(ironId, iron);
+    document.setUndergroundPockets(gravelId, std::nullopt);
+    document.history().undo();
+    require(document.world().pocketIntensity(*document.world().undergroundPockets.constFind(gravelId), {34, 52}) == 4,
+            "Undo restored the removed Underground Pockets layer");
+    document.history().redo();
+    document.setUndergroundPockets(clayId, UndergroundPockets{.name = "Clay bed", .palette = "Custom Layers", .terrain = Terrain::Sandstone,
+        .color = qRgb(208, 166, 117), .frequency = 1000, .minimum = -45, .maximum = 50});
+    brush.undergroundPockets = clayId;
+    document.applyBrush(brush, {72, 74});
+    project = document.project();
+    writeLegacyCopy(project.legacySource, project, edited);
+    require(readLegacyWorld(edited).world.undergroundPockets == project.dimensions.constFind(Overworld)->undergroundPockets,
+            "Edited Java project retained newly authored Underground Pockets");
+}
+}
+
+static void paintCombinedLayers(const QString &source, const QString &workspace, const QString &legacy, const QString &save = {}) {
+    using namespace wp;
+    const auto imported = readLegacyWorld(source);
+    Document document;
+    document.replace(imported.project());
+    const QString outer = "Reference combined outer", inner = "Reference combined inner", disabled = "Reference combined disabled";
+    const auto painted = [&](const QString &id, QPoint column) { return document.world().combinedLayers.constFind(id)->intensityAt(column); };
+    const auto unchanged = document.world().combinedLayers;
+    Brush brush{.tool = Tool::Layer, .shape = BrushShape::Square, .radius = 2, .strength = 50, .combinedLayer = outer};
+    document.applyBrush(brush, {14, 18});
+    require(painted(outer, {14, 18}) == 8, "Painting a Combined Layer applies the graded brush");
+    const auto firstStroke = document.world().combinedLayers;
+    document.history().undo();
+    require(document.world().combinedLayers == unchanged, "Undo restores all tile paint");
+    document.history().redo();
+    require(document.world().combinedLayers == firstStroke, "Redo restores the exact brush result");
+    document.applyBrush(brush, {18, 25}, true, 0.8f);
+    require(painted(outer, {18, 25}) == 3, "The Combined Layer brush erases by strength");
+    brush.strength = 37;
+    document.applyBrush(brush, {127, 52});
+    require(painted(outer, {129, 52}) == 6, "A Combined Layer brush spans Java tile boundaries");
+    const Brush soft{.tool = Tool::Layer, .shape = BrushShape::Soft, .radius = 5, .strength = 60, .combinedLayer = outer};
+    document.applyBrush(soft, {63, 76});
+    require(painted(outer, {65, 76}) == 6, "The Combined Layer brush uses the graded falloff");
+    brush.combinedLayer = disabled;
+    brush.strength = 80;
+    require(!document.world().combinedLayers.constFind(disabled)->tiles.contains({128, 0}), "The second tile has no initial disabled layer buffer");
+    document.applyBrush(brush, {156, 81});
+    require(painted(disabled, {156, 81}) == 12, "Painting creates a distinct custom tile buffer");
+    document.applyBrush(Brush{.tool = Tool::Select, .shape = BrushShape::Square, .radius = 1}, {95, 92});
+    const SelectionCopy copy{.height = false, .material = false, .fluids = false, .layers = true, .biomes = false, .replaceLayers = false};
+    require(document.copySelection({142, 95}, copy) && painted(inner, {143, 96}) == 12, "Copying the selection pastes Combined Layer intensity");
+    document.history().undo();
+    require(painted(inner, {143, 96}) == 0, "Undo removes pasted Combined Layer intensity");
+    document.history().redo();
+    require(painted(inner, {143, 96}) == 12, "Redo restores pasted Combined Layer intensity");
+    const auto project = document.project();
+    writeWorkspace(project, workspace);
+    writeLegacyCopy(imported.sourceBytes, project, legacy);
+    require(readWorkspace(workspace).dimensions.constFind(Overworld)->combinedLayers == document.world().combinedLayers,
+            "The native workspace retains edited Combined Layer paint");
+    const auto reopened = readLegacyWorld(legacy);
+    require(reopened.world.combinedLayers == document.world().combinedLayers, "The Java project retains edited Combined Layer paint and settings");
+    require(reopened.world.cells == document.world().cells, "The Java project retains the adjacent terrain and selection");
+    if (!save.isEmpty()) {
+        exportAnvil(reopened.project(), save, {.mode = ExportSettings::Mode::Survival, .allowCommands = false,
+            .layout = ExportSettings::Layout::WorldPainter, .subsurface = ExportSettings::Subsurface::Stone,
+            .starterChest = true, .includeResources = true, .clockMillis = 1700000000000LL});
+    }
+}
+
+static void authorCombinedLayers(const QString &fixture, const QString &authored, const QString &edited, const QString &save = {}) {
+    using namespace wp;
+    const QString mix = "native-combined-mix", nested = "native-combined-nested", discard = "native-combined-discard";
+    const QString extra = "native-combined-extra";
+    const auto cover = QStringLiteral("Reference combined gravel");
+    const auto pocket = QStringLiteral("Reference combined clay");
+    auto world = readLegacyWorld(fixture).world;
+    world.combinedLayers.clear();
+    world.combinedTileOrder.clear();
+    Document document;
+    document.replace(std::move(world));
+    document.setCustomTerrain(Terrain::CustomFirst, CustomTerrain{.name = "Clay cap", .rows = {{legacyTerrainMaterial(172, 0), 3}},
+        .identity = QUuid("96470723-163b-44e1-a2a1-88f45f681a70")});
+    const CombinedLayer child{.name = "Winter gravel", .description = "Nested components", .palette = "Custom Layers",
+        .color = 0xff5a9fa2, .opacity = 0.6f, .components = {{"Frost", 0.7f}, {cover, 1.25f}}};
+    document.setCombinedLayer(nested, child);
+    CombinedLayer parent{.name = "Terracotta hills", .description = "Terrain and deposits", .palette = "Landscapes",
+        .terrain = "CUSTOM_1", .biome = 37, .color = 0xffba7428, .components = {{nested, 0.75f}, {pocket, 0.4f}}};
+    document.setCombinedLayer(mix, parent);
+    document.setCombinedLayer(discard, CombinedLayer{.name = "Temporary coat", .terrain = "SANDSTONE", .biome = 2,
+                                                     .exportLayer = false});
+    for (const auto &id : {mix, discard}) {
+        document.applyBrush(Brush{.tool = Tool::Layer, .shape = BrushShape::Square, .radius = 3, .strength = 100, .combinedLayer = id}, {21, 22});
+    }
+    writeJavaProject(document.project(), authored, 1700000000000LL);
+    const auto saved = readLegacyWorld(authored);
+    require(saved.world.combinedLayers == document.world().combinedLayers && saved.world.customTerrain == document.world().customTerrain,
+            "Fresh Java project retains nested Combined Layers, custom terrain and paint");
+    document.replace(saved.project());
+    bool cycleRejected = false;
+    try {
+        auto cyclic = child;
+        cyclic.components.push_back({mix});
+        document.setCombinedLayer(nested, cyclic);
+    } catch (const std::runtime_error &) { cycleRejected = true; }
+    require(cycleRejected, "The Combined Layer editor rejects a circular reference");
+    document.setCombinedLayer(discard, std::nullopt);
+    document.setCombinedLayer(extra, CombinedLayer{.name = "Cold slopes", .biome = 12, .components = {{"Frost", 1.4f}}});
+    parent.name = "Clay ridges";
+    parent.components = {{pocket, 0.65f}, {extra, 0.8f}, {nested, 0.5f}};
+    document.setCombinedLayer(mix, parent);
+    require(document.world().combinedLayers.constFind(mix)->intensityAt({21, 22}) == 15,
+            "Editing Combined Layer definitions preserves paint");
+    writeLegacyCopy(saved.sourceBytes, document.project(), edited);
+    const auto reopened = readLegacyWorld(edited);
+    require(reopened.world.combinedLayers == document.world().combinedLayers, "Java editing preserves new references and removes deleted layers");
+    if (!save.isEmpty()) {
+        exportAnvil(reopened.project(), save, {.mode = ExportSettings::Mode::Survival, .allowCommands = false,
+            .layout = ExportSettings::Layout::WorldPainter, .subsurface = ExportSettings::Subsurface::Stone,
+            .starterChest = true, .includeResources = true, .clockMillis = 1700000000000LL});
+    }
+}
+
+int main(int argc, char **argv) {
+    QCoreApplication app(argc, argv);
+    try {
+        using namespace wp;
+        const auto arguments = app.arguments();
+        if (arguments.size() >= 5 && arguments[1] == "--author-combined-layers") {
+            authorCombinedLayers(arguments[2], arguments[3], arguments[4], arguments.value(5));
+            return 0;
+        }
+        if (arguments.size() == 3 && arguments[1] == "--check-combined-authoring") {
+            QTemporaryDir directory;
+            require(directory.isValid(), "Could not create a Combined Layer authoring directory");
+            const auto save = directory.filePath("minecraft");
+            authorCombinedLayers(arguments[2], directory.filePath("authored.world"), directory.filePath("edited.world"), save);
+            for (const auto &[name, hash] : {
+                std::pair{"level.dat", "4d7fa5c62b0ad396e66230c43ef62f8085e29767fff6255e05275165ee6592d1"},
+                {"session.lock", "121bd109d766c8df8316f3924cbb3023e02ae3d4e0fdd3174dd7736eba53ac0f"},
+                {"region/r.0.0.mca", "f6d1e6ac8285672ee0d3b1703f69add72e5788852c64fbc5334e5c8dfa368000"}
+            }) {
+                QFile file(QDir(save).filePath(QString::fromLatin1(name)));
+                require(file.open(QIODevice::ReadOnly) && QCryptographicHash::hash(file.readAll(), QCryptographicHash::Sha256).toHex() == hash,
+                        "Export from the edited Combined Layer project differs from Java");
+            }
+            return 0;
+        }
+        if (arguments.size() >= 5 && arguments[1] == "--paint-combined-layers") {
+            paintCombinedLayers(arguments[2], arguments[3], arguments[4], arguments.value(5));
+            return 0;
+        }
+        if (arguments.size() == 3 && arguments[1] == "--check-combined-paint") {
+            QTemporaryDir directory;
+            require(directory.isValid(), "Could not create a Combined Layer project directory");
+            paintCombinedLayers(arguments[2], directory.filePath("edited.wpnative"), directory.filePath("edited.world"));
+            return 0;
+        }
+        if (arguments.size() >= 4 && arguments[1] == "--roundtrip-terrain-preset") {
+            const auto material = readJavaTerrainPreset(arguments[2]);
+            writeJavaTerrainPreset(material, arguments[3]);
+            require(readJavaTerrainPreset(arguments[3]) == material, "A standalone preset retains its complete material after saving");
+            if (arguments.size() == 5) {
+                QFile created(arguments[3]), expected(arguments[4]);
+                require(created.open(QIODevice::ReadOnly) && expected.open(QIODevice::ReadOnly) &&
+                        created.readAll() == expected.readAll(), "Standalone terrain preset bytes differ from Java");
+            }
+            return 0;
+        }
+        if (arguments.size() >= 4 && arguments[1] == "--author-custom-terrain") {
+            checkCustomMaterialAuthoring(arguments[2], arguments[3]);
+            if (arguments.size() == 6) {
+                for (int i = 2; i < 4; ++i) {
+                    QFile created(arguments[i]), expected(arguments[i + 2]);
+                    require(created.open(QIODevice::ReadOnly) && expected.open(QIODevice::ReadOnly) &&
+                            created.readAll() == expected.readAll(), "Authored custom terrain differs from the Java reference");
+                }
+            }
+            return 0;
+        }
+        if (arguments.size() == 5 && arguments[1] == "--export-custom-terrain") {
+            exportCustomTerrain(arguments[2], arguments[3],
+                arguments[4] == "1.12" ? ExportSettings::Edition::Java112 : ExportSettings::Edition::Java12111);
+            return 0;
+        }
+        if (arguments.size() >= 5 && arguments[1] == "--export-ground-cover") {
+            exportGroundCover(arguments[2], arguments[3],
+                arguments[4] == "1.12" ? ExportSettings::Edition::Java112 : ExportSettings::Edition::Java12111, arguments.value(5));
+            return 0;
+        }
+        if (arguments.size() >= 5 && arguments[1] == "--export-underground-pockets") {
+            exportUndergroundPockets(arguments[2], arguments[3],
+                arguments[4] == "1.12" ? ExportSettings::Edition::Java112 : ExportSettings::Edition::Java12111, arguments.value(5));
+            return 0;
+        }
+        if (arguments.size() >= 5 && arguments[1] == "--export-annotations") {
+            exportAnnotations(arguments[2], arguments[3],
+                arguments[4] == "1.12" ? ExportSettings::Edition::Java112 : ExportSettings::Edition::Java12111, arguments.value(5));
+            return 0;
+        }
+        if (arguments.size() == 3 && arguments[1] == "--author-annotations") {
+            authorAnnotations(arguments[2]);
+            return 0;
+        }
+        if (arguments.size() == 4 && arguments[1] == "--copy-selection-new-tiles") {
+            copySelectionToNewTiles(arguments[2], arguments[3]);
+            return 0;
+        }
+        if (arguments.size() == 4 && arguments[1] == "--blend-selection") {
+            blendSelection(arguments[2], arguments[3]);
+            return 0;
+        }
+        if (arguments.size() == 3 && arguments[1] == "--check-blend-selection") {
+            QTemporaryDir directory;
+            require(directory.isValid(), "Could not create a selection blending directory");
+            const auto output = directory.filePath("blended.world");
+            blendSelection(arguments[2], output);
+            QFile created(output);
+            require(created.open(QIODevice::ReadOnly) &&
+                    QCryptographicHash::hash(created.readAll(), QCryptographicHash::Sha256).toHex() ==
+                    "fc5fdb6f691241a07459def0d9eff4975b68af738deb826f69bcc7ec773623f2",
+                    "Selection blending differs from the Java project");
+            return 0;
+        }
+        if (arguments.size() == 3 && arguments[1] == "--check-selection-new-tiles") {
+            QTemporaryDir directory;
+            require(directory.isValid(), "Could not create a selection paste directory");
+            const auto output = directory.filePath("new-tile.world");
+            copySelectionToNewTiles(arguments[2], output);
+            QFile created(output);
+            require(created.open(QIODevice::ReadOnly) &&
+                    QCryptographicHash::hash(created.readAll(), QCryptographicHash::Sha256).toHex() ==
+                    "524e14b19744749238347d991094c606ea4b8b0fce281c112660fa85ce80fc72",
+                    "Selection copied into a new tile differs from the Java project");
+            return 0;
+        }
+        if (arguments.size() == 5 && arguments[1] == "--edit-lush-cave-projects") {
+            checkLushCaveProjects(arguments[2], arguments[3], arguments[4]);
+            return 0;
+        }
+        if (arguments.size() == 3 && arguments[1] == "--check-lush-cave-projects") {
+            QTemporaryDir directory;
+            require(directory.isValid(), "Could not create a lush cave project directory");
+            checkLushCaveProjects(arguments[2], directory.filePath("authored.world"), directory.filePath("edited.world"));
+            return 0;
+        }
+        if (arguments.size() == 6 && arguments[1] == "--edit-dripstone-projects") {
+            checkDripstoneProjects(arguments[2], arguments[3], arguments[4], arguments[5]);
+            return 0;
+        }
+        if (arguments.size() == 3 && arguments[1] == "--check-dripstone-projects") {
+            QTemporaryDir directory;
+            require(directory.isValid(), "Could not create a dripstone project directory");
+            checkDripstoneProjects(arguments[2], directory.filePath("authored.world"), directory.filePath("edited.world"),
+                                   directory.filePath("cleared.world"));
+            return 0;
+        }
+        if (arguments.size() == 4 && arguments[1] == "--check-annotations") {
+            QTemporaryDir directory;
+            require(directory.isValid(), "Could not create an annotation parity directory");
+            const auto modern = directory.filePath("modern");
+            const auto legacy = directory.filePath("legacy");
+            const auto edited = directory.filePath("annotated.world");
+            const auto authored = directory.filePath("authored.world");
+            exportAnnotations(arguments[2], modern, ExportSettings::Edition::Java12111, edited);
+            exportAnnotations(arguments[3], legacy, ExportSettings::Edition::Java112);
+            authorAnnotations(authored);
+            const auto matches = [](const QString &path, QByteArrayView digest) {
+                QFile created(path);
+                return created.open(QIODevice::ReadOnly) && QCryptographicHash::hash(created.readAll(), QCryptographicHash::Sha256).toHex() == digest;
+            };
+            require(matches(edited, "e982cf01dcc016c670bf6fde54e9f72576f8d869eb6cf673c422957741f2152e"),
+                    "Annotation project edit differs from the Java reference");
+            require(matches(authored, "32886ce593120c2476e7f1667a5cd96f5b2cda2b4d217667b640892e34df93c5"),
+                    "Newly authored annotation project differs from the Java reference");
+            for (const auto &[file, modernHash, legacyHash] : {
+                    std::tuple{"level.dat", "4d7fa5c62b0ad396e66230c43ef62f8085e29767fff6255e05275165ee6592d1",
+                               "343ee9de0e1fed0932476dc1893ee53b73eac278456f438b600282208c831f70"},
+                    {"session.lock", "121bd109d766c8df8316f3924cbb3023e02ae3d4e0fdd3174dd7736eba53ac0f",
+                                     "121bd109d766c8df8316f3924cbb3023e02ae3d4e0fdd3174dd7736eba53ac0f"},
+                    {"region/r.0.0.mca", "9f13f6b72524dcb189a8466ce316df6d11f6d138cd010b56574ccb0abfe89980",
+                                         "7f025b92eb50d5cdbd09b3226d09215e0d50f12dfbd1b816ba56eeec6db84b9a"}}) {
+                require(matches(QDir(modern).filePath(file), modernHash) && matches(QDir(legacy).filePath(file), legacyHash),
+                        "Exported wool annotations differ from the Java reference");
+            }
+            return 0;
+        }
+        if (arguments.size() == 4 && arguments[1] == "--author-underground-pockets") {
+            authorUndergroundPockets(arguments[2], arguments[3]);
+            return 0;
+        }
+        if (arguments.size() == 2 && arguments[1] == "--check-underground-pockets-authoring") {
+            QTemporaryDir directory;
+            require(directory.isValid(), "Could not create an Underground Pockets authoring directory");
+            const auto original = directory.filePath("authored.world");
+            const auto edited = directory.filePath("edited.world");
+            authorUndergroundPockets(original, edited);
+            for (const auto &[path, digest] : {std::pair{original, "d57b5b8f19270e0526bbe04becc53acb41a53e3166662b1864e6b9c05fc2c748"},
+                                              {edited, "d522d0d3ae138eac8898638f72fb147f33fd56705c6680a785d7514418090af4"}}) {
+                QFile created(path);
+                require(created.open(QIODevice::ReadOnly) &&
+                    QCryptographicHash::hash(created.readAll(), QCryptographicHash::Sha256).toHex() == digest,
+                    "Authored Underground Pockets project differs from the Java reference");
+            }
+            return 0;
+        }
+        if (arguments.size() == 4 && arguments[1] == "--check-underground-pockets") {
+            QTemporaryDir directory;
+            require(directory.isValid(), "Could not create an Underground Pockets parity directory");
+            const auto modern = directory.filePath("modern");
+            const auto legacy = directory.filePath("legacy");
+            const auto edited = directory.filePath("painted.world");
+            exportUndergroundPockets(arguments[2], modern, ExportSettings::Edition::Java12111, edited);
+            exportUndergroundPockets(arguments[3], legacy, ExportSettings::Edition::Java112);
+            const auto matches = [](const QString &path, QByteArrayView digest) {
+                QFile created(path);
+                return created.open(QIODevice::ReadOnly) && QCryptographicHash::hash(created.readAll(), QCryptographicHash::Sha256).toHex() == digest;
+            };
+            require(matches(edited, "ff974b45cedfef335185b3ec99dcc4d3db0a5c919fd2985d8a6b62e65a307531"),
+                    "Underground Pockets project edit differs from the Java reference");
+            for (const auto &[file, modernHash, legacyHash] : {
+                    std::tuple{"level.dat", "2394caa5327f336816e6e5b155bd8ff3be56230a85de4782c957382bbef88cce",
+                               "8a31643b022a4eab63795a352064234816d37f180b15808c4fcca18c3f533123"},
+                    {"session.lock", "121bd109d766c8df8316f3924cbb3023e02ae3d4e0fdd3174dd7736eba53ac0f",
+                                     "121bd109d766c8df8316f3924cbb3023e02ae3d4e0fdd3174dd7736eba53ac0f"},
+                    {"region/r.-1.0.mca", "f217a22ac4e83acd052e2cc28da76ae0564caae2015a3fa4eb2b004b1a7883ed",
+                                          "d62f853204b8ea40d7018ae52feb258dfef6c4dfbfcedea01be6b29c958c9fbf"},
+                    {"region/r.0.0.mca", "29080a73d5a6aaa1cd888623426884d3759ee7b7b6dd0cc7d974d917621ed1cb",
+                                         "a972942f3e1eeab0f5f05bf2bf42eb42ac4ea23291674572a2283aebccc2e9fb"}}) {
+                require(matches(QDir(modern).filePath(file), modernHash) && matches(QDir(legacy).filePath(file), legacyHash),
+                        "Underground Pockets Minecraft export differs from the Java reference");
+            }
+            return 0;
+        }
+        if (arguments.size() == 3 && arguments[1] == "--check-custom-layer-order") {
+            QTemporaryDir directory;
+            require(directory.isValid(), "Could not create a custom layer export-order directory");
+            const auto output = directory.filePath("minecraft");
+            exportUndergroundPockets(arguments[2], output, ExportSettings::Edition::Java12111);
+            for (const auto &[file, digest] : {std::pair{"level.dat", "2394caa5327f336816e6e5b155bd8ff3be56230a85de4782c957382bbef88cce"},
+                    {"session.lock", "121bd109d766c8df8316f3924cbb3023e02ae3d4e0fdd3174dd7736eba53ac0f"},
+                    {"region/r.-1.0.mca", "e1dc4a826b37b7af09822e7ebc5a04071446792da0fe6957c5c76faa6a642915"},
+                    {"region/r.0.0.mca", "93e75f277caa42d4733babec841271626227b5af75cf7a293af95d85311e304a"}}) {
+                QFile created(QDir(output).filePath(file));
+                require(created.open(QIODevice::ReadOnly) &&
+                        QCryptographicHash::hash(created.readAll(), QCryptographicHash::Sha256).toHex() == digest,
+                        "Custom layer export order differs from the Java reference");
+            }
+            return 0;
+        }
+        if (arguments.size() == 4 && arguments[1] == "--author-ground-cover") {
+            authorGroundCover(arguments[2], arguments[3]);
+            return 0;
+        }
+        if ((arguments.size() == 3 || arguments.size() == 4) && arguments[1] == "--roundtrip-ground-cover-preset") {
+            const auto [id, settings] = readJavaGroundCoverPreset(arguments[2]);
+            QTemporaryDir directory;
+            require(directory.isValid(), "Could not create a Ground Cover preset test directory");
+            const auto output = arguments.size() == 4 ? arguments[3] : directory.filePath("ground-cover.layer");
+            writeJavaGroundCoverPreset(id, settings, output);
+            require(readJavaGroundCoverPreset(output) == std::pair(id, settings), "Ground Cover preset settings changed");
+            if (arguments.size() == 3) {
+                QFile created(output), expected(arguments[2]);
+                require(created.open(QIODevice::ReadOnly) && expected.open(QIODevice::ReadOnly) && created.readAll() == expected.readAll(),
+                        "Ground Cover preset bytes differ from the Java reference");
+            }
+            Document document;
+            document.replace(flatJavaProject());
+            document.importGroundCoverPresets({{id, settings}});
+            const auto path = directory.filePath("ground-cover.wpnative");
+            writeWorkspace(document.project(), path);
+            require(readWorkspace(path).dimensions.constFind(Overworld)->groundCover == document.world().groundCover,
+                    "Ground Cover preset settings changed in the native project");
+            document.history().undo();
+            require(document.world().groundCover.isEmpty(), "Ground Cover preset import did not undo");
+            return 0;
+        }
+        if ((arguments.size() == 3 || arguments.size() == 4) && arguments[1] == "--roundtrip-underground-pockets-preset") {
+            const auto [id, settings] = readJavaLayerPreset(arguments[2]);
+            const auto *deposit = std::get_if<UndergroundPockets>(&settings);
+            require(deposit, "The fixture is missing its Underground Pockets definition");
+            QTemporaryDir directory;
+            require(directory.isValid(), "Could not create an Underground Pockets preset directory");
+            const auto output = arguments.size() == 4 ? arguments[3] : directory.filePath("deposit.layer");
+            writeJavaUndergroundPocketsPreset(id, *deposit, output);
+            require(readJavaLayerPreset(output) == std::pair(id, settings), "Underground Pockets preset settings changed");
+            if (arguments.size() == 3) {
+                QFile created(output), expected(arguments[2]);
+                require(created.open(QIODevice::ReadOnly) && expected.open(QIODevice::ReadOnly) && created.readAll() == expected.readAll(),
+                        "Underground Pockets preset bytes differ from the Java reference");
+            }
+            Document document;
+            document.replace(flatJavaProject());
+            document.importLayerPresets({{id, settings}});
+            const auto path = directory.filePath("deposit.wpnative");
+            writeWorkspace(document.project(), path);
+            require(readWorkspace(path).dimensions.constFind(Overworld)->undergroundPockets == document.world().undergroundPockets,
+                    "Underground Pockets preset settings changed in the native project");
+            document.history().undo();
+            require(document.world().undergroundPockets.isEmpty(), "Underground Pockets preset import did not undo");
+            return 0;
+        }
+        if (arguments.size() == 2 && arguments[1] == "--check-ground-cover-authoring") {
+            QTemporaryDir directory;
+            require(directory.isValid(), "Could not create a Ground Cover authoring directory");
+            const auto original = directory.filePath("authored.world");
+            const auto edited = directory.filePath("edited.world");
+            authorGroundCover(original, edited);
+            for (const auto &[path, digest] : {std::pair{original, "b45638afb7a4773d075d0f843022fec31354059cfb24ecd8bdef02afefd2b510"},
+                                              {edited, "33f4e92d9ab89b03ea4181ab6fdc0b75494255c41cb386df1e9100b724c83409"}}) {
+                QFile created(path);
+                require(created.open(QIODevice::ReadOnly) &&
+                    QCryptographicHash::hash(created.readAll(), QCryptographicHash::Sha256).toHex() == digest,
+                    "Authored Ground Cover project differs from the Java reference");
+            }
+            return 0;
+        }
+        if (arguments.size() == 4 && arguments[1] == "--check-ground-cover") {
+            QTemporaryDir directory;
+            require(directory.isValid(), "Could not create a Ground Cover parity directory");
+            const auto modern = directory.filePath("modern");
+            const auto legacy = directory.filePath("legacy");
+            const auto edited = directory.filePath("edited.world");
+            exportGroundCover(arguments[2], modern, ExportSettings::Edition::Java12111, edited);
+            exportGroundCover(arguments[3], legacy, ExportSettings::Edition::Java112);
+            const auto matches = [](const QString &path, QByteArrayView digest) {
+                QFile created(path);
+                return created.open(QIODevice::ReadOnly) && QCryptographicHash::hash(created.readAll(), QCryptographicHash::Sha256).toHex() == digest;
+            };
+            require(matches(edited, "6b797a7be7b087ede9d0a28b48c9c5d51e6ba579b62ef568fb2f7e01f0e2b6c9"),
+                    "Ground Cover project edit differs from the Java reference");
+            for (const auto &[file, modernHash, legacyHash] : {
+                    std::tuple{"level.dat", "4d7fa5c62b0ad396e66230c43ef62f8085e29767fff6255e05275165ee6592d1",
+                               "343ee9de0e1fed0932476dc1893ee53b73eac278456f438b600282208c831f70"},
+                    {"session.lock", "121bd109d766c8df8316f3924cbb3023e02ae3d4e0fdd3174dd7736eba53ac0f",
+                                     "121bd109d766c8df8316f3924cbb3023e02ae3d4e0fdd3174dd7736eba53ac0f"},
+                    {"region/r.-1.0.mca", "39622dc1f4e1e6dc630e7135511434bf8e587d22bdff42ab93377d78b8e54c6b",
+                                          "97c27e41e22fb4d47a05788de3f7194253b932ed122e6fa41528b87dbefdbd09"},
+                    {"region/r.0.0.mca", "c9219a812d31b21ac28de9794e8f4b9bc9eed929f55ab9da627d9b2a5b1457e6",
+                                         "61dc282c2a6ab83c974d63cb0b58e3d8182baa69b8fd0333def37ae1563c80d0"}}) {
+                require(matches(QDir(modern).filePath(file), modernHash) && matches(QDir(legacy).filePath(file), legacyHash),
+                        "Ground Cover Minecraft export differs from the Java reference");
+            }
+            return 0;
+        }
+        if (arguments.size() == 3 && arguments[1] == "--check-custom-terrain") {
+            QTemporaryDir directory;
+            require(directory.isValid(), "Could not create a custom terrain test directory");
+            const QDir output(QDir(directory.path()).filePath("minecraft"));
+            exportCustomTerrain(arguments[2], output.path(), ExportSettings::Edition::Java12111);
+            for (const auto &[file, digest] : {std::pair{"level.dat", "4d7fa5c62b0ad396e66230c43ef62f8085e29767fff6255e05275165ee6592d1"},
+                                            {"session.lock", "121bd109d766c8df8316f3924cbb3023e02ae3d4e0fdd3174dd7736eba53ac0f"},
+                                            {"region/r.0.0.mca", "bb2d81111b11106de6d5ab9afeb3fa5b04ff3e5572f0bf5ccb8b2aaecfccbe47"}}) {
+                QFile created(output.filePath(QString::fromLatin1(file)));
+                require(created.open(QIODevice::ReadOnly) &&
+                        QCryptographicHash::hash(created.readAll(), QCryptographicHash::Sha256).toHex() == digest,
+                        "Custom terrain export differs from the WorldPainter 2.27.1 reference");
+            }
+            return 0;
+        }
+        if (arguments.size() >= 5 && arguments[1] == "--authored-java-factory") {
+            checkAuthoredTileFactory(arguments[2], arguments[3], arguments[4]);
+            if (arguments.size() == 7) {
+                for (int i = 3; i <= 4; ++i) {
+                    QFile created(arguments[i]), reference(arguments[i + 2]);
+                    require(created.open(QIODevice::ReadOnly) && reference.open(QIODevice::ReadOnly) &&
+                            created.readAll() == reference.readAll(), "Authored Java factory bytes differ from the reference");
+                }
+            }
+            return 0;
+        }
+        if (arguments.size() >= 5 && arguments[1] == "--edit-java-tiles") {
+            checkJavaTileEdit(arguments[2], arguments[3], arguments[4]);
+            if (arguments.size() == 6) {
+                QFile created(arguments[3]), reference(arguments[5]);
+                require(created.open(QIODevice::ReadOnly) && reference.open(QIODevice::ReadOnly) &&
+                        created.readAll() == reference.readAll(), "Java tile edit bytes differ from the reference");
+            }
+            return 0;
+        }
+        if (arguments.size() >= 4 && arguments[1] == "--add-java-layers") {
+            addJavaProjectLayers(arguments[2], arguments[3]);
+            if (arguments.size() == 5) {
+                QFile created(arguments[3]), reference(arguments[4]);
+                require(created.open(QIODevice::ReadOnly) && reference.open(QIODevice::ReadOnly),
+                        "Could not read the edited and Java reference projects");
+                require(created.readAll() == reference.readAll(), "Java layer edit bytes differ from the reference");
+            }
+            return 0;
+        }
+        if (arguments.size() == 3 && arguments[1] == "--create-complex-world") {
+            checkComplexJavaProject(arguments[2]);
+            return 0;
+        }
+        if (arguments.size() >= 3 && arguments[1] == "--create-reference-world") {
+            writeJavaProject(flatJavaProject(), arguments[2], 1700000000000LL);
+            if (arguments.size() == 4) {
+                QFile created(arguments[2]), reference(arguments[3]);
+                require(created.open(QIODevice::ReadOnly) && reference.open(QIODevice::ReadOnly),
+                        "Could not read the generated and Java reference projects");
+                require(created.readAll() == reference.readAll(), "Native Java project bytes differ from the reference");
+            }
+            return 0;
+        }
+        if (arguments.size() == 4 && arguments[1] == "--export-reference-ceiling") {
+            const auto imported = readLegacyWorld(arguments[2]).project();
+            const DimensionKey roof{.inverted = true};
+            const auto ceiling = imported.dimensions.constFind(roof);
+            require(ceiling != imported.dimensions.cend() && ceiling->ceilingHeight == 281 && ceiling->at({28, 30}).height == -47,
+                    "WorldPainter ceiling import");
+            QTemporaryDir directory;
+            const auto nativePath = QDir(directory.path()).filePath("ceiling.wpnative");
+            writeWorkspace(imported, nativePath);
+            const auto project = readWorkspace(nativePath);
+            require(project.dimensions.constFind(roof)->ceilingHeight == ceiling->ceilingHeight, "Native ceiling height round trip");
+            exportAnvil(project, arguments[3], {.mode = ExportSettings::Mode::Survival, .allowCommands = false,
+                .layout = ExportSettings::Layout::WorldPainter, .subsurface = ExportSettings::Subsurface::Stone,
+                .starterChest = true, .clockMillis = 1700000000000LL});
+            return 0;
+        }
+        if (arguments.size() == 4 && (arguments[1] == "--export-reference-ores" || arguments[1] == "--export-reference-caverns" ||
+                                      arguments[1] == "--export-reference-chasms" || arguments[1] == "--export-reference-caves")) {
+            const auto imported = readLegacyWorld(arguments[2]);
+            const bool caverns = arguments[1] == "--export-reference-caverns";
+            const bool chasms = arguments[1] == "--export-reference-chasms";
+            const bool caves = arguments[1] == "--export-reference-caves";
+            if (caverns) {
+                require(imported.world.cavernSettings && imported.world.cavernSettings->minimumIntensity == 6 &&
+                        imported.world.at({28, 30}).cavernLevel == 15, "WorldPainter cavern settings and layer import");
+            } else if (chasms) {
+                require(imported.world.chasmSettings && imported.world.chasmSettings->minimumIntensity == 6 &&
+                        imported.world.at({28, 30}).chasmLevel == 15, "WorldPainter chasm settings and layer import");
+            } else if (caves) {
+                require(imported.world.caveSettings && imported.world.caveSettings->minimumIntensity == 2 &&
+                        imported.world.at({28, 30}).caveLevel == 15, "WorldPainter cave settings and layer import");
+            } else {
+                require(imported.world.surfaceSettings && imported.world.surfaceSettings->deposits.size() >= 4 &&
+                        imported.world.at({28, 30}).resourceLevel == 15, "WorldPainter ore settings and layer import");
+            }
+            QTemporaryDir directory;
+            const auto nativePath = QDir(directory.path()).filePath("ores.wpnative");
+            writeWorkspace(imported.project(), nativePath);
+            const auto world = readProject(nativePath);
+            require(world.surfaceSettings == imported.world.surfaceSettings && world.cavernSettings == imported.world.cavernSettings &&
+                    world.chasmSettings == imported.world.chasmSettings && world.caveSettings == imported.world.caveSettings &&
+                    world.cells == imported.world.cells,
+                    "Native generation settings and layer round trip");
+            exportAnvil(world, arguments[3], {.mode = ExportSettings::Mode::Survival, .allowCommands = false,
+                .layout = ExportSettings::Layout::WorldPainter, .subsurface = ExportSettings::Subsurface::Stone,
+                .starterChest = true, .includeResources = !caverns && !chasms && !caves, .includeCaverns = caverns || chasms || caves,
+                .clockMillis = 1700000000000LL});
+            return 0;
+        }
+        if (arguments.size() >= 3 && arguments[1] == "--check-reference-imports") {
+            for (const auto &path : arguments.mid(2)) {
+                if (path.endsWith(".world")) {
+                    const auto file = readLegacyWorld(path);
+                    require(file.otherDimensions.contains(Nether) &&
+                            file.otherDimensions.constFind(Nether)->at({-64, 64}).terrain == Terrain::Netherrack,
+                            "upstream Nether world import");
+                } else {
+                    const auto imported = importAnvil(path);
+                    require(imported.name == "Controlled Flat" && imported.seed == 123 && imported.spawn == QPoint(64, 64) &&
+                            imported.at({12, 12}).height == 58 && imported.at({12, 12}).terrain == Terrain::Stone,
+                            "upstream legacy Minecraft export import");
+                }
+                std::cout << "Read reference " << path.toStdString() << '\n';
+            }
+            return 0;
+        }
+        QTemporaryDir temporary;
+        require(temporary.isValid(), "temporary directory");
+        QDir dir(temporary.path());
+        auto world = generate(QStringLiteral("Alder Coast 🌲"), QRect(-32, -32, 64, 64), 4242, 62, Landscape::Flat);
+        Document document;
+        document.replace(world);
+        const QPoint point(-16, -12);
+        const auto initial = document.world().at(point);
+        Brush brush;
+        brush.radius = 6;
+        document.applyBrush(brush, point);
+        const auto raised = document.world().at(point);
+        require(raised.height > initial.height, "raise brush");
+        document.history().undo();
+        require(document.world().at(point) == initial, "undo height brush");
+        document.history().redo();
+        require(document.world().at(point) == raised, "redo height brush");
+        document.setSpawn(point);
+        require(document.world().spawn == point, "spawn setter");
+        document.history().undo();
+        require(document.world().spawn == world.spawn, "undo spawn");
+        document.resizeWorld(QRect(-64, -64, 128, 128));
+        require(document.world().at(point) == raised, "resize preserves terrain");
+        document.history().undo();
+        require(document.world().bounds == world.bounds, "undo resize");
+        world = document.world();
+        world.at({16, 16}).terrain = Terrain::Terracotta;
+        world.at({16, 16}).biome = Biome::Badlands;
+        world.at({-2, -2}).layers = quint8(Layer::Snow);
+        world.at({-3, -3}).layers = quint8(Layer::Void);
+        world.at({-4, -4}).water = 70;
+        world.at({-4, -4}).layers = quint8(Layer::Frost);
+        world.at({-5, -5}).water = 78;
+        world.at({-5, -5}).layers = quint8(Layer::Lava);
+        const auto project = dir.filePath("world.wpnative");
+        writeProject(world, project);
+        const auto reopened = readProject(project);
+        require(reopened.cells == world.cells && reopened.name == world.name && reopened.bounds == world.bounds &&
+                reopened.seed == world.seed, "native project round trip");
+        const auto png = dir.filePath("terrain.png");
+        writeHeightMap(world, png);
+        const auto fromPng = readHeightMap(png, "Image", MinY, MaxY, 62);
+        require(std::abs(fromPng.cells[0].height - world.cells[0].height) < 0.01f, "16-bit height map round trip");
+        const auto minecraft = dir.filePath("export");
+        exportAnvil(world, minecraft);
+        const auto imported = importAnvil(minecraft);
+        require(imported.name == world.name && imported.seed == world.seed && imported.bounds == world.bounds &&
+                imported.spawn == world.spawn, "Minecraft metadata round trip");
+        require(imported.at({16, 16}).terrain == Terrain::Terracotta, "Minecraft material round trip");
+        require(imported.at({-2, -2}).layers & quint8(Layer::Snow), "Minecraft snow round trip");
+        require(imported.at({-3, -3}).layers & quint8(Layer::Void), "Minecraft void round trip");
+        require(imported.at({-4, -4}).water == 70 && (imported.at({-4, -4}).layers & quint8(Layer::Frost)),
+                "Minecraft frost round trip");
+        require(imported.at({-5, -5}).water == 78 && (imported.at({-5, -5}).layers & quint8(Layer::Lava)),
+                "Minecraft lava round trip");
+        require(importAnvil(minecraft, QRect(-16, 0, 32, 16)).bounds == QRect(-16, 0, 32, 16), "Minecraft crop");
+        const auto newMinecraft = dir.filePath("java26");
+        exportAnvil(world, newMinecraft, {.edition = ExportSettings::Edition::Java261});
+        const auto imported26 = importAnvil(newMinecraft);
+        require(imported26.name == world.name && imported26.seed == world.seed && imported26.bounds == world.bounds &&
+                imported26.spawn == world.spawn && imported26.at({16, 16}).terrain == Terrain::Terracotta,
+                "Java Edition 26.1 metadata and terrain round trip");
+        Document dimensional;
+        dimensional.replace(world);
+        auto nether = generate(world.name, QRect(-16, -16, 32, 32), world.seed, 31, Landscape::Flat);
+        for (auto &cell : nether.cells) { cell.terrain = Terrain::Netherrack; cell.biome = Biome::NetherWastes; }
+        dimensional.addDimension(Nether, nether);
+        require(dimensional.activeDimension() == Nether, "new dimension is selected");
+        dimensional.applyBrush(brush, {0, 0});
+        const auto raisedNether = dimensional.world().at({0, 0});
+        dimensional.setActiveDimension(Overworld);
+        dimensional.history().undo();
+        require(dimensional.project().dimensions.value(Nether).at({0, 0}) == nether.at({0, 0}),
+                "undo edits in a background dimension");
+        dimensional.history().redo();
+        require(dimensional.project().dimensions.value(Nether).at({0, 0}) == raisedNether,
+                "redo edits in a background dimension");
+        const auto workspace = dir.filePath("dimensions.wpnative");
+        writeWorkspace(dimensional.project(), workspace);
+        const auto loadedWorkspace = readWorkspace(workspace);
+        require(loadedWorkspace.dimensions.size() == 2 && loadedWorkspace.dimensions.value(Nether).at({0, 0}) == raisedNether,
+                "native workspace dimension round trip");
+        const auto multidimensional = dir.filePath("minecraft-dimensions");
+        exportAnvil(loadedWorkspace, multidimensional, {.edition = ExportSettings::Edition::Java261});
+        const auto minecraftDimensions = importAnvilProject(multidimensional);
+        require(minecraftDimensions.dimensions.size() == 2 &&
+                minecraftDimensions.dimensions.value(Nether).at({0, 0}).terrain == Terrain::Netherrack &&
+                minecraftDimensions.dimensions.value(Nether).at({0, 0}).biome == Biome::NetherWastes,
+                "Minecraft Nether terrain and biome round trip");
+        auto master = generate(world.name, QRect(0, 0, 16, 16), world.seed, 62, Landscape::Flat);
+        master.flatFactoryHeight = 77;
+        for (auto &cell : master.cells) { cell.height = 77; cell.terrain = Terrain::Stone; }
+        const auto masterExport = dir.filePath("minecraft-master");
+        exportAnvil(Project{{{Overworld, world}, {DimensionKey{.role = DimensionKey::Role::Master}, master}}}, masterExport,
+            {.layout = ExportSettings::Layout::WorldPainter});
+        const auto fromMaster = importAnvil(masterExport);
+        require(fromMaster.at({64, 64}).height == 77 && fromMaster.at({64, 64}).terrain == Terrain::Stone &&
+                fromMaster.at({16, 16}).terrain == world.at({16, 16}).terrain,
+                "Minecraft export combines Master coverage with detail terrain");
+        auto mergedTerrain = importAnvilProject(minecraft);
+        auto &changedCell = mergedTerrain.dimensions[Overworld].at({18, 20});
+        changedCell.height = 72;
+        changedCell.terrain = Terrain::Sand;
+        const auto mergeTarget = dir.filePath("merged");
+        const auto edits = mergeAnvil(mergedTerrain, minecraft, mergeTarget);
+        require(edits.changedChunks == 1 && edits.changedRegions == 1, "merge edits only a single chunk");
+        const auto afterMerge = importAnvil(mergeTarget);
+        require(afterMerge.at({18, 20}).height == 72 && afterMerge.at({18, 20}).terrain == Terrain::Sand,
+                "merged terrain round trip");
+        require(importAnvil(minecraft).at({18, 20}).height != 72, "merge preserves source world");
+        Document protectedTerrain;
+        protectedTerrain.replace(mergedTerrain);
+        protectedTerrain.applyBrush({.tool = Tool::Layer, .shape = BrushShape::Square, .radius = 1, .layer = Layer::ReadOnly}, {20, 20});
+        const auto readOnlyTarget = dir.filePath("read-only-merge");
+        require(mergeAnvil(protectedTerrain.project(), minecraft, readOnlyTarget).changedChunks == 0 &&
+                importAnvil(readOnlyTarget).at({18, 20}).height != 72, "merge preserves read-only chunks");
+        QFile oldRegion(QDir(minecraft).filePath("region/r.-1.-1.mca"));
+        QFile newRegion(QDir(mergeTarget).filePath("region/r.-1.-1.mca"));
+        require(oldRegion.open(QIODevice::ReadOnly) && newRegion.open(QIODevice::ReadOnly) &&
+                oldRegion.readAll() == newRegion.readAll(), "merge preserves untouched region bytes");
+        bool cancelled = false;
+        const auto cancelPath = dir.filePath("cancelled");
+        try { exportAnvil(world, cancelPath, {}, [](int) { return false; }); }
+        catch (const std::runtime_error &) { cancelled = true; }
+        require(cancelled && !QFileInfo::exists(cancelPath), "cancelled export leaves no partial save");
+        if (argc > 1) {
+            const auto olderPreset = QDir(QString::fromLocal8Bit(argv[1])).filePath("Dirt_Grass_Sand_Gravel.terrain");
+            QFile normalized(dir.filePath("legacy.terrain"));
+            const auto legacy = readJavaTerrainPreset(olderPreset);
+            require(legacy.mode == CustomTerrain::Mode::Blobs && legacy.rows.size() == 4, "An older Java terrain preset imports");
+            writeJavaTerrainPreset(legacy, normalized.fileName());
+            require(normalized.open(QIODevice::ReadOnly) &&
+                    QCryptographicHash::hash(normalized.readAll(), QCryptographicHash::Sha256).toHex() ==
+                        "83f7db12b7c17c909f18374ca6e4de08c0ba050b594acb46981cb08546721bec",
+                    "The older preset matches the file rewritten by WorldPainter 2.27.1");
+            for (const auto *fixture : {"Generated World.world",
+                                        "test-v2.3.6-1.world"}) {
+                const auto loaded = readLegacyWorld(QDir(QString::fromLocal8Bit(argv[1])).filePath(fixture));
+                require(!loaded.world.cells.isEmpty() && loaded.world.bounds.width() >= 128,
+                        "Java WorldPainter fixture import");
+                const auto encoded = nbt::unzip(loaded.sourceBytes, 512 * 1024 * 1024);
+                const auto rewritten = java::write(java::read(encoded));
+                if (rewritten != encoded) {
+                    const auto difference = std::mismatch(encoded.cbegin(), encoded.cend(), rewritten.cbegin(), rewritten.cend());
+                    const auto position = difference.first - encoded.cbegin();
+                    std::cerr << fixture << " differs at byte " << position << " (" << encoded.size() << " versus "
+                              << rewritten.size() << " bytes)\n";
+                    std::cerr << "Java " << encoded.mid(std::max<qsizetype>(0, position - 48), 96).toHex(' ').constData()
+                              << "\nC++ " << rewritten.mid(std::max<qsizetype>(0, position - 48), 96).toHex(' ').constData() << '\n';
+                    throw std::runtime_error("Java object stream round trip");
+                }
+                Document imported;
+                imported.replace(loaded.project());
+                const auto nativePath = dir.filePath("imported.wpnative");
+                writeWorkspace(imported.project(), nativePath);
+                const auto reopened = readWorkspace(nativePath);
+                imported.replace(reopened);
+                require(imported.hasLegacySource() && imported.project().legacySource == loaded.sourceBytes,
+                        "native workspace preserves the original Java project bytes");
+                const auto cleanPath = dir.filePath("unchanged.world");
+                writeLegacyCopy(reopened.legacySource, reopened, cleanPath);
+                QFile clean(cleanPath);
+                require(clean.open(QIODevice::ReadOnly) && clean.readAll() == loaded.sourceBytes,
+                        "unchanged Java copy byte identity");
+                auto edited = reopened;
+                auto &surface = edited.dimensions[Overworld];
+                const auto point = surface.spawn;
+                auto &cell = surface.at(point);
+                cell.height = std::max(cell.height - 1, 0.0f);
+                cell.terrain = Terrain::Sand;
+                const auto modifiedPath = dir.filePath("edited.world");
+                writeLegacyCopy(reopened.legacySource, edited, modifiedPath);
+                const auto modified = readLegacyWorld(modifiedPath);
+                require(modified.world.at(point) == surface.at(point), "Java copy preserves edited columns");
+                if (argc > 3 && QString::fromLatin1(fixture).endsWith("Generated World.world")) {
+                    writeLegacyCopy(reopened.legacySource, edited, QString::fromLocal8Bit(argv[3]));
+                }
+            }
+        }
+        checkComplexJavaProject(dir.filePath("new-project.world"));
+        const auto newMaterials = dir.filePath("new-custom-terrain.world");
+        const auto updatedMaterials = dir.filePath("updated-custom-terrain.world");
+        checkCustomMaterialAuthoring(newMaterials, updatedMaterials);
+        for (const auto &[path, digest] : {
+                 std::pair{newMaterials, "1cea4fb0f432b4f1aede5d849613f42643db7da28d910f930c47b47893328c82"},
+                 {updatedMaterials, "3643934146e9e741db78666834ed0b00da724d19b4139b376242aedbc92cbbc3"}}) {
+            QFile file(path);
+            require(file.open(QIODevice::ReadOnly) &&
+                    QCryptographicHash::hash(file.readAll(), QCryptographicHash::Sha256).toHex() == digest,
+                    "Created or edited custom materials differ from the complete Java reference project");
+        }
+        QFile exactProject(dir.filePath("flat-reference.world"));
+        writeJavaProject(flatJavaProject(), exactProject.fileName(), 1700000000000LL);
+        require(exactProject.open(QIODevice::ReadOnly) &&
+                QCryptographicHash::hash(exactProject.readAll(), QCryptographicHash::Sha256).toHex() ==
+                    "daabca86048a96ededc70fab371292295c468cd7bc20f1ef7bb37f3502481a18",
+                "New flat Java project matches the complete Java reference file");
+        QFile paintedProject(dir.filePath("with-new-layers.world"));
+        addJavaProjectLayers(exactProject.fileName(), paintedProject.fileName());
+        for (const auto &[edit, digest] : {std::pair{"expand", "245b0fb9209dd61b4633b8720e6ec3fe571811d6480a7576aaba9bfbad006c66"},
+                                         {"replace", "b6fe6e77648fd8fd2492e25e6bd4c9b775bb6a1cc686609f51ea7b29a9ce5119"}}) {
+            QFile structural(dir.filePath(QString::fromLatin1(edit) + ".world"));
+            checkJavaTileEdit(exactProject.fileName(), structural.fileName(), QString::fromLatin1(edit));
+            require(structural.open(QIODevice::ReadOnly) &&
+                    QCryptographicHash::hash(structural.readAll(), QCryptographicHash::Sha256).toHex() == digest,
+                    "Java structural edit matches the WorldPainter 2.27.1 reference");
+        }
+        const auto cropped = dir.filePath("cropped.world");
+        checkJavaTileEdit(exactProject.fileName(), cropped, "crop");
+        checkJavaTileEdit(cropped, dir.filePath("reopened.world"), "reopen");
+        checkJavaTileEdit(exactProject.fileName(), dir.filePath("added-nether.world"), "nether");
+
+        const auto noiseSource = dir.filePath("noise-source.world");
+        const auto noiseResized = dir.filePath("noise-resized.world");
+        const auto initialNoise = generateUpstreamTerrain("Noise factory", QRect(0, 0, 1, 1), 123, {});
+        writeJavaProject(Project{{{Overworld, initialNoise}}}, noiseSource, 1700000000000LL);
+        checkJavaTileEdit(noiseSource, noiseResized, "expand-noise");
+        const auto actualNoise = readLegacyWorld(noiseResized).world;
+        const auto expectedNoise = generateUpstreamTerrain("Noise factory", QRect(-1, 0, 1, 1), 123, {});
+        for (int z = 0; z < 128; ++z) {
+            for (int x = -128; x < 0; ++x) {
+                const auto &actual = actualNoise.at({x, z});
+                const auto &expected = expectedNoise.at({x, z});
+                require(actual.rawHeight() == expected.rawHeight() && actual.water == expected.water &&
+                        actual.terrain == expected.terrain && actual.layers == expected.layers,
+                        "The imported factory recreates every column of the newly generated tile");
+            }
+        }
+        struct AuthoredReference { QString kind; const char *createdHash; const char *resizedHash; };
+        for (const auto &[kind, createdHash, resizedHash] : {
+                 AuthoredReference{"flat", "a1f2dc2fb63032d76bfc8de0b5a0ade271491926d6e2f6d32cd9b3b8217bbd53",
+                                   "9d628907496c0d412c127a468c4fc0380a08c31fe1e2d878545e209bb5bb92c6"},
+                 AuthoredReference{"noise", "0d7edbe649d4e494f2fbd96667678809ba970e609e377c3ad153054fed99a376",
+                                   "10b8524adf805c62870feb53992d90040fd4465da2cfc1a64509352bde99d136"}}) {
+            const auto createdPath = dir.filePath("authored-" + kind + ".world");
+            const auto resizedPath = dir.filePath("authored-" + kind + "-resized.world");
+            checkAuthoredTileFactory(kind, createdPath, resizedPath);
+            for (const auto &[path, digest] : {std::pair{createdPath, createdHash}, {resizedPath, resizedHash}}) {
+                QFile file(path);
+                require(file.open(QIODevice::ReadOnly) &&
+                        QCryptographicHash::hash(file.readAll(), QCryptographicHash::Sha256).toHex() == digest,
+                        "Authored Java factory project matches the WorldPainter 2.27.1 reference");
+            }
+        }
+        require(paintedProject.open(QIODevice::ReadOnly) &&
+                QCryptographicHash::hash(paintedProject.readAll(), QCryptographicHash::Sha256).toHex() ==
+                    "29fa51b2b4c3b1d8df5b7987400882c434d518c798d9a50c6d78036bc636a3d3",
+                "Java project with added layers matches the complete Java reference file");
+        if (argc > 2) { exportAnvil(world, QString::fromLocal8Bit(argv[2])); }
+        std::cout << "Terrain editing, file workflows, and Java project imports passed.\n";
+    } catch (const std::exception &error) {
+        std::cerr << error.what() << '\n';
+        return 1;
+    }
+}
