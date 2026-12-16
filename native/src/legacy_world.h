@@ -15,6 +15,7 @@ struct LegacyImport {
 };
 
 LegacyImport readLegacyWorld(const QString &path);
+bool legacyTerrainDependency(QByteArrayView source, Terrain slot, const QList<DimensionKey> &editableDimensions);
 bool fillLegacyFactoryTerrain(QByteArrayView source, DimensionKey key, World &world, QRect retained);
 void writeLegacyCopy(QByteArrayView source, const World &world, const QString &path);
 void writeLegacyCopy(QByteArrayView source, const Project &project, const QString &path);

@@ -4,12 +4,18 @@
 #include "theme.h"
 
 #include <QApplication>
+#include <QAction>
+#include <QDialog>
+#include <QDialogButtonBox>
 #include <QDragEnterEvent>
 #include <QDropEvent>
 #include <QMimeData>
+#include <QLineEdit>
 #include <QPushButton>
 #include <QTest>
 #include <QTemporaryDir>
+#include <QTimer>
+#include <QTableWidget>
 #include <QToolButton>
 
 namespace {
@@ -19,6 +25,7 @@ private slots:
     void paintUndoAndOpenMcp();
     void referenceImage();
     void dropProject();
+    void authorCustomTerrain();
 };
 
 void DesktopChecks::paintUndoAndOpenMcp() {
@@ -115,6 +122,57 @@ void DesktopChecks::dropProject() {
     QCoreApplication::sendEvent(&editor, &drop);
     QVERIFY(drop.isAccepted());
     QCOMPARE(editor.findChild<Document *>()->world().name, QStringLiteral("Dropped map"));
+}
+
+void DesktopChecks::authorCustomTerrain() {
+    using namespace wp;
+    Editor editor;
+    editor.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&editor));
+    auto *action = editor.findChild<QAction *>("CustomTerrainAction");
+    auto *document = editor.findChild<Document *>();
+    auto *canvas = editor.findChild<Canvas *>();
+    QVERIFY(action && document && canvas);
+
+    QTimer watchdog;
+    watchdog.setSingleShot(true);
+    connect(&watchdog, &QTimer::timeout, &editor, [] {
+        while (auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget())) { dialog->reject(); }
+    });
+    watchdog.start(3000);
+    QTimer::singleShot(0, &editor, [&] {
+        auto *picker = editor.findChild<QDialog *>("CustomTerrainPicker");
+        QVERIFY(picker);
+        picker->accept();
+        QTimer::singleShot(0, &editor, [&] {
+            auto *dialog = editor.findChild<QDialog *>("CustomTerrainDialog");
+            QVERIFY(dialog);
+            dialog->findChild<QLineEdit *>("CustomTerrainName")->setText("Timber");
+            auto *rows = dialog->findChild<QTableWidget *>("CustomTerrainRows");
+            rows->item(0, 0)->setText("minecraft:oak_log");
+            rows->item(0, 1)->setText("axis=x");
+            dialog->findChild<QDialogButtonBox *>()->button(QDialogButtonBox::Save)->click();
+        });
+    });
+    action->trigger();
+    const auto slot = Terrain::CustomFirst;
+    QCOMPARE(document->world().terrainName(slot), QStringLiteral("Timber"));
+    QCOMPARE(document->world().customTerrain.value(slot).rows.front().material.properties.value("axis"), QStringLiteral("x"));
+    QCOMPARE(canvas->brush().tool, Tool::Paint);
+    QCOMPARE(canvas->brush().terrain, slot);
+    const auto point = document->world().spawn;
+    auto brush = canvas->brush();
+    brush.shape = BrushShape::Square;
+    brush.radius = 1;
+    brush.strength = 100;
+    document->applyBrush(brush, point);
+    QCOMPARE(document->world().at(point).terrain, slot);
+    QVERIFY(document->usesTerrain(slot));
+    document->history().undo();
+    document->history().undo();
+    QVERIFY(!document->world().customTerrain.contains(slot));
+    document->history().redo();
+    QCOMPARE(document->world().terrainName(slot), QStringLiteral("Timber"));
 }
 } // namespace
 

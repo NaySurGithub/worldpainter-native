@@ -13,6 +13,7 @@
 #include <cmath>
 #include <set>
 #include <stdexcept>
+#include <tuple>
 
 namespace wp {
 namespace {
@@ -119,7 +120,9 @@ Biome convertBiome(int value, bool &converted) {
     }
 }
 
-static TerrainMaterial decodeMaterial(const Object &material) {
+} // namespace
+
+TerrainMaterial readJavaMaterial(const java::Object &material) {
     const int block = material.number("blockType", -1), data = material.number("data");
     const auto *identity = material.get("identity");
     const auto *id = identity ? identity->get("name") : material.get("name");
@@ -144,6 +147,8 @@ static TerrainMaterial decodeMaterial(const Object &material) {
     return result;
 }
 
+namespace {
+
 static QMap<Terrain, CustomTerrain> customTerrain(const Object &root, bool &converted) {
     const auto *mixed = root.get("mixedMaterials");
     const auto *legacy = root.get("customMaterials");
@@ -155,6 +160,12 @@ static QMap<Terrain, CustomTerrain> customTerrain(const Object &root, bool &conv
             const auto *rows = definition->get("rows");
             if (!rows) { converted = true; continue; }
             if (const auto *name = definition->get("name")) { terrain.name = name->text; }
+            if (const auto *id = definition->get("id")) {
+                QByteArray bytes(16, Qt::Uninitialized);
+                qToBigEndian(id->number("mostSigBits"), bytes.data());
+                qToBigEndian(id->number("leastSigBits"), bytes.data() + 8);
+                terrain.identity = QUuid::fromRfc4122(bytes);
+            }
             if (const auto *mode = definition->get("mode")) {
                 if (mode->text == "NOISE") { terrain.mode = CustomTerrain::Mode::Noise; }
                 else if (mode->text == "BLOBS") { terrain.mode = CustomTerrain::Mode::Blobs; }
@@ -176,16 +187,16 @@ static QMap<Terrain, CustomTerrain> customTerrain(const Object &root, bool &conv
             terrain.zSlope = std::bit_cast<double>(quint64(definition->number("layerYSlope")));
             if (const auto *variation = definition->get("variation")) {
                 terrain.variation = CustomTerrain::Variation{int(variation->number("range")), int(variation->number("roughness")),
-                    std::bit_cast<float>(quint32(variation->number("scale", 0x3f800000)))};
+                    std::bit_cast<float>(quint32(variation->number("scale", 0x3f800000))), variation->number("seed")};
             }
             for (const auto *row : rows->children) {
                 const auto *material = row ? row->get("material") : nullptr;
                 if (!material) { terrain.rows.clear(); break; }
-                terrain.rows.append({decodeMaterial(*material), int(row->number("occurrence")),
+                terrain.rows.append({readJavaMaterial(*material), int(row->number("occurrence")),
                     std::bit_cast<float>(quint32(row->number("scale", 0x3f800000)))});
             }
         } else if (legacy && i < std::ssize(legacy->children) && legacy->children[i]) {
-            terrain.rows.append({decodeMaterial(*legacy->children[i])});
+            terrain.rows.append({readJavaMaterial(*legacy->children[i])});
         } else {
             continue;
         }
@@ -573,14 +584,68 @@ static bool hasTileData(const World &world, QRect bounds) {
     return false;
 }
 
+static bool usesCustomTerrain(const java::Stream &stream, const Object &root, Terrain slot,
+                              const QList<DimensionKey> &editableDimensions) {
+    const auto name = javaTerrainName(slot);
+    const auto reference = [&](const Object *value) {
+        return value && value->is("org.pepsoft.worldpainter.Terrain") && value->text == name;
+    };
+    for (const auto &object : stream.objects) {
+        const auto *table = object->get("terrainRangesTable");
+        if (reference(object->get("terrain")) ||
+            (table && std::any_of(table->children.cbegin(), table->children.cend(), reference))) { return true; }
+    }
+    const auto dimensions = findDimensions(root);
+    for (auto it = dimensions.cbegin(); it != dimensions.cend(); ++it) {
+        if (editableDimensions.contains(it.key())) { continue; }
+        if (reference(it.value()->get("subsurfaceMaterial"))) { return true; }
+        if (const auto *tiles = it.value()->get("tiles")) {
+            for (const auto *tile : tiles->children) {
+                if (tile && tile->is("org.pepsoft.worldpainter.Tile") &&
+                    array(*tile, "terrain").contains(char(javaTerrainId(slot)))) { return true; }
+            }
+        }
+    }
+    return false;
+}
+
+bool legacyTerrainDependency(QByteArrayView source, Terrain slot, const QList<DimensionKey> &editableDimensions) {
+    const auto stream = java::read(nbt::unzip(source, 512 * 1024 * 1024));
+    return usesCustomTerrain(stream, *findWorld(stream), slot, editableDimensions);
+}
+
 void writeLegacyCopy(QByteArrayView source, const Project &project, const QString &path) {
     const auto stream = java::read(nbt::unzip(source, 512 * 1024 * 1024));
     const auto *root = findWorld(stream);
     const auto dimensions = findDimensions(*root);
     require(project.dimensions.contains(Overworld), "The Java project needs an Overworld detail dimension.");
+    const auto &definitions = project.dimensions.constFind(Overworld)->customTerrain;
+    bool converted = false;
+    const auto initialMaterials = customTerrain(*root, converted);
+    std::vector<JavaCustomTerrainEdit> materialEdits;
+    for (int i = int(Terrain::CustomFirst); i < int(Terrain::Count); ++i) {
+        const auto slot = Terrain(i);
+        const auto before = initialMaterials.constFind(slot);
+        const auto after = definitions.constFind(slot);
+        if (after != definitions.cend()) {
+            auto material = *after;
+            if (material.identity.isNull() && before != initialMaterials.cend()) { material.identity = before->identity; }
+            if (before == initialMaterials.cend()) {
+                const auto *raw = root->get("mixedMaterials");
+                const auto index = std::size_t(i - int(Terrain::CustomFirst));
+                require(!raw || index >= raw->children.size() || !raw->children[index],
+                        "A Java custom terrain definition the editor could not read already uses this slot.");
+            }
+            if (before == initialMaterials.cend() || material != *before) { materialEdits.push_back({slot, std::move(material)}); }
+        } else if (before != initialMaterials.cend()) {
+            require(!usesCustomTerrain(stream, *root, slot, project.dimensions.keys()),
+                    "This custom terrain is still used by a Java layer, tile factory, or unedited dimension.");
+            materialEdits.push_back({slot, std::nullopt});
+        }
+    }
     QSaveFile file(path);
     if (!file.open(QIODevice::WriteOnly)) { throw std::runtime_error(file.errorString().toStdString()); }
-    bool altered = false;
+    bool altered = !materialEdits.empty();
     auto data = stream.bytes;
     auto *writable = data.data();
     const auto offsetOf = [&](QByteArrayView array, const char *description, qsizetype offset, qsizetype size) {
@@ -590,9 +655,11 @@ void writeLegacyCopy(QByteArrayView source, const Project &project, const QStrin
     std::vector<DeferredLayer> deferred;
     std::vector<DeferredTileMap> deferredMaps;
     std::vector<JavaNewDimension> newDimensions;
+    std::vector<std::tuple<DimensionKey, const SurfaceSettings *, bool>> layerEdits;
     for (auto it = project.dimensions.cbegin(); it != project.dimensions.cend(); ++it) {
         const auto key = it.key();
         const auto &world = it.value();
+        require(world.customTerrain == definitions, "Java projects use the same custom terrain definitions in every dimension.");
         require(!world.bounds.isEmpty() && world.bounds.width() <= MaxExtent && world.bounds.height() <= MaxExtent &&
                 world.cells.size() == qsizetype(world.bounds.width()) * world.bounds.height(),
                 "The edited Java dimension has invalid terrain bounds.");
@@ -604,13 +671,24 @@ void writeLegacyCopy(QByteArrayView source, const Project &project, const QStrin
         }
         const auto surface = surfaceOf(*root, key, dimensions.value(key));
         const auto initial = decode(surface).world;
+        auto unchangedSettings = world.surfaceSettings;
+        if (world.surfaceSettings && initial.surfaceSettings) {
+            const auto &before = *initial.surfaceSettings;
+            unchangedSettings->subsurface = before.subsurface;
+            unchangedSettings->topLayersFollowTerrain = before.topLayersFollowTerrain;
+            unchangedSettings->subsurfaceLayersFollowTerrain = before.subsurfaceLayersFollowTerrain;
+            if (unchangedSettings != world.surfaceSettings) {
+                layerEdits.emplace_back(key, &*world.surfaceSettings, world.surfaceSettings->subsurface != before.subsurface);
+                altered = true;
+            }
+        }
         require(world.seed == initial.seed && world.seaLevel == initial.seaLevel &&
-                world.name == initial.name && world.surfaceSettings == initial.surfaceSettings &&
+                world.name == initial.name && unchangedSettings == initial.surfaceSettings &&
                 world.heightMapBase == initial.heightMapBase && world.cavernSettings == initial.cavernSettings &&
                 world.chasmSettings == initial.chasmSettings && world.caveSettings == initial.caveSettings &&
                 world.ceilingHeight == initial.ceilingHeight && world.flatFactoryHeight == initial.flatFactoryHeight &&
                 world.frostSettings == initial.frostSettings && world.overlays == initial.overlays &&
-                world.showOverlays == initial.showOverlays && world.edges == initial.edges && world.customTerrain == initial.customTerrain,
+                world.showOverlays == initial.showOverlays && world.edges == initial.edges,
                 "Changed generator settings, borders, reference images or name cannot be written to this Java dimension yet.");
         if (world.bounds == initial.bounds && world.cells == initial.cells && world.spawn == initial.spawn) { continue; }
         altered = true;
@@ -783,7 +861,7 @@ void writeLegacyCopy(QByteArrayView source, const Project &project, const QStrin
         }
         if (removedTiles || !addedTiles.empty()) { deferredMaps.push_back({key, &world, std::move(addedTiles)}); }
     }
-    if (!deferred.empty() || !deferredMaps.empty() || !newDimensions.empty()) {
+    if (!deferred.empty() || !deferredMaps.empty() || !newDimensions.empty() || !materialEdits.empty() || !layerEdits.empty()) {
         auto graph = java::read(std::move(data));
         const auto *structuralRoot = findWorld(graph);
         const auto structuralDimensions = findDimensions(*structuralRoot);
@@ -801,7 +879,11 @@ void writeLegacyCopy(QByteArrayView source, const Project &project, const QStrin
         for (auto &edit : deferredMaps) {
             tileMaps.push_back({structuralDimensions.value(edit.dimension), edit.world, std::move(edit.addedTiles)});
         }
-        patchJavaProject(graph, *structuralRoot, std::move(updates), tileMaps, newDimensions);
+        std::vector<JavaTerrainLayerEdit> terrainLayers;
+        for (const auto &[key, settings, subsurface] : layerEdits) {
+            terrainLayers.push_back({structuralDimensions.value(key), settings, subsurface});
+        }
+        patchJavaProject(graph, *structuralRoot, std::move(updates), tileMaps, newDimensions, materialEdits, terrainLayers);
         data = java::write(graph);
     }
     const auto compressed = altered ? nbt::zip(data, true) : QByteArray{};

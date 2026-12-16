@@ -71,6 +71,8 @@ private:
     void resizeWorld();
     void editDimensionEdges();
     void editUndergroundBiome();
+    void manageCustomTerrain();
+    void editTerrainLayers();
     void openMcp();
     void openRelief();
     void manageOverlays();

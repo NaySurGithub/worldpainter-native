@@ -19,6 +19,8 @@ import org.pepsoft.worldpainter.DefaultPlugin;
 import org.pepsoft.worldpainter.Dimension;
 import org.pepsoft.worldpainter.Generator;
 import org.pepsoft.worldpainter.HeightMapTileFactory;
+import org.pepsoft.worldpainter.MixedMaterial;
+import org.pepsoft.worldpainter.NoiseSettings;
 import org.pepsoft.worldpainter.Overlay;
 import org.pepsoft.worldpainter.Terrain;
 import org.pepsoft.worldpainter.TileFactoryFactory;
@@ -95,6 +97,53 @@ public final class ProjectReference {
         write(source, world, null);
         dimension.addTile(dimension.getTileFactory().createTile(-1, 0));
         write(resized, world, null);
+    }
+
+    private static void authorMaterials(String original, String edited) throws Exception {
+        final var world = flatWorld("Created in C++ 🌍");
+        final var surface = world.getDimension(Dimension.Anchor.NORMAL_DETAIL);
+        surface.setLayerSettings(Resources.INSTANCE, null);
+        final var variation = new NoiseSettings();
+        variation.setSeed(27);
+        variation.setRange(3);
+        variation.setRoughness(2);
+        variation.setScale(0.875f);
+        final var mixes = new MixedMaterial[]{
+                new MixedMaterial("Oak rail", new MixedMaterial.Row(Material.get("minecraft:oak_log", "axis", "x"), 3, 1),
+                        2, 0x997755),
+                new MixedMaterial("Silt layers", new MixedMaterial.Row[]{
+                        new MixedMaterial.Row(Material.STONE, 4, 1),
+                        new MixedMaterial.Row(Material.get("minecraft:orange_terracotta"), 2, 1)}, -1, null,
+                        variation, 0.125, -0.0625, true),
+                new MixedMaterial("Stony veins", new MixedMaterial.Row[]{
+                        new MixedMaterial.Row(Material.STONE, 8, 1), new MixedMaterial.Row(Material.GRAVEL, 2, 0.75f)},
+                        -1, null, 1.25f),
+                new MixedMaterial("Loose fill", new MixedMaterial.Row[]{
+                        new MixedMaterial.Row(Material.DIRT, 7, 1), new MixedMaterial.Row(Material.GRAVEL, 3, 1)}, -1, null)
+        };
+        final var id = MixedMaterial.class.getDeclaredField("id");
+        id.setAccessible(true);
+        for (int i = 0; i < mixes.length; i++) {
+            id.set(mixes[i], new UUID(0x456789abcd124000L, 0x8100000000000000L + i));
+            world.setMixedMaterial(i, mixes[i]);
+        }
+        surface.setSubsurfaceMaterial(Terrain.CUSTOM_2);
+        surface.setTopLayerAnchor(Dimension.LayerAnchor.TERRAIN);
+        surface.setSubsurfaceLayerAnchor(Dimension.LayerAnchor.TERRAIN);
+        surface.getTile(0, 0).setTerrain(12, 14, Terrain.CUSTOM_1);
+        write(original, world, null);
+
+        final var replacement = MixedMaterial.create("Pressed sand", Material.SANDSTONE);
+        id.set(replacement, new UUID(0x456789abcd124000L, 0x8100000000000005L));
+        world.setMixedMaterial(5, replacement);
+        world.setMixedMaterial(3, null);
+        final var name = MixedMaterial.class.getDeclaredField("name");
+        name.setAccessible(true);
+        name.set(mixes[0], "Weathered oak");
+        surface.setSubsurfaceMaterial(Terrain.CUSTOM_6);
+        surface.setTopLayerAnchor(Dimension.LayerAnchor.BEDROCK);
+        surface.getTile(0, 0).setTerrain(13, 14, Terrain.CUSTOM_6);
+        write(edited, world, null);
     }
 
     private static void checkAuthoredFactory(String source, String resized) throws Exception {
@@ -201,6 +250,12 @@ public final class ProjectReference {
         types.put("borders", Dimension.Border.values());
         types.put("walls", Dimension.WallType.values());
         types.put("roles", Dimension.Role.values());
+        types.put("layerAnchors", Dimension.LayerAnchor.values());
+        types.put("materialModes", MixedMaterial.Mode.values());
+        final var grain = Material.get("minecraft:oak_log", "axis", "x");
+        types.put("customMaterial", new MixedMaterial("Schema mix", new MixedMaterial.Row[]{
+                new MixedMaterial.Row(grain, 2, 1), new MixedMaterial.Row(Material.STONE, 3, 1)
+        }, -1, 0x654321, new NoiseSettings(), 0, 0, false));
         types.put("generators", Generator.values());
         types.put("netherGenerator", new SeededGenerator(Generator.NETHER, SEED));
         types.put("endGenerator", new SeededGenerator(Generator.END, SEED));
@@ -229,6 +284,7 @@ public final class ProjectReference {
             case "factory-resize" -> writeFactoryResize(args[1], args[2], args[3]);
             case "authored-factory" -> writeAuthoredFactory(args[1], args[2], args[3]);
             case "check-authored-factory" -> checkAuthoredFactory(args[1], args[2]);
+            case "authored-materials" -> authorMaterials(args[1], args[2]);
             case "layers" -> {
                 final var world = flatWorld("Created in C++ 🌍");
                 final var surface = world.getDimension(Dimension.Anchor.NORMAL_DETAIL);

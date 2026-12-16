@@ -8,6 +8,8 @@ bool validCustomTerrain(const CustomTerrain &terrain);
 QByteArray encodeCustomTerrain(const QMap<Terrain, CustomTerrain> &terrain);
 QMap<Terrain, CustomTerrain> decodeCustomTerrain(QByteArrayView bytes);
 TerrainMaterial legacyTerrainMaterial(int blockType, int data);
+TerrainMaterial resolveTerrainMaterial(QString id, QMap<QString, QString> properties);
+float perlinThreshold(float promillage);
 
 struct TerrainMaterialInfo {
     int opacity = 15;

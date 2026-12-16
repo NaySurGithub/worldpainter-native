@@ -9,6 +9,7 @@
 #include <QRect>
 #include <QString>
 #include <QUndoStack>
+#include <QUuid>
 #include <QVector>
 #include <compare>
 #include <limits>
@@ -136,6 +137,7 @@ struct CustomTerrain {
         int range = 0;
         int roughness = 0;
         float scale = 1;
+        qint64 seed = 0;
         bool operator==(const Variation &) const = default;
     };
     QString name;
@@ -148,6 +150,7 @@ struct CustomTerrain {
     double xSlope = 0;
     double zSlope = 0;
     std::optional<Variation> variation;
+    QUuid identity;
     bool operator==(const CustomTerrain &) const = default;
 };
 
@@ -298,6 +301,9 @@ public:
     void setOverlays(QVector<MapOverlay> overlays, bool visible);
     void setDimensionEdges(DimensionEdges edges);
     void setUndergroundBiome(std::optional<Biome> biome);
+    void setTerrainLayers(std::optional<Terrain> subsurface, bool topFollowsTerrain, bool subsurfaceFollowsTerrain);
+    void setCustomTerrain(Terrain slot, std::optional<CustomTerrain> definition);
+    bool usesTerrain(Terrain terrain) const;
     void setSelection(bool selected);
     QRect selectionBounds() const;
     void copySelection(QPoint destination, const SelectionCopy &options = {});
@@ -308,6 +314,7 @@ signals:
     void spawnChanged();
     void dimensionsChanged();
     void overlaysChanged();
+    void customTerrainChanged();
 
 private:
     friend class StrokeCommand;
@@ -316,7 +323,8 @@ private:
     friend class AddDimensionCommand;
     friend class OverlayCommand;
     friend class DimensionEdgesCommand;
-    friend class UndergroundBiomeCommand;
+    friend class SurfaceSettingsCommand;
+    friend class CustomTerrainCommand;
     friend class SelectionCommand;
     void applyStamp(QPointF point);
     float filterStrength(QPoint point, float strength) const;

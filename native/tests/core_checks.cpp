@@ -1,4 +1,5 @@
 #include "anvil.h"
+#include "custom_terrain.h"
 #include "java_project.h"
 #include "java_serialization.h"
 #include "legacy_world.h"
@@ -238,6 +239,48 @@ void exportCustomTerrain(const QString &source, const QString &destination, wp::
         .edition = edition, .layout = ExportSettings::Layout::WorldPainter, .subsurface = ExportSettings::Subsurface::Project,
         .starterChest = true, .clockMillis = 1700000000000LL});
 }
+
+void checkCustomMaterialAuthoring(const QString &original, const QString &edited) {
+    using namespace wp;
+    const auto slot = [](int offset) { return Terrain(int(Terrain::CustomFirst) + offset); };
+    const auto identity = [](int offset) { return QUuid(0x456789ab, 0xcd12, 0x4000, 0x81, 0, 0, 0, 0, 0, 0, offset); };
+    const auto stone = legacyTerrainMaterial(1, 0);
+    const auto gravel = legacyTerrainMaterial(13, 0);
+    Document document;
+    document.replace(flatJavaProject());
+    document.setCustomTerrain(slot(0), CustomTerrain{.name = "Oak rail", .rows = {{legacyTerrainMaterial(17, 4), 3, 1}},
+        .biome = Biome::Desert, .color = 0x997755, .identity = identity(0)});
+    document.setCustomTerrain(slot(1), CustomTerrain{.name = "Silt layers", .mode = CustomTerrain::Mode::Layered,
+        .rows = {{stone, 4, 1}, {legacyTerrainMaterial(159, 1), 2, 1}}, .repeat = true, .xSlope = 0.125, .zSlope = -0.0625,
+        .variation = CustomTerrain::Variation{3, 2, 0.875f, 27}, .identity = identity(1)});
+    document.setCustomTerrain(slot(2), CustomTerrain{.name = "Stony veins", .mode = CustomTerrain::Mode::Blobs,
+        .rows = {{stone, 8, 1}, {gravel, 2, 0.75f}}, .scale = 1.25f, .identity = identity(2)});
+    document.setCustomTerrain(slot(3), CustomTerrain{.name = "Loose fill", .mode = CustomTerrain::Mode::Noise,
+        .rows = {{legacyTerrainMaterial(3, 0), 7, 1}, {gravel, 3, 1}}, .identity = identity(3)});
+    document.setTerrainLayers(slot(1), true, true);
+    auto native = document.project();
+    native.dimensions[Overworld].at({12, 14}).terrain = slot(0);
+    writeJavaProject(native, original, 1700000000000LL);
+    const auto read = readLegacyWorld(original);
+    require(read.world.customTerrain == native.dimensions.constFind(Overworld)->customTerrain, "Authored Java mixes round trip");
+    require(read.world.surfaceSettings->subsurface == slot(1) && read.world.surfaceSettings->topLayersFollowTerrain &&
+            read.world.surfaceSettings->subsurfaceLayersFollowTerrain && read.world.at({12, 14}).terrain == slot(0),
+            "Authored Java material assignments round trip");
+    document.replace(read.project());
+    document.setCustomTerrain(slot(5), CustomTerrain{.name = "Pressed sand", .rows = {{legacyTerrainMaterial(24, 0), 3, 1}},
+        .identity = identity(5)});
+    document.setCustomTerrain(slot(3), std::nullopt);
+    auto renamed = document.world().customTerrain.value(slot(0));
+    renamed.name = "Weathered oak";
+    document.setCustomTerrain(slot(0), renamed);
+    document.setTerrainLayers(slot(5), false, true);
+    native = document.project();
+    native.dimensions[Overworld].at({13, 14}).terrain = slot(5);
+    writeLegacyCopy(read.sourceBytes, native, edited);
+    const auto restored = readLegacyWorld(edited).world;
+    require(restored.customTerrain == document.world().customTerrain && restored.surfaceSettings == document.world().surfaceSettings &&
+            restored.at({13, 14}).terrain == slot(5), "Edited Java material identities, assignments, and mixes round trip");
+}
 }
 
 int main(int argc, char **argv) {
@@ -245,6 +288,17 @@ int main(int argc, char **argv) {
     try {
         using namespace wp;
         const auto arguments = app.arguments();
+        if (arguments.size() >= 4 && arguments[1] == "--author-custom-terrain") {
+            checkCustomMaterialAuthoring(arguments[2], arguments[3]);
+            if (arguments.size() == 6) {
+                for (int i = 2; i < 4; ++i) {
+                    QFile created(arguments[i]), expected(arguments[i + 2]);
+                    require(created.open(QIODevice::ReadOnly) && expected.open(QIODevice::ReadOnly) &&
+                            created.readAll() == expected.readAll(), "Authored custom terrain differs from the Java reference");
+                }
+            }
+            return 0;
+        }
         if (arguments.size() == 5 && arguments[1] == "--export-custom-terrain") {
             exportCustomTerrain(arguments[2], arguments[3],
                 arguments[4] == "1.12" ? ExportSettings::Edition::Java112 : ExportSettings::Edition::Java12111);
@@ -546,6 +600,17 @@ int main(int argc, char **argv) {
             }
         }
         checkComplexJavaProject(dir.filePath("new-project.world"));
+        const auto newMaterials = dir.filePath("new-custom-terrain.world");
+        const auto updatedMaterials = dir.filePath("updated-custom-terrain.world");
+        checkCustomMaterialAuthoring(newMaterials, updatedMaterials);
+        for (const auto &[path, digest] : {
+                 std::pair{newMaterials, "1cea4fb0f432b4f1aede5d849613f42643db7da28d910f930c47b47893328c82"},
+                 {updatedMaterials, "3643934146e9e741db78666834ed0b00da724d19b4139b376242aedbc92cbbc3"}}) {
+            QFile file(path);
+            require(file.open(QIODevice::ReadOnly) &&
+                    QCryptographicHash::hash(file.readAll(), QCryptographicHash::Sha256).toHex() == digest,
+                    "Created or edited custom materials differ from the complete Java reference project");
+        }
         QFile exactProject(dir.filePath("flat-reference.world"));
         writeJavaProject(flatJavaProject(), exactProject.fileName(), 1700000000000LL);
         require(exactProject.open(QIODevice::ReadOnly) &&

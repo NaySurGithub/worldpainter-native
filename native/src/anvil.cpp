@@ -353,17 +353,6 @@ Block columnBlock(const Cell &cell, int ground, int y, int minimumY, bool bottom
     return Block::Air;
 }
 
-float resourceThreshold(float promillage) {
-    static constexpr float lookup[]{
-#include "data/noise_thresholds.inc"
-    };
-    static_assert(std::size(lookup) == 10001);
-    const float scaled = promillage * 10;
-    const int lower = int(scaled);
-    if (scaled == lower) { return lookup[lower]; }
-    return lookup[lower] + (lookup[lower + 1] - lookup[lower]) * (scaled - lower);
-}
-
 class CustomTerrainPattern {
 public:
     CustomTerrainPattern(const CustomTerrain &terrain, BlockCatalog &catalog, qint64 seed)
@@ -384,7 +373,7 @@ public:
                 const auto share = rows[i].occurrence * 1000.0f / total_;
                 cumulative += share * (1000 - cumulative) / 1000;
                 blobs_.push_back({PerlinNoise(qint64(quint64(seed) + i + 1)), rows[i].scale * terrain.scale,
-                                  resourceThreshold(std::min(cumulative, 1000.0f))});
+                                  perlinThreshold(std::min(cumulative, 1000.0f))});
             }
         } else if (terrain.mode == CustomTerrain::Mode::Layered && terrain.variation) {
             layerNoise_.emplace(qint64(quint64(seed) + 55904327));
@@ -472,7 +461,7 @@ public:
                     block == Block::Dirt || block == Block::Gravel ? 16.411f : 4.099f,
                     PerlinNoise(qint64(quint64(settings_->terrainSeed) + quint64(deposit.seedOffset))), {}});
                 for (int level = 0; level < 16; ++level) {
-                    active.chances[level] = resourceThreshold(std::min(deposit.chance * level / 8.0f, 1000.0f));
+                    active.chances[level] = perlinThreshold(std::min(deposit.chance * level / 8.0f, 1000.0f));
                 }
                 break;
             }
@@ -499,7 +488,7 @@ public:
     Block stoneMix(QPoint point, int y) const {
         const bool deep = !(y >= 0 || (y >= -4 && y >= -stoneRandom_.nextInt(5)));
         const float x = point.x() / 16.411f, z = point.y() / 16.411f, height = y / 16.411f;
-        static const float threshold = resourceThreshold(45);
+        static const float threshold = perlinThreshold(45);
         if (granite_.sample(x, z, height) > threshold) { return deep ? Block::Tuff : Block::Granite; }
         if (diorite_.sample(x, z, height) > threshold) { return deep ? Block::DeepslateX : Block::Diorite; }
         if (andesite_.sample(x, z, height) > threshold) { return deep ? Block::DeepslateZ : Block::Andesite; }
@@ -1424,9 +1413,9 @@ public:
     }
 
     Block beach(QPoint point, int y) const {
-        static const float clayThreshold = resourceThreshold(40);
-        static const float sandThreshold = resourceThreshold(400) * 1.5f;
-        static const float gravelThreshold = resourceThreshold(200) * 1.5f;
+        static const float clayThreshold = perlinThreshold(40);
+        static const float sandThreshold = perlinThreshold(400) * 1.5f;
+        static const float gravelThreshold = perlinThreshold(200) * 1.5f;
         const float x = point.x() / 16.411f, z = point.y() / 16.411f, height = y / 16.411f;
         if (clay_.sample(x, z, height) >= clayThreshold) { return Block::Clay; }
         const float sand = sand_.sample(point.x() / 131.101f, point.y() / 131.101f, height) + sand_.sample(x, z, height) / 2;

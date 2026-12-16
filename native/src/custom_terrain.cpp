@@ -61,6 +61,20 @@ struct MaterialRow {
     TerrainMaterialInfo info;
 };
 
+const QMap<int, TerrainMaterial> &legacyMaterials() {
+    static const auto materials = [] {
+        QMap<int, TerrainMaterial> result;
+        const auto records = QJsonDocument::fromJson(readData("legacy-mc-blocks.json")).array();
+        for (const auto element : records) {
+            if (!element.isObject()) { continue; }
+            auto material = materialFromJson(element.toObject());
+            result.insert(material.blockType * 16 + material.blockData, std::move(material));
+        }
+        return result;
+    }();
+    return materials;
+}
+
 } // namespace
 
 bool validCustomTerrain(const CustomTerrain &terrain) {
@@ -95,9 +109,10 @@ QByteArray encodeCustomTerrain(const QMap<Terrain, CustomTerrain> &terrain) {
                           {"repeat", value.repeat}, {"xSlope", value.xSlope}, {"zSlope", value.zSlope}, {"rows", rows}};
         if (value.biome) { entry["biome"] = int(*value.biome); }
         if (value.color) { entry["color"] = QString::number(*value.color, 16); }
+        if (!value.identity.isNull()) { entry["id"] = value.identity.toString(QUuid::WithoutBraces); }
         if (value.variation) {
             entry["variation"] = QJsonObject{{"range", value.variation->range}, {"roughness", value.variation->roughness},
-                                              {"scale", value.variation->scale}};
+                                              {"scale", value.variation->scale}, {"seed", QString::number(value.variation->seed)}};
         }
         materials.append(entry);
     }
@@ -130,9 +145,13 @@ QMap<Terrain, CustomTerrain> decodeCustomTerrain(QByteArrayView bytes) {
             material.color = entry["color"].toString().toUInt(&valid, 16);
             check(valid);
         }
+        if (entry.contains("id")) {
+            material.identity = QUuid::fromString(entry["id"].toString());
+            check(!material.identity.isNull());
+        }
         if (const auto variation = entry["variation"].toObject(); !variation.isEmpty()) {
             material.variation = CustomTerrain::Variation{variation["range"].toInt(), variation["roughness"].toInt(),
-                                                         float(variation["scale"].toDouble())};
+                float(variation["scale"].toDouble()), variation["seed"].toString().toLongLong()};
         }
         check(validCustomTerrain(material));
         materials.insert(Terrain(slot), std::move(material));
@@ -141,19 +160,30 @@ QMap<Terrain, CustomTerrain> decodeCustomTerrain(QByteArrayView bytes) {
 }
 
 TerrainMaterial legacyTerrainMaterial(int blockType, int data) {
-    static const auto materials = [] {
-        QMap<int, TerrainMaterial> result;
-        const auto records = QJsonDocument::fromJson(readData("legacy-mc-blocks.json")).array();
-        for (const auto element : records) {
-            if (!element.isObject()) { continue; }
-            auto material = materialFromJson(element.toObject());
-            result.insert(material.blockType * 16 + material.blockData, std::move(material));
-        }
-        return result;
-    }();
+    const auto &materials = legacyMaterials();
     const auto it = materials.constFind(blockType * 16 + data);
     if (it != materials.cend()) { return *it; }
-    return {QStringLiteral("legacy:block_%1").arg(blockType), {{"data", QString::number(data)}}, blockType, data};
+    return {QStringLiteral("legacy:block_%1").arg(blockType), {{"data_value", QString::number(data)}}, blockType, data};
+}
+
+TerrainMaterial resolveTerrainMaterial(QString id, QMap<QString, QString> properties) {
+    const auto &materials = legacyMaterials();
+    const auto match = std::find_if(materials.cbegin(), materials.cend(), [&](const auto &material) {
+        return material.id == id && material.properties == properties;
+    });
+    if (match != materials.cend()) { return *match; }
+    return {std::move(id), std::move(properties), -1, -1};
+}
+
+float perlinThreshold(float promillage) {
+    static constexpr float lookup[]{
+#include "data/noise_thresholds.inc"
+    };
+    static_assert(std::size(lookup) == 10001);
+    const float scaled = promillage * 10;
+    const int lower = int(scaled);
+    if (scaled == lower) { return lookup[lower]; }
+    return lookup[lower] + (lookup[lower + 1] - lookup[lower]) * (scaled - lower);
 }
 
 TerrainMaterialInfo terrainMaterialInfo(const TerrainMaterial &material) {

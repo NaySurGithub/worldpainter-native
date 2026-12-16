@@ -24,7 +24,8 @@ target_compile_features(worldpainter_mcp PUBLIC cxx_std_20)
 target_include_directories(worldpainter_mcp PUBLIC src)
 target_link_libraries(worldpainter_mcp PUBLIC Qt6::Core Qt6::Network)
 
-add_library(worldpainter_desktop STATIC src/editor.cpp src/canvas.cpp src/mcp_window.cpp src/relief_view.cpp src/theme.cpp)
+add_library(worldpainter_desktop STATIC src/editor.cpp src/canvas.cpp src/mcp_window.cpp src/relief_view.cpp src/theme.cpp
+    src/custom_terrain_dialog.cpp)
 target_link_libraries(worldpainter_desktop PUBLIC worldpainter_core worldpainter_mcp Qt6::Widgets Qt6::Concurrent)
 
 qt_add_executable(WorldPainterNative MACOSX_BUNDLE WIN32 src/main.cpp src/mcp_server.cpp)

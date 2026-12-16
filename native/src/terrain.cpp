@@ -495,10 +495,10 @@ private:
     QBitArray changed_;
 };
 
-class UndergroundBiomeCommand : public QUndoCommand {
+class SurfaceSettingsCommand : public QUndoCommand {
 public:
-    UndergroundBiomeCommand(Document &document, SurfaceSettings settings)
-        : QUndoCommand("Edit underground biome"), document_(document), dimension_(document.active_), alternate_(std::move(settings)) {}
+    SurfaceSettingsCommand(Document &document, SurfaceSettings settings, QString text)
+        : QUndoCommand(std::move(text)), document_(document), dimension_(document.active_), alternate_(std::move(settings)) {}
     void undo() override { std::swap(document_.worldFor(dimension_).surfaceSettings, alternate_); }
     void redo() override { undo(); }
 
@@ -506,6 +506,25 @@ private:
     Document &document_;
     DimensionKey dimension_;
     std::optional<SurfaceSettings> alternate_;
+};
+
+class CustomTerrainCommand : public QUndoCommand {
+public:
+    CustomTerrainCommand(Document &document, QMap<Terrain, CustomTerrain> definitions, QString text)
+        : QUndoCommand(std::move(text)), document_(document), alternate_(std::move(definitions)) {}
+    void undo() override { swap(); }
+    void redo() override { swap(); }
+
+private:
+    void swap() {
+        std::swap(document_.world_.customTerrain, alternate_);
+        for (auto &world : document_.inactive_) { world.customTerrain = document_.world_.customTerrain; }
+        emit document_.customTerrainChanged();
+        emit document_.changed(document_.world_.bounds);
+    }
+
+    Document &document_;
+    QMap<Terrain, CustomTerrain> alternate_;
 };
 
 Document::Document(QObject *parent) : QObject(parent) { history_.setUndoLimit(80); }
@@ -673,7 +692,56 @@ void Document::setUndergroundBiome(std::optional<Biome> biome) {
     auto settings = world_.surfaceSettings.value_or(defaultSurfaceSettings(world_.seed, DimensionKey{.id = active_.id}));
     if (settings.undergroundBiome == biome) { return; }
     settings.undergroundBiome = biome;
-    history_.push(new UndergroundBiomeCommand(*this, std::move(settings)));
+    history_.push(new SurfaceSettingsCommand(*this, std::move(settings), "Edit underground biome"));
+}
+
+void Document::setTerrainLayers(std::optional<Terrain> subsurface, bool topFollowsTerrain, bool subsurfaceFollowsTerrain) {
+    endStroke();
+    require(!subsurface || (*subsurface < Terrain::Count &&
+            (!isCustomTerrain(*subsurface) || world_.customTerrain.contains(*subsurface))), "Choose an available subsurface material.");
+    auto settings = world_.surfaceSettings.value_or(defaultSurfaceSettings(world_.seed, DimensionKey{.id = active_.id}));
+    settings.subsurface = subsurface;
+    settings.topLayersFollowTerrain = topFollowsTerrain;
+    settings.subsurfaceLayersFollowTerrain = subsurfaceFollowsTerrain;
+    if (world_.surfaceSettings != settings) {
+        history_.push(new SurfaceSettingsCommand(*this, std::move(settings), "Edit terrain layers"));
+    }
+}
+
+bool Document::usesTerrain(Terrain terrain) const {
+    const auto uses = [terrain](const World &world) {
+        return (world.surfaceSettings && world.surfaceSettings->subsurface == terrain) ||
+               (world.tileFactory && world.tileFactory->topTerrain == terrain) ||
+               std::any_of(world.cells.cbegin(), world.cells.cend(), [terrain](const Cell &cell) { return cell.terrain == terrain; });
+    };
+    return uses(world_) || std::any_of(inactive_.cbegin(), inactive_.cend(), uses);
+}
+
+void Document::setCustomTerrain(Terrain slot, std::optional<CustomTerrain> definition) {
+    endStroke();
+    require(isCustomTerrain(slot), "Choose a custom terrain slot.");
+    auto definitions = world_.customTerrain;
+    const auto old = definitions.constFind(slot);
+    if (definition) {
+        require(validCustomTerrain(*definition), "The material mix has invalid settings.");
+        if (definition->identity.isNull()) {
+            definition->identity = old != definitions.cend() && !old->identity.isNull() ? old->identity : QUuid::createUuid();
+        }
+        const auto identity = definition->identity;
+        for (auto &material : definitions) {
+            if (material.identity == identity) { material = *definition; }
+        }
+        definitions.insert(slot, *definition);
+    } else {
+        require(!usesTerrain(slot), "This material is still used by terrain or dimension settings.");
+        require(legacySource_.isEmpty() || !legacyTerrainDependency(legacySource_, slot, dimensions()),
+                "This material is still used by a Java layer, tile factory, or unedited dimension.");
+        definitions.remove(slot);
+    }
+    if (definitions != world_.customTerrain) {
+        history_.push(new CustomTerrainCommand(*this, std::move(definitions),
+            definition ? "Edit custom terrain" : "Remove custom terrain"));
+    }
 }
 
 void Document::setSelection(bool selected) {

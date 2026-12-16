@@ -1,4 +1,6 @@
 #include "editor.h"
+#include "custom_terrain.h"
+#include "custom_terrain_dialog.h"
 #include "anvil.h"
 #include "height_map.h"
 #include "java_project.h"
@@ -189,6 +191,7 @@ Editor::Editor(QWidget *parent) : QMainWindow(parent), document_(this), canvas_(
     buildMenus();
     connect(&document_.history(), &QUndoStack::cleanChanged, this, &Editor::updateDocumentLabels);
     connect(&document_, &Document::reset, this, &Editor::updateDocumentLabels);
+    connect(&document_, &Document::customTerrainChanged, this, &Editor::updateDocumentLabels);
     connect(&document_, &Document::dimensionsChanged, this, &Editor::updateDimensionChoices);
     adopt(generate("Alder Coast", QRect(-256, -256, 512, 512), 4242, 62, Landscape::Archipelago));
     selectTool(Tool::Raise);
@@ -398,7 +401,14 @@ QWidget *Editor::buildInspector() {
     connect(materials_, &QComboBox::currentIndexChanged, this, [this](int i) {
         if (i >= 0) { canvas_->brush().terrain = Terrain(materials_->itemData(i).toInt()); }
     });
-    paintPages_->addWidget(materials_);
+    auto *materialPanel = new QWidget;
+    auto *materialLayout = new QVBoxLayout(materialPanel);
+    materialLayout->setContentsMargins(0, 0, 0, 0);
+    materialLayout->addWidget(materials_);
+    auto *customMaterials = new QPushButton("Custom terrain…", materialPanel);
+    connect(customMaterials, &QPushButton::clicked, this, &Editor::manageCustomTerrain);
+    materialLayout->addWidget(customMaterials);
+    paintPages_->addWidget(materialPanel);
     auto *biome = new QComboBox;
     for (int i = 0; i < int(Biome::Count); ++i) { biome->addItem(swatch(color(Biome(i))), QString::fromLatin1(name(Biome(i)))); }
     connect(biome, &QComboBox::currentIndexChanged, this, [this](int i) { canvas_->brush().biome = Biome(i); });
@@ -525,6 +535,9 @@ void Editor::buildMenus() {
     edit->addSeparator();
     edit->addAction("Resize dimension…", this, &Editor::resizeWorld);
     edit->addAction("Dimension border…", this, &Editor::editDimensionEdges);
+    auto *customTerrain = edit->addAction("Custom terrain…", this, &Editor::manageCustomTerrain);
+    customTerrain->setObjectName("CustomTerrainAction");
+    edit->addAction("Terrain layers…", this, &Editor::editTerrainLayers);
     edit->addAction("Underground biome…", this, &Editor::editUndergroundBiome);
     edit->addAction("Add dimension…", this, &Editor::newDimension);
     auto *selection = menuBar()->addMenu("&Selection");
@@ -612,6 +625,90 @@ void Editor::updateDocumentLabels() {
     const bool spawnEditable = document_.activeDimension() == Overworld;
     tools_->button(int(Tool::Spawn))->setEnabled(spawnEditable);
     if (!spawnEditable && canvas_->brush().tool == Tool::Spawn) { selectTool(Tool::Pan); }
+}
+
+void Editor::manageCustomTerrain() {
+    const auto &definitions = document_.world().customTerrain;
+    int empty = int(Terrain::CustomFirst);
+    while (empty < int(Terrain::Count) && definitions.contains(Terrain(empty))) { ++empty; }
+    QDialog picker(this);
+    picker.setObjectName("CustomTerrainPicker");
+    auto *layout = form(picker, "Custom terrain");
+    auto *choices = new QComboBox(&picker);
+    choices->setObjectName("CustomTerrainSlots");
+    if (empty < int(Terrain::Count)) { choices->addItem("New material", -1); }
+    for (auto it = definitions.cbegin(); it != definitions.cend(); ++it) {
+        choices->addItem(swatch(document_.world().terrainColor(it.key())), document_.world().terrainName(it.key()), int(it.key()));
+    }
+    if (isCustomTerrain(canvas_->brush().terrain)) {
+        choices->setCurrentIndex(std::max(0, choices->findData(int(canvas_->brush().terrain))));
+    }
+    layout->addRow("Material", choices);
+    enum { Duplicate = 2, Remove = 3 };
+    auto *buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &picker);
+    auto *edit = buttons->button(QDialogButtonBox::Ok);
+    edit->setObjectName("Primary");
+    auto *duplicate = buttons->addButton("Duplicate", QDialogButtonBox::ActionRole);
+    auto *remove = buttons->addButton("Remove", QDialogButtonBox::ActionRole);
+    const auto refresh = [&] {
+        const int chosen = choices->currentData().toInt();
+        const bool existing = chosen >= int(Terrain::CustomFirst);
+        edit->setText(existing ? "Edit" : "Create");
+        duplicate->setEnabled(existing && empty < int(Terrain::Count));
+        remove->setEnabled(existing && !document_.usesTerrain(Terrain(chosen)));
+    };
+    connect(choices, &QComboBox::currentIndexChanged, &picker, refresh);
+    connect(buttons, &QDialogButtonBox::accepted, &picker, &QDialog::accept);
+    connect(buttons, &QDialogButtonBox::rejected, &picker, &QDialog::reject);
+    connect(duplicate, &QPushButton::clicked, &picker, [&] { picker.done(Duplicate); });
+    connect(remove, &QPushButton::clicked, &picker, [&] { picker.done(Remove); });
+    layout->addRow(buttons);
+    refresh();
+    const int result = picker.exec(), chosen = choices->currentData().toInt();
+    if (result == QDialog::Rejected) { return; }
+    if (result == Remove) {
+        try { document_.setCustomTerrain(Terrain(chosen), std::nullopt); }
+        catch (const std::exception &error) { showError(QString::fromUtf8(error.what())); }
+        return;
+    }
+    const auto slot = Terrain(chosen < 0 || result == Duplicate ? empty : chosen);
+    CustomTerrain material;
+    if (chosen < 0) {
+        material.rows.append({legacyTerrainMaterial(3, 0)});
+    } else {
+        material = definitions.value(Terrain(chosen));
+        if (result == Duplicate) {
+            material.name = "Copy of " + material.name;
+            material.identity = QUuid::createUuid();
+        }
+    }
+    if (const auto edited = editCustomTerrain(this, std::move(material))) {
+        document_.setCustomTerrain(slot, edited);
+        materials_->setCurrentIndex(materials_->findData(int(slot)));
+        selectTool(Tool::Paint);
+    }
+}
+
+void Editor::editTerrainLayers() {
+    const auto &world = document_.world();
+    const auto settings = world.surfaceSettings.value_or(defaultSurfaceSettings(world.seed, document_.activeDimension()));
+    QDialog dialog(this);
+    auto *layout = form(dialog, "Terrain layers");
+    auto *subsurface = new QComboBox(&dialog);
+    for (int i = 0; i < materials_->count(); ++i) {
+        subsurface->addItem(materials_->itemIcon(i), materials_->itemText(i), materials_->itemData(i));
+    }
+    subsurface->setCurrentIndex(std::max(0, subsurface->findData(int(settings.subsurface.value_or(Terrain::Stone)))));
+    layout->addRow("Subsurface material", subsurface);
+    auto *top = new QCheckBox("Anchor surface layers to terrain height", &dialog);
+    top->setChecked(settings.topLayersFollowTerrain);
+    layout->addRow(top);
+    auto *below = new QCheckBox("Anchor subsurface layers to terrain height", &dialog);
+    below->setChecked(settings.subsurfaceLayersFollowTerrain);
+    layout->addRow(below);
+    if (accept(dialog, layout, "Apply")) {
+        document_.setTerrainLayers(Terrain(subsurface->currentData().toInt()), top->isChecked(), below->isChecked());
+    }
 }
 
 void Editor::newDimension() {

@@ -41,6 +41,7 @@ inline int javaHeightFilterLevel(int height, int start, int fullStart, int fullE
 }
 
 bool fillJavaTileFactory(const java::Object &factory, DimensionKey key, World &world, QRect retained);
+TerrainMaterial readJavaMaterial(const java::Object &material);
 void writeJavaProject(const Project &project, const QString &path, std::optional<qint64> clockMillis = std::nullopt);
 
 struct JavaTileLayerBuffer {
@@ -61,7 +62,20 @@ struct JavaNewDimension {
     const World *world;
 };
 
+struct JavaCustomTerrainEdit {
+    Terrain slot;
+    std::optional<CustomTerrain> definition;
+};
+
+struct JavaTerrainLayerEdit {
+    const java::Object *dimension;
+    const SurfaceSettings *settings;
+    bool subsurfaceChanged;
+};
+
 void patchJavaProject(java::Stream &graph, const java::Object &root, std::vector<JavaTileLayerBuffer> buffers,
-                      const std::vector<JavaTileMapEdit> &tileMaps, const std::vector<JavaNewDimension> &dimensions);
+                      const std::vector<JavaTileMapEdit> &tileMaps, const std::vector<JavaNewDimension> &dimensions,
+                      const std::vector<JavaCustomTerrainEdit> &materials,
+                      const std::vector<JavaTerrainLayerEdit> &terrainLayers);
 
 } // namespace wp

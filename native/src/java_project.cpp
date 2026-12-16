@@ -1,4 +1,5 @@
 #include "java_project.h"
+#include "custom_terrain.h"
 #include "java_serialization.h"
 #include "nbt.h"
 #include "perlin_noise.h"
@@ -11,6 +12,7 @@
 #include <algorithm>
 #include <array>
 #include <bit>
+#include <numeric>
 #include <stdexcept>
 
 static void initJavaProjectResource() {
@@ -134,11 +136,22 @@ public:
         Entries dimensions;
         JavaRandom identities(qint64(quint64(surface->seed) ^ javaHash(surface->name)));
         for (auto it = project.dimensions.cbegin(); it != project.dimensions.cend(); ++it) {
+            if (it->customTerrain != surface->customTerrain) {
+                throw std::runtime_error("Java projects use the same custom terrain definitions in every dimension.");
+            }
             const auto &dimension = makeDimension(it.key(), it.value(), root, identities);
             dimensions.emplace_back(dimension.get("anchor"), &dimension);
         }
         root.fields["dimensionsByAnchor"] = &hashMap(dimensionMap, std::move(dimensions));
         root.fields["spawnPointDimension"] = nullptr;
+        if (!surface->customTerrain.isEmpty()) {
+            auto &definitions = clone(field(*world_, "mixedMaterials"));
+            definitions.children.resize(CustomTerrainCount);
+            for (auto it = surface->customTerrain.cbegin(); it != surface->customTerrain.cend(); ++it) {
+                definitions.children.at(int(it.key()) - int(Terrain::CustomFirst)) = &mixedMaterial(it.key(), it.value());
+            }
+            root.fields["mixedMaterials"] = &definitions;
+        }
 
         auto &date = clone(namedEntry(*metadata_, "org.pepsoft.worldpainter.timestamp"));
         QByteArray timestamp(8, Qt::Uninitialized);
@@ -211,6 +224,111 @@ private:
         value.scalars["value"] = number;
         return value;
     }
+
+    const Object &gameMaterial(const TerrainMaterial &material) {
+        const auto cached = std::find_if(materials_.cbegin(), materials_.cend(), [&](const auto &entry) {
+            return entry.first == material;
+        });
+        if (cached != materials_.cend()) { return *cached->second; }
+        for (const auto *object : type("materials").children) {
+            const auto &identity = field(*object, "identity");
+            if (field(identity, "name").text == material.id && !identity.get("properties") && material.properties.isEmpty() &&
+                object->number("blockType") == material.blockType && object->number("data") == material.blockData) {
+                return *object;
+            }
+        }
+        const auto &mix = type("customMaterial");
+        const auto &prototype = field(*field(mix, "rows").children.at(0), "material");
+        auto &value = clone(prototype);
+        auto &identity = clone(field(prototype, "identity"));
+        value.scalars["blockType"] = material.blockType;
+        value.scalars["data"] = material.blockData;
+        value.fields["identity"] = &identity;
+        identity.fields["name"] = &string(material.id);
+        identity.fields["properties"] = nullptr;
+        if (!material.properties.isEmpty()) {
+            auto &properties = clone(field(field(prototype, "identity"), "properties"));
+            auto &keys = clone(field(properties, "keys"));
+            auto &values = clone(field(properties, "values"));
+            keys.children.clear();
+            values.children.clear();
+            for (auto it = material.properties.cbegin(); it != material.properties.cend(); ++it) {
+                keys.children.push_back(&string(it.key()));
+                values.children.push_back(&string(it.value()));
+            }
+            properties.fields["keys"] = &keys;
+            properties.fields["values"] = &values;
+            identity.fields["properties"] = &properties;
+        }
+        materials_.emplace_back(material, &value);
+        return value;
+    }
+
+    const Object &mixedMaterial(Terrain slot, const CustomTerrain &terrain) {
+        if (!isCustomTerrain(slot) || !validCustomTerrain(terrain)) { throw std::runtime_error("Invalid custom terrain definition."); }
+        const auto id = terrain.identity.isNull() ? QUuid::createUuidV5(QUuid("{48178085-6df7-43ce-abed-238d6bcd5551}"),
+                             QByteArray::number(int(slot)) + terrain.name.toUtf8()) : terrain.identity;
+        if (const auto found = mixes_.constFind(id); found != mixes_.cend()) {
+            if (found->first != terrain) { throw std::runtime_error("One custom material identity has conflicting definitions."); }
+            return *found->second;
+        }
+        auto &mixed = clone(type("customMaterial"));
+        mixes_.insert(id, {terrain, &mixed});
+        mixed.fields["name"] = &string(terrain.name);
+        static constexpr const char *modes[]{"SIMPLE", "NOISE", "BLOBS", "LAYERED"};
+        mixed.fields["mode"] = &constant("materialModes", QLatin1String(modes[int(terrain.mode)]));
+        mixed.scalars["biome"] = terrain.biome ? JavaBiomeIds[int(*terrain.biome)] : -1;
+        mixed.scalars["scale"] = std::bit_cast<quint32>(terrain.scale);
+        mixed.scalars["repeat"] = terrain.repeat;
+        mixed.scalars["layerXSlope"] = std::bit_cast<qint64>(terrain.xSlope);
+        mixed.scalars["layerYSlope"] = std::bit_cast<qint64>(terrain.zSlope);
+        mixed.fields["colour"] = terrain.color ? &integer(qint32(*terrain.color)) : nullptr;
+
+        auto &uuid = clone(field(mixed, "id"));
+        const auto bytes = id.toRfc4122();
+        uuid.scalars["mostSigBits"] = qFromBigEndian<qint64>(bytes.constData());
+        uuid.scalars["leastSigBits"] = qFromBigEndian<qint64>(bytes.constData() + 8);
+        mixed.fields["id"] = &uuid;
+        if (terrain.variation) {
+            auto &variation = clone(field(mixed, "variation"));
+            variation.scalars["range"] = terrain.variation->range;
+            variation.scalars["roughness"] = terrain.variation->roughness;
+            variation.scalars["scale"] = std::bit_cast<quint32>(terrain.variation->scale);
+            variation.scalars["seed"] = terrain.variation->seed;
+            mixed.fields["variation"] = &variation;
+        } else {
+            mixed.fields["variation"] = nullptr;
+        }
+        auto &rows = clone(field(mixed, "rows"));
+        const auto &prototype = *rows.children.at(0);
+        rows.children.clear();
+        std::vector<Object *> rowObjects;
+        for (const auto &source : terrain.rows) {
+            auto &row = clone(prototype);
+            row.scalars["occurrence"] = source.occurrence;
+            row.scalars["scale"] = std::bit_cast<quint32>(source.scale);
+            row.scalars["chance"] = 0;
+            row.fields["material"] = &gameMaterial(source.material);
+            rows.children.push_back(&row);
+            rowObjects.push_back(&row);
+        }
+        if (terrain.mode == CustomTerrain::Mode::Blobs) {
+            std::stable_sort(rowObjects.begin(), rowObjects.end(), [](const auto *a, const auto *b) {
+                return a->number("occurrence") < b->number("occurrence");
+            });
+            const int total = std::accumulate(terrain.rows.cbegin(), terrain.rows.cend(), 0,
+                                             [](int count, const auto &row) { return count + row.occurrence; });
+            float cumulative = 0;
+            for (std::size_t i = 0; i + 1 < rowObjects.size(); ++i) {
+                const float share = rowObjects[i]->number("occurrence") * 1000.0f / total;
+                cumulative += share * (1000 - cumulative) / 1000;
+                rowObjects[i]->scalars["chance"] = std::bit_cast<quint32>(perlinThreshold(std::min(cumulative, 1000.0f)));
+            }
+        }
+        mixed.fields["rows"] = &rows;
+        return mixed;
+    }
+
 
     Object &list(const Object &prototype, const std::vector<const Object *> &items) {
         auto &value = clone(prototype);
@@ -546,6 +664,8 @@ private:
             dimension.fields["undergroundBiome"] = &integer(JavaBiomeIds[int(*settings.undergroundBiome)]);
         }
         dimension.fields["subsurfaceMaterial"] = &constant("terrain", javaTerrainName(settings.subsurface.value_or(Terrain::Stone)));
+        dimension.fields["topLayerAnchor"] = &constant("layerAnchors", settings.topLayersFollowTerrain ? "TERRAIN" : "BEDROCK");
+        dimension.fields["subsurfaceLayerAnchor"] = &constant("layerAnchors", settings.subsurfaceLayersFollowTerrain ? "TERRAIN" : "BEDROCK");
         auto &id = clone(field(*dimension_, "id"));
         id.scalars["mostSigBits"] = qint64((quint64(identities.nextLong()) & 0xffffffffffff0fffULL) | 0x4000);
         id.scalars["leastSigBits"] = qint64((quint64(identities.nextLong()) & 0x3fffffffffffffffULL) | 0x8000000000000000ULL);
@@ -634,6 +754,8 @@ private:
     }
 
     java::Stream schema_;
+    std::vector<std::pair<TerrainMaterial, const Object *>> materials_;
+    QMap<QUuid, std::pair<CustomTerrain, const Object *>> mixes_;
     qint64 time_;
     const Object *metadata_ = nullptr;
     const Object *world_ = nullptr;
@@ -671,6 +793,9 @@ public:
             }
             if (value->kind == Object::Kind::Enum) {
                 existingEnums_.try_emplace(std::pair{value->descriptor->text, value->text}, value.get());
+            }
+            if (value->is("org.pepsoft.minecraft.Material")) {
+                existingMaterials_.emplace_back(readJavaMaterial(*value), value.get());
             }
         }
     }
@@ -770,6 +895,60 @@ public:
         setHashMap(map, std::move(entries));
     }
 
+    void updateCustomTerrain(const Object &root, const std::vector<JavaCustomTerrainEdit> &updates) {
+        if (updates.empty()) { return; }
+        const bool mixed = root.fields.contains("mixedMaterials");
+        const char *name = mixed ? "mixedMaterials" : "customMaterials";
+        const auto *existing = root.get(QLatin1String(name));
+        if (!existing && !mixed) { throw std::runtime_error("This Java project format does not have a writable custom terrain array."); }
+        auto &array = existing ? edit(*existing) : edit(*transplant(&field(*builder_.world_, "mixedMaterials")));
+        array.children.resize(std::max(std::size_t(CustomTerrainCount), array.children.size()));
+        for (const auto &[slot, definition] : updates) {
+            auto &target = array.children.at(int(slot) - int(Terrain::CustomFirst));
+            if (!definition) { target = nullptr; continue; }
+            if (!mixed) {
+                if (definition->mode != CustomTerrain::Mode::Simple || definition->rows.size() != 1) {
+                    throw std::runtime_error("This historical Java project format stores single block materials only.");
+                }
+                target = transplant(&builder_.gameMaterial(definition->rows.front().material));
+                continue;
+            }
+            const auto &source = builder_.mixedMaterial(slot, *definition);
+            if (const auto mapped = transplanted_.find(&source); mapped != transplanted_.end()) {
+                target = mapped->second;
+                continue;
+            }
+            const auto &id = field(source, "id");
+            const auto *originalId = target ? target->get("id") : nullptr;
+            if (originalId && id.scalars == originalId->scalars) {
+                transplanted_[&source] = target;
+                transplanted_[&id] = originalId;
+                auto &record = edit(*target);
+                for (const auto &[fieldName, scalar] : source.scalars) { record.scalars[fieldName] = scalar; }
+                for (const auto &[fieldName, value] : source.fields) { record.fields[fieldName] = transplant(value); }
+            } else {
+                target = transplant(&source);
+            }
+        }
+        edit(root).fields[QLatin1String(name)] = &array;
+    }
+
+    void setTerrainLayers(const JavaTerrainLayerEdit &update) {
+        const auto &settings = *update.settings;
+        auto &dimension = edit(*update.dimension);
+        const auto setField = [&](const char *name, const char *type, const QString &value, bool required) {
+            const auto key = QLatin1String(name);
+            if (dimension.fields.contains(key)) { dimension.fields[key] = transplant(&builder_.constant(QLatin1String(type), value)); }
+            else if (required) { throw std::runtime_error("This historical Java dimension cannot store these terrain layer settings."); }
+        };
+        if (update.subsurfaceChanged) {
+            setField("subsurfaceMaterial", "terrain", javaTerrainName(settings.subsurface.value_or(Terrain::Stone)), true);
+        }
+        setField("topLayerAnchor", "layerAnchors", settings.topLayersFollowTerrain ? "TERRAIN" : "BEDROCK", settings.topLayersFollowTerrain);
+        setField("subsurfaceLayerAnchor", "layerAnchors", settings.subsurfaceLayersFollowTerrain ? "TERRAIN" : "BEDROCK",
+                 settings.subsurfaceLayersFollowTerrain);
+    }
+
 private:
     static Object &edit(const Object &object) { return const_cast<Object &>(object); }
 
@@ -792,6 +971,12 @@ private:
     const Object *transplant(const Object *value) {
         if (!value) { return nullptr; }
         if (const auto entry = transplanted_.find(value); entry != transplanted_.end()) { return entry->second; }
+        if (value->is("org.pepsoft.minecraft.Material")) {
+            const auto material = readJavaMaterial(*value);
+            const auto entry = std::find_if(existingMaterials_.cbegin(), existingMaterials_.cend(),
+                                            [&](const auto &candidate) { return candidate.first == material; });
+            if (entry != existingMaterials_.cend()) { return entry->second; }
+        }
         QString layerName;
         if (value->kind == Object::Kind::Enum) {
             const auto entry = existingEnums_.find(std::pair{value->descriptor->text, value->text});
@@ -843,6 +1028,7 @@ private:
     java::Stream &target_;
     ProjectWriter builder_;
     std::map<QString, const Object *> existingLayers_;
+    std::vector<std::pair<TerrainMaterial, const Object *>> existingMaterials_;
     std::map<std::pair<QString, QString>, const Object *> existingEnums_;
     std::multimap<QString, const Object *> descriptors_;
     std::map<QString, const Object *> signatures_;
@@ -852,11 +1038,6 @@ private:
 } // namespace
 
 void writeJavaProject(const Project &project, const QString &path, std::optional<qint64> clockMillis) {
-    for (const auto &dimension : project.dimensions) {
-        if (!dimension.customTerrain.isEmpty()) {
-            throw std::runtime_error("Custom terrain definitions require a Java project source. Save this project as .wpnative to preserve them.");
-        }
-    }
     const auto bytes = nbt::zip(ProjectWriter(projectSchema(), clockMillis.value_or(QDateTime::currentMSecsSinceEpoch())).write(project), true);
     QSaveFile file(path);
     if (!file.open(QIODevice::WriteOnly) || file.write(bytes) != bytes.size() || !file.commit()) {
@@ -865,11 +1046,15 @@ void writeJavaProject(const Project &project, const QString &path, std::optional
 }
 
 void patchJavaProject(java::Stream &graph, const java::Object &root, std::vector<JavaTileLayerBuffer> buffers,
-                      const std::vector<JavaTileMapEdit> &tileMaps, const std::vector<JavaNewDimension> &dimensions) {
+                      const std::vector<JavaTileMapEdit> &tileMaps, const std::vector<JavaNewDimension> &dimensions,
+                      const std::vector<JavaCustomTerrainEdit> &materials,
+                      const std::vector<JavaTerrainLayerEdit> &terrainLayers) {
     ProjectEditor editor(graph);
     for (auto &buffer : buffers) { editor.put(std::move(buffer)); }
     for (const auto &tileMap : tileMaps) { editor.resize(tileMap); }
     editor.addDimensions(root, dimensions);
+    for (const auto &layers : terrainLayers) { editor.setTerrainLayers(layers); }
+    editor.updateCustomTerrain(root, materials);
 }
 
 } // namespace wp
