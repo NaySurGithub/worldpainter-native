@@ -26,6 +26,7 @@ struct TerrainMaterialInfo {
     bool leaf = false;
     QRgb color = 0xffb05eb5;
     bool receivesLight = false;
+    bool natural = false;
 };
 
 TerrainMaterialInfo terrainMaterialInfo(const TerrainMaterial &material);

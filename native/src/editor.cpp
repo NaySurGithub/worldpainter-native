@@ -1634,7 +1634,7 @@ void Editor::exportMinecraftArea(std::optional<QRect> selectedTiles) {
     auto *resources = new QCheckBox("Generate underground resources", &dialog);
     auto *caverns = new QCheckBox("Carve Caverns, Chasms and Caves", &dialog);
     caverns->setChecked(true);
-    auto *decorations = new QCheckBox("Add cave mushrooms and glow lichen", &dialog);
+    auto *decorations = new QCheckBox("Decorate caves", &dialog);
     decorations->setChecked(true);
     connect(caverns, &QCheckBox::toggled, decorations, &QCheckBox::setEnabled);
     auto *lighting = new QCheckBox("Calculate skylight and block light", &dialog);

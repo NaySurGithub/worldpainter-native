@@ -252,6 +252,12 @@ struct CaveLayerSettings {
         bool contains(int y) const { return y >= bottom && y <= top; }
         bool operator==(const ElevationRange &) const = default;
     };
+    struct DripstonePatch {
+        ElevationRange elevations;
+        CustomTerrain::Variation noise{500, 1, 2.5f, 1};
+        bool valid() const;
+        bool operator==(const DripstonePatch &) const = default;
+    };
     int minimumY = std::numeric_limits<int>::min();
     int maximumY = std::numeric_limits<int>::max();
     int waterLevel = std::numeric_limits<int>::min();
@@ -262,6 +268,7 @@ struct CaveLayerSettings {
     bool glassCeiling = false;
     std::optional<ElevationRange> mushrooms;
     std::optional<ElevationRange> lichen;
+    std::optional<DripstonePatch> dripstone;
     bool operator==(const CaveLayerSettings &) const = default;
 };
 

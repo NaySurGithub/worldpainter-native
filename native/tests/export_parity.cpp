@@ -21,7 +21,7 @@ int main(int argc, char **argv) {
         World world{.name = "Controlled Flat", .seed = 123, .seaLevel = MinY, .bounds = bounds, .spawn = {64, 64}};
         world.cells.fill(Cell{.height = 58, .terrain = Terrain::Stone}, 128 * 128);
         struct Fixture { const char *path; const char *sha256; };
-        enum class Pass { Terrain, Resources, Caverns, Chasms, Lighting, LegacyLighting, MaterialLighting, LitCaverns, Caves, Ceiling, Frost, FrozenLake, Selection };
+        enum class Pass { Terrain, Resources, Caverns, Chasms, Lighting, LegacyLighting, MaterialLighting, Dripstone, LitCaverns, Caves, Ceiling, Frost, FrozenLake, Selection };
         using Border = DimensionEdges::Border;
         using Boundary = DimensionEdges::Boundary;
         struct Case {
@@ -248,6 +248,14 @@ int main(int argc, char **argv) {
                 {"level.dat", "4d7fa5c62b0ad396e66230c43ef62f8085e29767fff6255e05275165ee6592d1"},
                 {"session.lock", "121bd109d766c8df8316f3924cbb3023e02ae3d4e0fdd3174dd7736eba53ac0f"},
                 {"region/r.0.0.mca", "9bd4dbf82f2629bd424e16bad7008d971ad75cb14e41b4ca6dcac0dc54374b60"}}, Pass::MaterialLighting},
+            {"1.21.11-dripstone", ExportSettings::Edition::Java12111, {
+                {"level.dat", "4d7fa5c62b0ad396e66230c43ef62f8085e29767fff6255e05275165ee6592d1"},
+                {"session.lock", "121bd109d766c8df8316f3924cbb3023e02ae3d4e0fdd3174dd7736eba53ac0f"},
+                {"region/r.0.0.mca", "19dddde2c7ed9b99922bd13c0b6f701991badeace7aa409084769790614f9dc3"}}, Pass::Dripstone},
+            {"1.17-dripstone", ExportSettings::Edition::Java117, {
+                {"level.dat", "ddc24eca50512c7cfb463d218dd0cd80dbdb979efe4d682002a2eb4811cd9ab6"},
+                {"session.lock", "121bd109d766c8df8316f3924cbb3023e02ae3d4e0fdd3174dd7736eba53ac0f"},
+                {"region/r.0.0.mca", "28101419599dbe6650dee4fb1c28b651dd0d0fa10870ffe8f6bcec819c1d1f54"}}, Pass::Dripstone},
         };
         int failures = 0;
         int argument = 1;
@@ -257,7 +265,8 @@ int main(int argc, char **argv) {
                 .edition = test.edition, .layout = ExportSettings::Layout::WorldPainter,
                 .subsurface = test.subsurface ? ExportSettings::Subsurface::Project : ExportSettings::Subsurface::Stone, .starterChest = true,
                 .includeResources = test.pass == Pass::Resources,
-                .includeCaverns = test.pass == Pass::Caverns || test.pass == Pass::Chasms || test.pass == Pass::LitCaverns || test.pass == Pass::Caves,
+                .includeCaverns = test.pass == Pass::Caverns || test.pass == Pass::Chasms || test.pass == Pass::LitCaverns ||
+                    test.pass == Pass::Caves || test.pass == Pass::Dripstone,
                 .includeLighting = test.pass == Pass::Lighting || test.pass == Pass::LegacyLighting ||
                     test.pass == Pass::MaterialLighting || test.pass == Pass::LitCaverns || test.waterlogged,
                 .scheduleFluids = test.pass == Pass::LitCaverns,
@@ -433,6 +442,22 @@ int main(int argc, char **argv) {
                 }
                 for (int z = 66; z < 87; ++z) {
                     for (int x = 72; x < 96; ++x) { input.at({x, z}).height = 86; }
+                }
+            }
+            if (test.pass == Pass::Dripstone) {
+                const bool legacy = test.edition == ExportSettings::Edition::Java117;
+                const CaveLayerSettings::DripstonePatch patch{{legacy ? 7 : -38, legacy ? 44 : 35}, {650, 0, 2.25f, 11}};
+                input.cavernSettings = CaveLayerSettings{.minimumY = legacy ? 5 : -58, .maximumY = 49,
+                    .waterLevel = legacy ? 18 : -30, .minimumIntensity = 10, .dripstone = patch};
+                if (argc > argument) {
+                    const QFileInfo save(QString::fromLocal8Bit(argv[argument]));
+                    input = readLegacyWorld(save.dir().filePath(save.fileName() + ".world")).world;
+                }
+                const auto project = path + ".wpnative";
+                writeProject(input, project);
+                input = readProject(project);
+                if (!input.cavernSettings || input.cavernSettings->dripstone != patch) {
+                    throw std::runtime_error("Dripstone settings changed during project import or native persistence.");
                 }
             }
             if (test.pass == Pass::Frost) {

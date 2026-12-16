@@ -829,10 +829,12 @@ struct ChunkLight {
     std::optional<std::array<qint32, ChunkColumns>> heights;
 };
 
+using BiomeSection = std::array<Biome, 64>;
+
 QByteArray legacyChunkData(int x, int z, Edition edition, qint64 now, const std::array<Cell, ChunkColumns> &columns,
                            const std::array<int, ChunkColumns> &ground, std::span<SectionBlocks> sections, Tag::List blockEntities,
                            bool covered, std::optional<Biome> undergroundBiome, int undergroundTop, const BlockCatalog &catalog,
-                           const ChunkLight &lighting) {
+                           const ChunkLight &lighting, const std::vector<BiomeSection> &caveBiomes) {
     const int top = lastBuildHeight(edition);
     QVector<qint32> heights(ChunkColumns);
     QByteArray biomes2D(ChunkColumns, '\0');
@@ -929,8 +931,13 @@ QByteArray legacyChunkData(int x, int z, Edition edition, qint64 now, const std:
     QVector<qint32> biomes3D(64 * 16);
     for (int i = 0; i < biomes3D.size(); ++i) {
         const int row = i / 4 % 4 * 4, col = i % 4 * 4;
-        biomes3D[i] = legacyBiome(undergroundBiome && i / 16 * 4 < undergroundTop ? *undergroundBiome
-            : edition == Edition::Java115 ? columns[(row + 3) * ChunkSize + col + 3].biome : quartBiome(columns, col, row));
+        auto biome = undergroundBiome && i / 16 * 4 < undergroundTop ? *undergroundBiome
+            : edition == Edition::Java115 ? columns[(row + 3) * ChunkSize + col + 3].biome : quartBiome(columns, col, row);
+        if (!caveBiomes.empty()) {
+            const auto cave = caveBiomes[i / 64][i % 64];
+            if (cave != Biome::Count) { biome = cave; }
+        }
+        biomes3D[i] = legacyBiome(biome);
     }
     return zip(write(ordered({{"Level", ordered({
         {"Status", string("full")}, {"isLightOn", byte(1)}, {"zPos", integer(z)}, {"Sections", list(Type::Compound, std::move(sectionTags))},
@@ -999,6 +1006,7 @@ struct RenderedChunk {
     std::array<Cell, ChunkColumns> columns;
     std::array<int, ChunkColumns> ground{};
     std::vector<SectionBlocks> blocks;
+    std::vector<BiomeSection> caveBiomes;
     Tag::List blockEntities;
     Tag::List fluidTicks;
     int firstSection = 0;
@@ -1397,7 +1405,7 @@ bool solidForFluids(Block block) {
 }
 
 bool decoratesCaves(const CaveLayerSettings &settings, Edition edition) {
-    return settings.mushrooms.has_value() || (edition <= Edition::Java117 && settings.lichen.has_value());
+    return settings.mushrooms.has_value() || (edition <= Edition::Java117 && (settings.lichen || settings.dripstone));
 }
 
 CaveLayerSettings defaultCaveSettings(Layer layer) {
@@ -1405,38 +1413,209 @@ CaveLayerSettings defaultCaveSettings(Layer layer) {
                              .lichen = CaveLayerSettings::ElevationRange{}};
 }
 
-void decorateCaveBlock(RenderCache &chunks, int x, int z, int y, const CaveLayerSettings &settings, Edition edition,
-                       JavaRandom &random, int minimumY, int maximumY) {
+struct DripstoneBlocks {
+    Block base;
+    enum class Thickness { Tip, Frustum, Middle, Base };
+    std::array<Block, 16> pointed;
+
+    explicit DripstoneBlocks(BlockCatalog &catalog) : base(catalog.add({"minecraft:dripstone_block"})) {
+        const QStringList thickness{"tip", "frustum", "middle", "base"};
+        for (int down = 0; down < 2; ++down) {
+            for (int wet = 0; wet < 2; ++wet) {
+                for (int type = 0; type < thickness.size(); ++type) {
+                    pointed[down * 8 + wet * 4 + type] = catalog.add({"minecraft:pointed_dripstone",
+                        {{"thickness", thickness[type]}, {"vertical_direction", down ? "down" : "up"},
+                         {"waterlogged", wet ? "true" : "false"}}});
+                }
+            }
+        }
+    }
+
+    Block spike(int direction, Thickness thickness, bool wet) const {
+        return pointed[(direction < 0 ? 8 : 0) + (wet ? 4 : 0) + int(thickness)];
+    }
+};
+
+bool isPointedDripstone(Block block, const BlockCatalog &catalog) {
+    return block >= Block::Count && catalog.material(block).id == u"minecraft:pointed_dripstone";
+}
+
+bool supportsDripstone(Block block, const BlockCatalog &catalog) {
+    static const QStringList supports{"bedrock", "stone", "granite", "andesite", "diorite", "calcite", "basalt", "deepslate",
+        "coal_ore", "iron_ore", "gold_ore", "redstone_ore", "diamond_ore", "lapis_ore", "emerald_ore", "nether_quartz_ore", "copper_ore",
+        "deepslate_coal_ore", "deepslate_iron_ore", "deepslate_gold_ore", "deepslate_redstone_ore", "deepslate_diamond_ore",
+        "deepslate_lapis_ore", "deepslate_emerald_ore", "deepslate_copper_ore"};
+    const auto name = block < Block::Count ? id(blocks[int(block)]) : catalog.material(block).id;
+    return name.startsWith("minecraft:") && supports.contains(name.sliced(10));
+}
+
+bool isWaterBlock(Block block, const BlockCatalog &catalog) {
+    return block == Block::Water || (block >= Block::Count && catalog.material(block).id == u"minecraft:water");
+}
+
+struct CaveDecoration {
+    const World &world;
+    const SurfacePattern &surface;
+    const CaveLayerSettings &settings;
+    const DripstoneBlocks *dripstone;
+    Edition edition;
+    int minimumY, maximumY;
+    PerlinNoise noise;
+
+    CaveDecoration(const World &world, const SurfacePattern &surface, const CaveLayerSettings &settings, Edition edition,
+                   int minimumY, int maximumY, const DripstoneBlocks *dripstone)
+        : world(world), surface(surface), settings(settings), dripstone(settings.dripstone ? dripstone : nullptr), edition(edition),
+          minimumY(minimumY), maximumY(maximumY),
+          noise(qint64(quint64(world.surfaceSettings ? world.surfaceSettings->terrainSeed : world.seed) + 2)) {}
+
+    bool isDripstonePatch(int x, int z, int y) const {
+        if (!dripstone || !settings.dripstone->elevations.contains(y)) { return false; }
+        const auto &config = settings.dripstone->noise;
+        constexpr double largeBlobs = 65.537f;
+        const double scale = config.scale / 5.f;
+        const int octaves = config.roughness + 1;
+        double sample = 0;
+        for (int octave = 0; octave < octaves; ++octave) {
+            const int frequency = 1 << octave;
+            sample += noise.sample(x / largeBlobs / scale * frequency, z / largeBlobs / scale * frequency,
+                                   (y * 2.0) / largeBlobs / scale * frequency);
+        }
+        return (sample / octaves + 0.5) * (config.range * 2) >= 675;
+    }
+
+    int firstDecoratedY() const { return minimumY + int(!surface.bottomless()); }
+};
+
+void setCaveBiome(RenderCache &chunks, QPoint point, int y, const CaveDecoration &decoration, Biome biome) {
+    if (!decoration.world.contains(point)) { return; }
+    const int height = int(std::floor(decoration.world.at(point).height + 0.5));
+    const int maximum = ((height - decoration.surface.depth(decoration.world, point, height, false)) & ~3) - 1;
+    if (y > maximum) { return; }
+    auto &chunk = chunks.at({floorDiv(point.x(), ChunkSize), floorDiv(point.y(), ChunkSize)});
+    if (chunk.caveBiomes.empty()) {
+        BiomeSection unpainted;
+        unpainted.fill(Biome::Count);
+        chunk.caveBiomes.resize(chunk.blocks.size(), unpainted);
+    }
+    const int section = floorDiv(y, ChunkSize) - chunk.firstSection;
+    const int index = ((y & 15) / 4) * 16 + ((point.y() & 15) / 4) * 4 + (point.x() & 15) / 4;
+    chunk.caveBiomes[section][index] = biome;
+}
+
+void renderDripstone(RenderCache &chunks, QPoint point, int y, int direction, int length, const CaveDecoration &decoration, JavaRandom &random) {
+    const auto &catalog = decoration.surface.catalog();
+    const auto &blocks = *decoration.dripstone;
+    const int x = point.x(), z = point.y();
+    const int base = y - direction;
+    if (base >= decoration.firstDecoratedY() && base <= decoration.maximumY) {
+        if (auto *block = blockForEditing(chunks, x, z, base)) { *block = blocks.base; }
+    }
+    // Both branches iterate neighboring levels in ascending Y order before growing the spike.
+    const int first = std::min(y, y - 2 * direction), last = std::max(y, y - 2 * direction);
+    for (int height = first; height <= last; ++height) {
+        if (height < decoration.firstDecoratedY() || height > decoration.maximumY) { continue; }
+        for (int dx = -1; dx <= 1; ++dx) {
+            for (int dz = -1; dz <= 1; ++dz) {
+                if ((dx == 0 && dz == 0 && height == base) || random.nextInt(3) == 0) { continue; }
+                auto *block = blockForEditing(chunks, x + dx, z + dz, height);
+                if (!block || *block == blocks.base) { continue; }
+                const auto &info = catalog.info(*block);
+                if (info.opacity == 15 && !info.veryInsubstantial && info.natural) { *block = blocks.base; }
+            }
+        }
+    }
+    const int scanLength = direction > 0 ? std::max(length, 3) : length;
+    for (int offset = 0; offset < scanLength; ++offset) {
+        const auto block = blockAt(chunks, x, z, y + offset * direction);
+        if (!catalog.info(block).insubstantial && !catalog.empty(block) &&
+            (direction < 0 || !isWaterBlock(block, catalog))) {
+            length = offset;
+            break;
+        }
+    }
+    using T = DripstoneBlocks::Thickness;
+    for (int offset = 0; offset < length; ++offset) {
+        const auto thickness = offset == length - 1 ? T::Tip : offset == length - 2 ? T::Frustum : offset == 0 ? T::Base : T::Middle;
+        if (auto *block = blockForEditing(chunks, x, z, y + offset * direction)) {
+            *block = blocks.spike(direction, thickness, isWaterBlock(*block, catalog));
+        }
+    }
+}
+
+void decorateCaveBlock(RenderCache &chunks, int x, int z, int y, const CaveDecoration &decoration, JavaRandom &random) {
+    if (y < decoration.firstDecoratedY() || y > decoration.maximumY) { return; }
     auto *block = blockForEditing(chunks, x, z, y);
-    if (!block || (*block != Block::Air && *block != Block::Water)) { return; }
-    const bool wet = *block == Block::Water;
-    const bool lichen = edition <= Edition::Java117 && settings.lichen && settings.lichen->contains(y);
+    if (!block) { return; }
+    const QPoint point(x, z);
+    const bool dripstone = decoration.isDripstonePatch(x, z, y);
+    if (dripstone) { setCaveBiome(chunks, point, y, decoration, Biome::DripstoneCaves); }
+
+    const auto &catalog = decoration.surface.catalog();
+    const bool wet = isWaterBlock(*block, catalog);
+    if (!catalog.empty(*block) && !wet) { return; }
+    const auto &settings = decoration.settings;
+    const bool lichen = decoration.edition <= Edition::Java117 && settings.lichen && settings.lichen->contains(y);
     const auto setLichen = [&](Block face) {
         *block = Block(int(face) + (wet ? int(Block::WetLichenDown) - int(Block::LichenDown) : 0));
     };
-    if (y > minimumY && solidForFluids(blockAt(chunks, x, z, y - 1))) {
+    const auto supportsDecoration = [&](Block material) {
+        return !catalog.info(material).veryInsubstantial && !isPointedDripstone(material, catalog);
+    };
+    if (y > decoration.minimumY && supportsDecoration(blockAt(chunks, x, z, y - 1))) {
         if (settings.mushrooms && settings.mushrooms->contains(y) && random.nextInt(250) == 0 && !wet) {
             *block = Block::BrownMushroom;
             return;
         }
         if (lichen && random.nextInt(250) == 0) { setLichen(Block::LichenDown); return; }
+        if (dripstone) {
+            int depth = wet ? 0 : 1, space = 1;
+            for (int dy = 1; dy < 7 && y + dy <= decoration.maximumY; ++dy) {
+                const auto neighbor = blockAt(chunks, x, z, y + dy);
+                if (isWaterBlock(neighbor, catalog)) { ++depth; }
+                else if (!catalog.empty(neighbor)) { break; }
+                ++space;
+            }
+            if (depth <= 2 && random.nextInt(4) == 0 && decoration.world.contains(point)) {
+                const int surface = int(std::floor(decoration.world.at(point).height + 0.5));
+                for (int height = y + 1; height <= surface; ++height) {
+                    const auto candidate = blockAt(chunks, x, z, height);
+                    if (supportsDripstone(candidate, catalog) || isPointedDripstone(candidate, catalog)) {
+                        renderDripstone(chunks, point, y, 1, random.nextInt(std::min(5, space)) + 1, decoration, random);
+                        return;
+                    }
+                    if (!catalog.info(candidate).veryInsubstantial) { break; }
+                }
+            }
+        }
+    }
+    if (y < decoration.maximumY) {
+        const auto roof = blockAt(chunks, x, z, y + 1);
+        if (supportsDecoration(roof)) {
+            if (lichen && random.nextInt(250) == 0) { setLichen(Block::LichenUp); return; }
+            if (dripstone && supportsDripstone(roof, catalog) && random.nextInt(4) == 0) {
+                int space = 1;
+                for (int dy = 1; dy < 7 && y - dy >= decoration.minimumY; ++dy) {
+                    const auto neighbor = blockAt(chunks, x, z, y - dy);
+                    if (!catalog.empty(neighbor) && !isWaterBlock(neighbor, catalog)) { break; }
+                    ++space;
+                }
+                renderDripstone(chunks, point, y, -1, random.nextInt(std::min(5, space)) + 1, decoration, random);
+            }
+        }
     }
     if (!lichen) { return; }
-    if (y < maximumY && solidForFluids(blockAt(chunks, x, z, y + 1)) && random.nextInt(250) == 0) {
-        setLichen(Block::LichenUp);
-        return;
-    }
     std::array<Block, 4> walls;
     int count = 0;
-    if (solidForFluids(blockAt(chunks, x, z - 1, y))) { walls[count++] = Block::LichenNorth; }
-    if (solidForFluids(blockAt(chunks, x, z + 1, y))) { walls[count++] = Block::LichenSouth; }
-    if (solidForFluids(blockAt(chunks, x + 1, z, y))) { walls[count++] = Block::LichenEast; }
-    if (solidForFluids(blockAt(chunks, x - 1, z, y))) { walls[count++] = Block::LichenWest; }
+    if (supportsDecoration(blockAt(chunks, x, z - 1, y))) { walls[count++] = Block::LichenNorth; }
+    if (supportsDecoration(blockAt(chunks, x, z + 1, y))) { walls[count++] = Block::LichenSouth; }
+    if (supportsDecoration(blockAt(chunks, x + 1, z, y))) { walls[count++] = Block::LichenEast; }
+    if (supportsDecoration(blockAt(chunks, x - 1, z, y))) { walls[count++] = Block::LichenWest; }
     if (count && random.nextInt(250) == 0) { setLichen(walls[random.nextInt(count)]); }
 }
 
 void decorateCaveLayer(RenderCache &chunks, const World &world, const SurfacePattern &pattern, QRect area, Layer layer,
-                       const CaveLayerSettings &settings, Edition edition, int firstY, int lastY) {
+                       const CaveLayerSettings &settings, Edition edition, int firstY, int lastY, const DripstoneBlocks *dripstone) {
+    const CaveDecoration decoration(world, pattern, settings, edition, firstY, lastY, dripstone);
     const QRect span = area.intersected(world.bounds);
     if (span.isEmpty()) { return; }
     JavaRandom random(qint64(quint64(world.surfaceSettings ? world.surfaceSettings->terrainSeed : world.seed) + 38));
@@ -1460,7 +1639,7 @@ void decorateCaveLayer(RenderCache &chunks, const World &world, const SurfacePat
                             for (int y = ground; y >= bottom; --y) {
                                 const auto bias = caveBias(settings, y, ground, cover, intensity, firstY, fallThrough);
                                 if (pattern.excavates(layer, point, y, bias)) {
-                                    decorateCaveBlock(chunks, x, z, y, settings, edition, random, firstY, lastY);
+                                    decorateCaveBlock(chunks, x, z, y, decoration, random);
                                 }
                             }
                         }
@@ -1984,7 +2163,8 @@ QByteArray chunkData(RenderedChunk &chunk, int chunkX, int chunkZ, qint64 now, c
     auto &blockEntities = chunk.blockEntities;
     if (usesOldBuildHeight(settings.edition)) {
         return legacyChunkData(chunkX, chunkZ, settings.edition, now, chunk.columns, chunk.ground, chunk.blocks,
-                              std::move(blockEntities), chunk.covered, chunk.undergroundBiome, chunk.undergroundTop, catalog, lighting);
+                              std::move(blockEntities), chunk.covered, chunk.undergroundBiome, chunk.undergroundTop, catalog, lighting,
+                              chunk.caveBiomes);
     }
     const int firstSection = chunk.firstSection;
     const bool referenceFormat = usesWorldPainterCodec(settings);
@@ -2022,6 +2202,12 @@ QByteArray chunkData(RenderedChunk &chunk, int chunkX, int chunkZ, qint64 now, c
         if (chunk.undergroundBiome) {
             const int quartLayers = std::clamp((chunk.undergroundTop - section * ChunkSize) / 4, 0, 4);
             std::fill_n(sectionBiomes.begin(), quartLayers * 16, *chunk.undergroundBiome);
+        }
+        if (!chunk.caveBiomes.empty()) {
+            const auto &caves = chunk.caveBiomes[section - firstSection];
+            for (std::size_t i = 0; i < caves.size(); ++i) {
+                if (caves[i] != Biome::Count) { sectionBiomes[i] = caves[i]; }
+            }
         }
         const bool hasBiomes = std::any_of(sectionBiomes.begin(), sectionBiomes.end(), [](Biome biome) { return biome != Biome::Plains; });
         if (!referenceFormat || hasBlocks || hasBiomes || (light && (!light->sky.isEmpty() || !light->block.isEmpty()))) {
@@ -2847,6 +3033,12 @@ static void exportDimension(const World &world, const World *ceiling, const QDir
     const bool decorateTunnels = decorations && tunnels && decoratesCaves(caves, settings.edition);
     const bool decorateCaverns = decorations && decoratesCaves(caverns, settings.edition) && present(Layer::Caverns, caverns);
     const bool decorateChasms = decorations && decoratesCaves(chasms, settings.edition) && present(Layer::Chasms, chasms);
+    std::optional<DripstoneBlocks> dripstone;
+    if (settings.edition <= Edition::Java117 &&
+        ((decorateTunnels && caves.dripstone) || (decorateCaverns && caverns.dripstone) || (decorateChasms && chasms.dripstone))) {
+        dripstone.emplace(catalog);
+    }
+    const auto *dripstoneBlocks = dripstone ? &*dripstone : nullptr;
     const bool fluids = settings.scheduleFluids && !usesOldBuildHeight(settings.edition);
     const bool cacheRegion = fluids || tunnels || decorateCaverns || decorateChasms;
     for (const auto [rz, rx] : regions) {
@@ -2881,12 +3073,13 @@ static void exportDimension(const World &world, const World *ceiling, const QDir
             const auto area = core.adjusted(-16, -16, 16, 16);
             TunnelCuts cuts;
             if (tunnels) { carveTunnels(cache, world, pattern, core, minY, maxY, caves, decorateTunnels ? &cuts : nullptr); }
-            if (decorateCaverns) { decorateCaveLayer(cache, world, pattern, area, Layer::Caverns, caverns, settings.edition, minY, maxY); }
-            if (decorateChasms) { decorateCaveLayer(cache, world, pattern, area, Layer::Chasms, chasms, settings.edition, minY, maxY); }
+            if (decorateCaverns) { decorateCaveLayer(cache, world, pattern, area, Layer::Caverns, caverns, settings.edition, minY, maxY, dripstoneBlocks); }
+            if (decorateChasms) { decorateCaveLayer(cache, world, pattern, area, Layer::Chasms, chasms, settings.edition, minY, maxY, dripstoneBlocks); }
             if (decorateTunnels) {
                 const auto seed = quint64(world.surfaceSettings ? world.surfaceSettings->terrainSeed : world.seed);
                 JavaRandom random(qint64((seed + quint64(core.x())) & quint64(65537 + core.y())));
-                for (const auto &[y, z, x] : cuts) { decorateCaveBlock(cache, x, z, y, caves, settings.edition, random, minY, maxY); }
+                const CaveDecoration decoration(world, pattern, caves, settings.edition, minY, maxY, dripstoneBlocks);
+                for (const auto &[y, z, x] : cuts) { decorateCaveBlock(cache, x, z, y, decoration, random); }
             }
             for (auto &[position, chunk] : cache) { addFeatures(chunk, position.first, position.second); }
             if (fluids) { scheduleFluidUpdates(cache, QRect(QPoint(minX, minZ), QPoint(maxX, maxZ)), fluidRandom); }

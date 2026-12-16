@@ -647,18 +647,33 @@ private:
         auto &decoration = clone(type("decorationSettings"));
         const auto &enabled = field(decoration, "enabledDecorations");
         Entries entries;
-        for (std::size_t i = 0; i < enabled.children.size(); i += 2) {
-            const auto *key = enabled.children[i];
-            const auto &range = key->text == "BROWN_MUSHROOM" ? settings.mushrooms : settings.lichen;
-            if (!range) { continue; }
+        const auto addDecoration = [&](const Object *key, const CaveLayerSettings::ElevationRange &range) {
             const Object *value = nullptr;
-            if (*range != CaveLayerSettings::ElevationRange{}) {
+            if (range != CaveLayerSettings::ElevationRange{}) {
                 QByteArray encoded(8, Qt::Uninitialized);
-                qToBigEndian<qint32>(range->bottom, encoded.data());
-                qToBigEndian<qint32>(range->top, encoded.data() + 4);
+                qToBigEndian<qint32>(range.bottom, encoded.data());
+                qToBigEndian<qint32>(range.top, encoded.data() + 4);
                 value = &array(type("decorationRange"), std::move(encoded));
             }
             entries.emplace_back(key, value);
+        };
+        for (std::size_t i = 0; i < enabled.children.size(); i += 2) {
+            const auto *key = enabled.children[i];
+            const auto &range = key->text == "BROWN_MUSHROOM" ? settings.mushrooms : settings.lichen;
+            if (range) { addDecoration(key, *range); }
+        }
+        if (settings.dripstone) {
+            const auto &patch = *settings.dripstone;
+            if (!patch.valid()) { throw std::runtime_error("Invalid dripstone patch settings."); }
+            const auto &noiseSettings = field(type("dripstoneSettings"), "noiseSettingsMap");
+            const auto *key = noiseSettings.children.at(0);
+            auto &noise = clone(*noiseSettings.children.at(1));
+            noise.scalars["range"] = patch.noise.range;
+            noise.scalars["roughness"] = patch.noise.roughness;
+            noise.scalars["scale"] = std::bit_cast<quint32>(patch.noise.scale);
+            noise.scalars["seed"] = patch.noise.seed;
+            decoration.fields["noiseSettingsMap"] = &hashMap(noiseSettings, {{key, &noise}});
+            addDecoration(key, patch.elevations);
         }
         decoration.fields["enabledDecorations"] = &hashMap(enabled, std::move(entries));
         result.fields["decorationSettings"] = &decoration;

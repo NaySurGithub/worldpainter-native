@@ -472,14 +472,33 @@ static std::optional<CaveLayerSettings> caveLayerSettings(const Object &dimensio
         const auto *decoration = value->get("decorationSettings");
         const auto *enabled = decoration ? decoration->get("enabledDecorations") : nullptr;
         if (enabled) {
+            const auto *noiseSettings = decoration->get("noiseSettingsMap");
             for (std::size_t i = 1; i < enabled->children.size(); i += 2) {
                 const auto *name = enabled->children[i - 1];
                 const auto *limit = enabled->children[i];
-                if (!name || (name->text != "BROWN_MUSHROOM" && name->text != "GLOW_LICHEN")) { continue; }
-                auto &range = (name->text == "BROWN_MUSHROOM" ? settings.mushrooms : settings.lichen).emplace();
+                if (!name) { continue; }
+                CaveLayerSettings::ElevationRange range;
                 if (limit && limit->data.size() == 8) {
                     range.bottom = qFromBigEndian<qint32>(limit->data.data());
                     range.top = std::max(range.bottom, qFromBigEndian<qint32>(limit->data.data() + 4));
+                }
+                if (name->text == "BROWN_MUSHROOM") { settings.mushrooms = range; }
+                if (name->text == "GLOW_LICHEN") { settings.lichen = range; }
+                if (name->text == "DRIPSTONE_CAVE_PATCHES") {
+                    CaveLayerSettings::DripstonePatch patch{range};
+                    if (noiseSettings) {
+                        for (std::size_t j = 1; j < noiseSettings->children.size(); j += 2) {
+                            const auto *key = noiseSettings->children[j - 1];
+                            const auto *noise = noiseSettings->children[j];
+                            if (!key || key->text != name->text || !noise) { continue; }
+                            patch.noise.range = int(noise->number("range", patch.noise.range));
+                            patch.noise.roughness = int(noise->number("roughness", patch.noise.roughness));
+                            patch.noise.scale = std::bit_cast<float>(quint32(noise->number("scale", std::bit_cast<quint32>(patch.noise.scale))));
+                            patch.noise.seed = noise->number("seed", patch.noise.seed);
+                            break;
+                        }
+                    }
+                    if (patch.valid()) { settings.dripstone = patch; }
                 }
             }
         } else if (!decoration) {

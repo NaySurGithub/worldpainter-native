@@ -120,7 +120,7 @@ public final class ExportReference {
             case "controlledRegion", "controlledLegacyLightsRegion" -> DefaultPlugin.JAVA_MCREGION;
             case "controlled12", "controlledLegacyLights12" -> DefaultPlugin.JAVA_ANVIL;
             case "controlled15", "controlledLegacyLights15" -> DefaultPlugin.JAVA_ANVIL_1_15;
-            case "controlled17", "controlledLegacyLights17" -> DefaultPlugin.JAVA_ANVIL_1_17;
+            case "controlled17", "controlledLegacyLights17", "controlledDripstone17" -> DefaultPlugin.JAVA_ANVIL_1_17;
             case "controlled18" -> DefaultPlugin.JAVA_ANVIL_1_18;
             case "controlled19" -> DefaultPlugin.JAVA_ANVIL_1_19;
             case "controlled205" -> DefaultPlugin.JAVA_ANVIL_1_20_5;
@@ -189,7 +189,8 @@ public final class ExportReference {
         final boolean controlled = args[0].startsWith("controlled");
         final boolean orderedPockets = args[0].equals("controlledPocketsOrder");
         final boolean mineral = args[0].equals("controlledOre") || orderedPockets;
-        final boolean cavern = args[0].startsWith("controlledCaverns");
+        final boolean dripstone = args[0].startsWith("controlledDripstone");
+        final boolean cavern = args[0].startsWith("controlledCaverns") || dripstone;
         final boolean chasm = args[0].startsWith("controlledChasms");
         final boolean tunnels = args[0].startsWith("controlledCaves");
         final boolean decorated = args[0].contains("Decorated");
@@ -459,9 +460,9 @@ public final class ExportReference {
         }
         if (cavern || lightCave) {
             final var settings = new CavernsSettings();
-            settings.setMinimumLevel(-58);
+            settings.setMinimumLevel(dripstone && legacy ? 5 : -58);
             settings.setMaximumLevel(49);
-            settings.setCavernsEverywhereLevel(6);
+            settings.setCavernsEverywhereLevel(dripstone ? 10 : 6);
             if (lightCave) {
                 settings.setFloodWithLava(true);
                 settings.setWaterLevel(-30);
@@ -474,7 +475,25 @@ public final class ExportReference {
                 surface.setExportSettings(new JavaExportSettings(drop, drop, floating, floating, floating,
                         false, false, true, true, false, false, false, true));
             }
-            settings.setCaveDecorationSettings(new CaveDecorationSettings(decorated, decorated, false, false));
+            final var caveDecorations = new CaveDecorationSettings(decorated, decorated, false, dripstone);
+            if (dripstone) {
+                settings.setWaterLevel(legacy ? 18 : -30);
+                final var enabledField = CaveDecorationSettings.class.getDeclaredField("enabledDecorations");
+                enabledField.setAccessible(true);
+                @SuppressWarnings("unchecked")
+                final var enabled = (Map<CaveDecorationSettings.Decoration, int[]>) enabledField.get(caveDecorations);
+                enabled.put(CaveDecorationSettings.Decoration.DRIPSTONE_CAVE_PATCHES, legacy ? new int[]{7, 44} : new int[]{-38, 35});
+                final var noiseField = CaveDecorationSettings.class.getDeclaredField("noiseSettingsMap");
+                noiseField.setAccessible(true);
+                @SuppressWarnings("unchecked")
+                final var noise = (Map<CaveDecorationSettings.Decoration, NoiseSettings>) noiseField.get(caveDecorations);
+                noise.put(CaveDecorationSettings.Decoration.DRIPSTONE_CAVE_PATCHES, new NoiseSettings(11L, 650, 0, 2.25f));
+                final var drop = JavaExportSettings.FloatMode.DROP;
+                final var floating = JavaExportSettings.FloatMode.LEAVE_FLOATING;
+                surface.setExportSettings(new JavaExportSettings(drop, drop, floating, floating, floating,
+                        false, false, false, false, false, false, false, true));
+            }
+            settings.setCaveDecorationSettings(caveDecorations);
             surface.setLayerSettings(Caverns.INSTANCE, settings);
             for (int x = 26; x < 42; x++) {
                 for (int z = 29; z < 44; z++) { tile.setLayerValue(Caverns.INSTANCE, x, z, 15); }

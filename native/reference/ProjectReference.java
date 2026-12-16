@@ -459,6 +459,7 @@ public final class ProjectReference {
         types.put("frostSettings", new FrostSettings());
         types.put("annotationSettings", new AnnotationsSettings());
         types.put("decorationSettings", new CaveDecorationSettings());
+        types.put("dripstoneSettings", new CaveDecorationSettings(false, false, false, true));
         types.put("decorationRange", new int[]{0, 0});
         types.put("integer", Integer.valueOf(175));
         types.put("terrain", Terrain.values());

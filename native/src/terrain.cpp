@@ -1937,11 +1937,20 @@ void writeHeightMap(const World &world, const QString &path) {
     require(file.commit(), file.errorString());
 }
 
+bool CaveLayerSettings::DripstonePatch::valid() const {
+    return elevations.bottom <= elevations.top && noise.range >= 0 && noise.range <= std::numeric_limits<int>::max() / 2 &&
+           noise.roughness >= 0 && noise.roughness <= 9 && std::isfinite(noise.scale) && noise.scale / 5.f > 0;
+}
+
 static void writeWorld(const World &world, QIODevice &file) {
     validateBounds(world.bounds);
     const auto title = world.name.toUtf8();
     require(title.size() <= 4096, "Project name is too long.");
-    const bool annotations = world.annotationSettings || std::any_of(world.cells.cbegin(), world.cells.cend(), [](const auto &cell) {
+    const std::array caves{&world.cavernSettings, &world.chasmSettings, &world.caveSettings};
+    const bool cavePatches = std::any_of(caves.cbegin(), caves.cend(), [](const auto *settings) {
+        return *settings && settings->value().dripstone.has_value();
+    });
+    const bool annotations = cavePatches || world.annotationSettings || std::any_of(world.cells.cbegin(), world.cells.cend(), [](const auto &cell) {
         return cell.annotation != 0;
     });
     QByteArray data;
@@ -1967,7 +1976,7 @@ static void writeWorld(const World &world, QIODevice &file) {
     // Store bounded byte lengths so file input never allocates through QDataStream's container deserializers.
     const quint8 anchors = world.surfaceSettings ?
         quint8(world.surfaceSettings->topLayersFollowTerrain) | (quint8(world.surfaceSettings->subsurfaceLayersFollowTerrain) << 1) : 0;
-    const quint16 version = annotations ? 21 : !world.undergroundPockets.isEmpty() ? 20 : !world.groundCover.isEmpty() ? 19
+    const quint16 version = cavePatches ? 22 : annotations ? 21 : !world.undergroundPockets.isEmpty() ? 20 : !world.groundCover.isEmpty() ? 19
         : !world.customTerrain.isEmpty() || anchors ? 18 : world.tileFactory ? 17 : 16;
     stream << version << world.seed << qint16(world.seaLevel) << world.bounds << world.spawn << quint16(title.size());
     require(stream.writeRawData(title.constData(), title.size()) == title.size(), file.errorString());
@@ -2061,6 +2070,17 @@ static void writeWorld(const World &world, QIODevice &file) {
             require(stream.writeRawData(font.constData(), font.size()) == font.size(), file.errorString());
         }
     }
+    if (version >= 22) {
+        for (const auto *settings : caves) {
+            if (!*settings) { continue; }
+            const auto &dripstone = settings->value().dripstone;
+            stream << quint8(dripstone.has_value());
+            if (!dripstone) { continue; }
+            require(dripstone->valid(), "Invalid dripstone patch settings.");
+            stream << qint32(dripstone->elevations.bottom) << qint32(dripstone->elevations.top) << dripstone->noise.seed
+                   << qint32(dripstone->noise.range) << qint32(dripstone->noise.roughness) << double(dripstone->noise.scale);
+        }
+    }
     require(file.write(payload) == payload.size() && stream.status() == QDataStream::Ok, file.errorString());
 }
 
@@ -2073,7 +2093,7 @@ static World readWorld(QIODevice &file, qint64 length) {
     quint16 version, titleSize;
     qint16 sea;
     stream >> version >> world.seed >> sea >> world.bounds >> world.spawn >> titleSize;
-    require(stream.status() == QDataStream::Ok && version >= 1 && version <= 21, "Unsupported Native project format.");
+    require(stream.status() == QDataStream::Ok && version >= 1 && version <= 22, "Unsupported Native project format.");
     validateBounds(world.bounds);
     require(sea >= MinY && sea <= MaxY && titleSize <= 4096 && world.bounds.contains(world.spawn),
             "Invalid project metadata.");
@@ -2289,6 +2309,20 @@ static World readWorld(QIODevice &file, qint64 length) {
             const auto font = file.read(length);
             require(font.size() == length, "Incomplete annotation font.");
             world.annotationSettings = AnnotationSettings{bool(flags & 2), flags & 4 ? QString{} : QString::fromUtf8(font), size};
+        }
+    }
+    if (version >= 22) {
+        for (auto *settings : {&world.cavernSettings, &world.chasmSettings, &world.caveSettings}) {
+            if (!*settings) { continue; }
+            quint8 enabled;
+            stream >> enabled;
+            require(stream.status() == QDataStream::Ok && enabled <= 1, "Invalid dripstone patch flag.");
+            if (!enabled) { continue; }
+            auto &patch = settings->value().dripstone.emplace();
+            double scale;
+            stream >> patch.elevations.bottom >> patch.elevations.top >> patch.noise.seed >> patch.noise.range >> patch.noise.roughness >> scale;
+            patch.noise.scale = float(scale);
+            require(stream.status() == QDataStream::Ok && patch.valid(), "Invalid dripstone patch settings.");
         }
     }
     const int cellBytes = version == 1 ? FirstCellBytes : version == 2 ? SecondCellBytes : version < 5 ? ResourceCellBytes
