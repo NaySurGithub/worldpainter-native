@@ -69,6 +69,7 @@ private:
     void openMcp();
     void openRelief();
     void manageOverlays();
+    void manageBrushFilters();
     void runTask(QString title, Task task, bool cancellable = true);
     void showError(const QString &text);
 

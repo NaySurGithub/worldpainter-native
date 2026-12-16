@@ -424,6 +424,9 @@ QWidget *Editor::buildInspector() {
     auto *dry = new QCheckBox("Dry terrain only");
     connect(dry, &QCheckBox::toggled, this, [this](bool on) { canvas_->brush().onlyLand = on; });
     layout->addWidget(dry);
+    auto *filters = new QPushButton("Brush filters…", panel);
+    connect(filters, &QPushButton::clicked, this, &Editor::manageBrushFilters);
+    layout->addWidget(filters);
 
     layout->addSpacing(4);
     layout->addWidget(line());
@@ -1115,6 +1118,60 @@ void Editor::manageOverlays() {
     });
     select(selected->currentIndex());
     if (accept(dialog, layout, "Apply")) { document_.setOverlays(std::move(overlays), enabled->isChecked()); }
+}
+
+void Editor::manageBrushFilters() {
+    auto &brush = canvas_->brush();
+    QDialog dialog(this);
+    auto *layout = form(dialog, "Brush filters");
+    auto *outside = new QCheckBox("Apply outside the elevation range", &dialog);
+    outside->setChecked(brush.outsideElevation);
+    layout->addRow(outside);
+    auto *feather = new QCheckBox("Fade across four blocks at the elevation limits", &dialog);
+    feather->setChecked(brush.featherElevation);
+    layout->addRow(feather);
+    auto *slope = new QComboBox(&dialog);
+    slope->addItems({"Any slope", "At least", "At most"});
+    slope->setCurrentIndex(brush.slopeDegrees < 0 ? 0 : brush.slopeAbove ? 1 : 2);
+    auto *degrees = integer(0, 89, brush.slopeDegrees >= 0 ? brush.slopeDegrees : 30, &dialog);
+    degrees->setSuffix("°");
+    degrees->setEnabled(slope->currentIndex() != 0);
+    connect(slope, &QComboBox::currentIndexChanged, &dialog, [degrees](int value) { degrees->setEnabled(value != 0); });
+    auto *slopeRow = new QHBoxLayout;
+    slopeRow->addWidget(slope);
+    slopeRow->addWidget(degrees);
+    layout->addRow("Slope", slopeRow);
+    QVector<BrushTarget> targets{std::monostate{}};
+    QStringList names{"None"};
+    for (int i = 0; i < int(Terrain::Count); ++i) {
+        targets.append(Terrain(i));
+        names.append(QStringLiteral("Material · %1").arg(QString::fromLatin1(name(Terrain(i)))));
+    }
+    for (int i = 0; i < int(Biome::Count); ++i) {
+        targets.append(Biome(i));
+        names.append(QStringLiteral("Biome · %1").arg(QString::fromLatin1(name(Biome(i)))));
+    }
+    for (const auto layer : {Layer::Trees, Layer::Snow, Layer::Frost, Layer::Sand, Layer::Void, Layer::Lava, Layer::Resources,
+                            Layer::Caverns, Layer::Chasms, Layer::Caves}) {
+        targets.append(layer);
+        names.append(QStringLiteral("Layer · %1").arg(QString::fromLatin1(name(layer))));
+    }
+    const auto target = [&](const BrushTarget &value) {
+        auto *choice = new QComboBox(&dialog);
+        choice->addItems(names);
+        choice->setCurrentIndex(std::max<qsizetype>(0, targets.indexOf(value)));
+        return choice;
+    };
+    auto *include = target(brush.onlyOn), *exclude = target(brush.exceptOn);
+    layout->addRow("Only on", include);
+    layout->addRow("Except on", exclude);
+    if (!accept(dialog, layout, "Apply filters")) { return; }
+    brush.outsideElevation = outside->isChecked();
+    brush.featherElevation = feather->isChecked();
+    brush.slopeDegrees = slope->currentIndex() == 0 ? -1 : degrees->value();
+    brush.slopeAbove = slope->currentIndex() == 1;
+    brush.onlyOn = targets[include->currentIndex()];
+    brush.exceptOn = targets[exclude->currentIndex()];
 }
 
 void Editor::openMcp() {

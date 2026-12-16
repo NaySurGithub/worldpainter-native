@@ -65,6 +65,13 @@ float quantizedHeight(float height) {
 
 int blockHeight(const Cell &cell) { return int(std::floor(double(cell.height) + 0.5)); }
 
+bool matches(const Cell &cell, const BrushTarget &target) {
+    if (const auto *material = std::get_if<Terrain>(&target)) { return cell.terrain == *material; }
+    if (const auto *biome = std::get_if<Biome>(&target)) { return cell.biome == *biome; }
+    if (const auto *layer = std::get_if<Layer>(&target)) { return hasLayer(cell, *layer); }
+    return false;
+}
+
 float radialStrength(BrushShape shape, int dx, int dz, int radius) {
     dx = std::abs(dx);
     dz = std::abs(dz);
@@ -638,11 +645,7 @@ void Document::erode(QPoint center) {
             const QPoint point(x, z);
             const auto occupied = world_.contains(point);
             float strength = radialStrength(brush_.shape, x - center.x(), z - center.y(), radius) * level;
-            if (occupied) {
-                const auto &cell = world_.at(point);
-                if (cell.height < brush_.minHeight || cell.height > brush_.maxHeight ||
-                    (brush_.onlyLand && cell.height < cell.water)) { strength = 0; }
-            }
+            if (occupied) { strength = filterStrength(point, strength); }
             if (strength != 1 && erosionRandom_.nextFloat() >= strength) { continue; }
             const int dx = erosionRandom_.nextBoolean() ? -1 : 1;
             const int dz = erosionRandom_.nextBoolean() ? -1 : 1;
@@ -748,29 +751,31 @@ void Document::applyStamp(QPointF point) {
                          ((center.y() - radius) >> 7) == ((center.y() + radius) >> 7);
     const float peak = world_.contains(center) ? world_.at(center).height - MinY : 0;
     const float peakHeight = std::clamp(peak + (inverted_ ? -heightAdjustment : heightAdjustment), 0.0f, float(MaxY - MinY));
+    const auto minimum = float(brush_.outsideElevation ? brush_.maxHeight : brush_.minHeight);
+    const auto maximum = float(brush_.outsideElevation ? brush_.minHeight : brush_.maxHeight);
     static const PerlinNoise mountainNoise(67);
     constexpr float MountainBlobSize = 32.771f;
     QRect dirty;
-    for (int z = area.top(); z <= area.bottom(); ++z) {
-        for (int x = area.left(); x <= area.right(); ++x) {
+    for (int x = area.left(); x <= area.right(); ++x) {
+        for (int z = area.top(); z <= area.bottom(); ++z) {
             const double dx = std::abs(x - point.x());
             const double dz = std::abs(z - point.y());
             const double distance = (isSquareBrush(brush_.shape) ? std::max(dx, dz) : std::hypot(dx, dz)) / radius;
             if (!timed && distance > 1) { continue; }
             const auto &current = world_.at({x, z});
-            if (!current.present || current.height < brush_.minHeight || current.height > brush_.maxHeight ||
-                (brush_.onlyLand && current.height < current.water)) { continue; }
+            if (!current.present) { continue; }
             auto next = current;
-            const float weight = !timed && !intensity && brush_.shape == BrushShape::Soft ? 1 - distance * distance
+            const float strength = !timed && !intensity && brush_.shape == BrushShape::Soft ? 1 - distance * distance
                 : radialStrength(brush_.shape, x - center.x(), z - center.y(), radius);
+            const float weight = filterStrength({x, z}, strength);
             if (!(weight > 0)) { continue; }
             const float amount = pressure_ * (weight * level);
             switch (brush_.tool) {
                 case Tool::Raise:
                 case Tool::Lower: {
                     const bool lower = (brush_.tool == Tool::Lower) != inverted_;
-                    const float target = lower ? std::max(current.height - heightAdjustment, float(brush_.minHeight))
-                                               : std::min(current.height + heightAdjustment, float(brush_.maxHeight));
+                    const float target = lower ? std::max(current.height - heightAdjustment, minimum)
+                                               : std::min(current.height + heightAdjustment, maximum);
                     const float height = weight * target + (1 - weight) * current.height;
                     if (lower ? height < current.height : height > current.height) { next.height = height; }
                     break;
@@ -850,6 +855,33 @@ void Document::applyStamp(QPointF point) {
         strokeBounds_ |= dirty;
         emit changed(dirty);
     }
+}
+
+float Document::filterStrength(QPoint point, float strength) const {
+    if (!(strength > 0) || !world_.contains(point)) { return 0; }
+    const auto &cell = world_.at(point);
+    const int height = blockHeight(cell);
+    if ((brush_.onlyLand && height < cell.water) || matches(cell, brush_.exceptOn) ||
+        (!std::holds_alternative<std::monostate>(brush_.onlyOn) && !matches(cell, brush_.onlyOn))) { return 0; }
+    int distance = 0;
+    if (brush_.outsideElevation) {
+        if (height > brush_.minHeight && height < brush_.maxHeight) { distance = std::min(height - brush_.minHeight, brush_.maxHeight - height); }
+    } else {
+        distance = std::max({0, brush_.minHeight - height, height - brush_.maxHeight});
+    }
+    if (distance > 0) { return brush_.featherElevation ? std::max((1 - distance / 4.0f) * strength, 0.0f) : 0.0f; }
+    if (brush_.slopeDegrees >= 0) {
+        const auto elevation = [&](QPoint offset) {
+            const auto location = point + offset;
+            return world_.contains(location) ? world_.at(location).height : -std::numeric_limits<float>::max();
+        };
+        const auto incline = [&](QPoint offset, float length) { return std::abs(elevation(offset) - elevation(-offset)) / length; };
+        constexpr float diagonal = 2.82842712474619f;
+        const auto slope = std::max({incline({1, 0}, 2), incline({0, 1}, 2), incline({1, 1}, diagonal), incline({1, -1}, diagonal)});
+        const auto threshold = float(std::tan(brush_.slopeDegrees / (180 / std::numbers::pi)));
+        if (brush_.slopeAbove ? slope < threshold : slope > threshold) { return 0; }
+    }
+    return strength;
 }
 
 World readHeightMap(const QString &path, QString name, int minY, int maxY, int seaLevel) {

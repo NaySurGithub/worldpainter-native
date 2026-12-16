@@ -13,6 +13,7 @@
 #include <limits>
 #include <optional>
 #include <unordered_map>
+#include <variant>
 
 namespace wp {
 
@@ -36,6 +37,7 @@ enum class BrushShape {
 };
 enum class FlattenMode { Both, RaiseOnly, LowerOnly };
 enum class Landscape { Archipelago, Mountains, Hills, Flat };
+using BrushTarget = std::variant<std::monostate, Terrain, Biome, Layer>;
 
 struct Cell {
     float height = 64;
@@ -70,6 +72,12 @@ struct Brush {
     bool onlyLand = false;
     bool floodWithLava = false;
     FlattenMode flattenMode = FlattenMode::Both;
+    bool featherElevation = false;
+    bool outsideElevation = false;
+    int slopeDegrees = -1;
+    bool slopeAbove = true;
+    BrushTarget onlyOn;
+    BrushTarget exceptOn;
 };
 
 struct ResourceDeposit {
@@ -202,6 +210,7 @@ private:
     friend class AddDimensionCommand;
     friend class OverlayCommand;
     void applyStamp(QPointF point);
+    float filterStrength(QPoint point, float strength) const;
     void flood(QPoint point);
     void erode(QPoint point);
     void raisePyramid(QPoint point, bool rotated);

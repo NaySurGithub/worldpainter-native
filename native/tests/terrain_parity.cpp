@@ -187,6 +187,31 @@ QByteArray paintedLayerSnapshot() {
     return bytes;
 }
 
+QByteArray filteredBrushSnapshot() {
+    auto world = generateUpstreamTerrain("Parity", QRect(-1, 0, 1, 1), -567,
+        {.shape = Shape::Flat, .baseHeight = 68, .beaches = false});
+    for (int z = 0; z < 128; ++z) {
+        for (int x = 0; x < 128; ++x) {
+            auto &cell = world.at({x - 128, z});
+            cell.height = 67 + (x * 7 % 25 - z * 11 % 21) * 0.5f;
+            cell.terrain = (x / 7 + z / 5) % 3 == 0 ? Terrain::Sand : Terrain::Grass;
+            if ((x + z) % 11 == 0) { cell.layers |= quint8(Layer::Frost); }
+        }
+    }
+    Document document;
+    document.replace(std::move(world));
+    const Brush raise{.radius = 22, .strength = 82, .minHeight = 63, .maxHeight = 72,
+        .featherElevation = true, .slopeDegrees = 28, .onlyOn = Terrain::Grass, .exceptOn = Layer::Frost};
+    document.applyBrush(raise, {-63, 56}, false, 0.89f);
+    const Brush lower{.shape = BrushShape::Square, .radius = 17, .strength = 41, .minHeight = 65, .maxHeight = 70,
+        .outsideElevation = true, .slopeDegrees = 38, .slopeAbove = false};
+    document.applyBrush(lower, {-64, 46}, true);
+    QByteArray bytes;
+    QDataStream out(&bytes, QIODevice::WriteOnly);
+    for (const auto &cell : document.world().cells) { out << cell.rawHeight(); }
+    return bytes;
+}
+
 QByteArray sculptSnapshot(bool mountains) {
     auto world = generateUpstreamTerrain("Parity", QRect(-1, 0, 1, 1), -567,
         {.shape = Shape::Flat, .baseHeight = 68, .beaches = false});
@@ -289,6 +314,8 @@ int main(int argc, char **argv) {
           sculptSnapshot(true), 5);
     check("painted-layers.bin", "3221d1642ae31ae5906c895ccafa460b62609fb4ccb9a4a4b047c1a209b749d9",
           paintedLayerSnapshot(), 3);
-    if (!failures) { std::cout << "Seven terrain fixtures and seven brush fixtures match Java byte for byte.\n"; }
+    check("filtered-height.bin", "18c2c69da25329deedae3260c52c4cb31e834558b72386983f926790db2b2a2e",
+          filteredBrushSnapshot(), 4);
+    if (!failures) { std::cout << "Seven terrain fixtures and eight brush fixtures match Java byte for byte.\n"; }
     return failures ? 1 : 0;
 }

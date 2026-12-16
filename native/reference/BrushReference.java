@@ -23,11 +23,13 @@ import org.pepsoft.worldpainter.operations.RaisePyramid;
 import org.pepsoft.worldpainter.operations.RaiseRotatedPyramid;
 import org.pepsoft.worldpainter.operations.TerrainShapingOptions;
 import org.pepsoft.worldpainter.layers.FloodWithLava;
+import org.pepsoft.worldpainter.layers.Frost;
 import org.pepsoft.worldpainter.layers.Caverns;
 import org.pepsoft.worldpainter.layers.Chasms;
 import org.pepsoft.worldpainter.layers.Resources;
 import org.pepsoft.worldpainter.layers.Layer;
 import org.pepsoft.worldpainter.painting.NibbleLayerPaint;
+import org.pepsoft.worldpainter.panels.DefaultFilter;
 import org.pepsoft.worldpainter.BrushControl;
 import org.pepsoft.worldpainter.MapDragControl;
 
@@ -221,6 +223,29 @@ public final class BrushReference {
                 for (int x = -128; x < 128; x++) {
                     for (final var layer : painted) { out.writeByte(surface.getLayerValueAt(layer, x, z)); }
                 }
+            }
+        }
+        for (int z = 0; z < 128; z++) {
+            for (int x = 0; x < 128; x++) {
+                tile.setHeight(x, z, 67 + (x * 7 % 25 - z * 11 % 21) * 0.5f);
+                tile.setTerrain(x, z, (x / 7 + z / 5) % 3 == 0 ? Terrain.SAND : Terrain.GRASS);
+                tile.setBitLayerValue(Frost.INSTANCE, x, z, (x + z) % 11 == 0);
+            }
+        }
+        operation.setBrush(SymmetricBrush.COSINE_CIRCLE.clone());
+        operation.setRadius(22);
+        operation.setLevel(0.82f);
+        operation.setFilter(DefaultFilter.buildForDimension(surface).betweenLevels(63, 72).feather()
+                .slopeIsAbove(28).onlyOn(Terrain.GRASS).exceptOn(Frost.INSTANCE).build());
+        tick.invoke(operation, -63, 56, false, true, 0.89f);
+        operation.setBrush(SymmetricBrush.CONSTANT_SQUARE.clone());
+        operation.setRadius(17);
+        operation.setLevel(0.41f);
+        operation.setFilter(DefaultFilter.buildForDimension(surface).betweenLevels(70, 65).slopeIsBelow(38).build());
+        tick.invoke(operation, -64, 46, true, true, 1.0f);
+        try (var out = new DataOutputStream(new BufferedOutputStream(Files.newOutputStream(directory.resolve("filtered-height.bin"))))) {
+            for (int z = 0; z < 128; z++) {
+                for (int x = 0; x < 128; x++) { out.writeInt(tile.getRawHeight(x, z)); }
             }
         }
     }

@@ -13,6 +13,8 @@
 #include <QJsonObject>
 #include <QHash>
 #include <QLockFile>
+#include <algorithm>
+#include <array>
 #include <cmath>
 #include <iostream>
 #include <stdexcept>
@@ -23,6 +25,9 @@ constexpr auto Revision = "2025-11-25";
 constexpr auto Modern = "2026-07-28";
 constexpr auto ProtocolKey = "io.modelcontextprotocol/protocolVersion";
 const QJsonObject ServerInfo{{"name", "worldpainter-native"}, {"version", "0.1.0"}};
+constexpr std::array paintLayers{Layer::Trees, Layer::Snow, Layer::Frost, Layer::Sand, Layer::Void, Layer::Lava,
+                                 Layer::Resources, Layer::Caverns, Layer::Chasms, Layer::Caves};
+const QStringList editions{"1.21.11", "26.1", "1.20.5", "1.19", "1.18", "1.17", "1.15", "1.12", "mcregion"};
 
 QByteArray fingerprint(const QString &path) {
     if (!QFileInfo::exists(path)) { return {}; }
@@ -40,6 +45,27 @@ QJsonObject schema(QJsonObject fields = {}, QJsonArray required = {}) {
 
 QJsonObject integerSchema(int minimum, int maximum) {
     return {{"type", "integer"}, {"minimum", minimum}, {"maximum", maximum}};
+}
+
+bool boolean(const QJsonObject &params, const QString &name, bool fallback = false) {
+    const auto value = params.value(name);
+    if (value.isUndefined()) { return fallback; }
+    if (!value.isBool()) { throw std::invalid_argument(QStringLiteral("%1 must be a boolean.").arg(name).toStdString()); }
+    return value.toBool();
+}
+
+template <typename Enum> Enum paletteValue(const QString &entry, Enum count) {
+    for (int i = 0; i < int(count); ++i) {
+        const auto choice = Enum(i);
+        if (entry.compare(QString::fromLatin1(name(choice)), Qt::CaseInsensitive) == 0) { return choice; }
+    }
+    throw std::invalid_argument("Choose a known palette name for the specified brush.");
+}
+
+QJsonArray brushNames() {
+    QJsonArray shapes;
+    for (int i = 0; i < int(BrushShape::Count); ++i) { shapes.append(QString::fromLatin1(name(BrushShape(i)))); }
+    return shapes;
 }
 
 QJsonObject tool(const char *name, const char *description, QJsonObject input, bool readOnly) {
@@ -146,7 +172,11 @@ private:
             tool("terrain_stamp", "Apply a single brush tick to the open terrain as one undoable edit.",
                 schema({{"x", coordinate}, {"z", coordinate}, {"radius", integerSchema(1, 256)},
                         {"strength", integerSchema(1, 100)}, {"tool", QJsonObject{{"type", "string"}, {"enum", QJsonArray{
-                             "raise", "lower", "smooth", "flatten", "erode", "flood", "lava", "sponge", "mountain", "pyramid", "rotated_pyramid"}}}},
+                             "raise", "lower", "smooth", "flatten", "erode", "flood", "lava", "sponge", "mountain", "pyramid", "rotated_pyramid",
+                             "material", "biome", "layer"}}}},
+                        {"shape", QJsonObject{{"type", "string"}, {"enum", brushNames()}}},
+                        {"target", QJsonObject{{"type", "string"}, {"description", "The WorldPainter palette name for material, biome, or layer painting."}}},
+                        {"pressure", QJsonObject{{"type", "number"}, {"minimum", 0}, {"maximum", 1}}},
                         {"invert", QJsonObject{{"type", "boolean"}}}}, {"x", "z", "tool"}), false),
             tool("dimension_select", "Switch to a playable dimension in the open project.",
                 schema({{"dimension", QJsonObject{{"type", "string"}, {"enum", QJsonArray{"overworld", "nether", "end"}}}}},
@@ -155,7 +185,12 @@ private:
             tool("terrain_redo", "Redo the most recently undone terrain edit in this MCP session.", schema(), false)
         };
         if (nativeTarget()) { tools.append(tool("project_save", "Save the current terrain to the configured native project.", schema(), false)); }
-        if (!exportTarget_.isEmpty()) { tools.append(tool("minecraft_export", "Write a new Java 1.21.11 save to the configured destination.", schema(), false)); }
+        if (!exportTarget_.isEmpty()) {
+            const QJsonObject flag{{"type", "boolean"}};
+            tools.append(tool("minecraft_export", "Write a new Minecraft Java save to the configured destination.",
+                schema({{"version", QJsonObject{{"type", "string"}, {"enum", QJsonArray::fromStringList(editions)}}},
+                        {"worldPainterEncoding", flag}, {"resources", flag}, {"caves", flag}, {"lighting", flag}, {"fluidTicks", flag}}), false));
+        }
         return tools;
     }
 
@@ -184,13 +219,19 @@ private:
             const auto point = location(arguments);
             if (!world.contains(point)) { throw std::invalid_argument("This terrain column is outside the editable world."); }
             const auto &cell = world.at(point);
+            QJsonObject layers{{"Resources", cell.resourceLevel}, {"Caverns", cell.cavernLevel}, {"Chasms", cell.chasmLevel}, {"Caves", cell.caveLevel}};
+            for (const auto layer : paintLayers) {
+                if (layer >= Layer::Resources) { continue; }
+                if (hasLayer(cell, layer)) { layers[QString::fromLatin1(name(layer))] = true; }
+            }
             return {{"x", point.x()}, {"z", point.y()}, {"height", cell.height}, {"rawHeight", cell.rawHeight()},
-                    {"water", cell.water}, {"material", name(cell.terrain)}, {"biome", name(cell.biome)}};
+                    {"water", cell.water}, {"material", name(cell.terrain)}, {"biome", name(cell.biome)}, {"layers", layers}};
         }
         if (tool == "terrain_stamp") {
             static const QHash<QString, Tool> types{{"raise", Tool::Raise}, {"lower", Tool::Lower}, {"smooth", Tool::Smooth},
                 {"flatten", Tool::Flatten}, {"erode", Tool::Erode}, {"flood", Tool::Flood}, {"lava", Tool::Flood}, {"sponge", Tool::Drain},
-                {"mountain", Tool::Ridge}, {"pyramid", Tool::Pyramid}, {"rotated_pyramid", Tool::RotatedPyramid}};
+                {"mountain", Tool::Ridge}, {"pyramid", Tool::Pyramid}, {"rotated_pyramid", Tool::RotatedPyramid},
+                {"material", Tool::Paint}, {"biome", Tool::Biome}, {"layer", Tool::Layer}};
             const auto point = location(arguments);
             const auto selected = arguments.value("tool").toString();
             if (!world.contains(point) || !types.contains(selected)) { throw std::invalid_argument("Choose a supported tool and a point inside the map."); }
@@ -199,10 +240,22 @@ private:
             brush.radius = integer(arguments, "radius", 1, 256, 24);
             brush.strength = integer(arguments, "strength", 1, 100, 55);
             brush.floodWithLava = selected == "lava";
-            const auto invert = arguments.value("invert");
-            if (!invert.isUndefined() && !invert.isBool()) { throw std::invalid_argument("invert must be a boolean."); }
+            if (arguments.contains("shape")) { brush.shape = paletteValue(arguments.value("shape").toString(), BrushShape::Count); }
+            const auto target = arguments.value("target").toString();
+            if (brush.tool == Tool::Paint) { brush.terrain = paletteValue(target, Terrain::Count); }
+            if (brush.tool == Tool::Biome) { brush.biome = paletteValue(target, Biome::Count); }
+            if (brush.tool == Tool::Layer) {
+                const auto layer = std::find_if(paintLayers.begin(), paintLayers.end(), [&](Layer layer) {
+                    return target.compare(QString::fromLatin1(name(layer)), Qt::CaseInsensitive) == 0;
+                });
+                if (layer == paintLayers.end()) { throw std::invalid_argument("Choose a known layer name for the layer brush."); }
+                brush.layer = *layer;
+            }
+            const auto pressureValue = arguments.value("pressure");
+            const double pressure = pressureValue.isUndefined() ? 1 : pressureValue.toDouble(-1);
+            if (!std::isfinite(pressure) || pressure < 0 || pressure > 1) { throw std::invalid_argument("pressure must be a number from 0 to 1."); }
             const auto step = document_.history().index();
-            document_.applyBrush(brush, point, invert.toBool());
+            document_.applyBrush(brush, point, boolean(arguments, "invert"), float(pressure));
             return {{"changed", document_.history().index() != step}, {"height", world.at(point).height}};
         }
         if (tool == "terrain_undo" || tool == "terrain_redo") {
@@ -222,7 +275,15 @@ private:
             return {{"path", target_}};
         }
         if (tool == "minecraft_export" && !exportTarget_.isEmpty()) {
-            exportAnvil(document_.project(), exportTarget_);
+            const auto version = arguments.contains("version") ? arguments.value("version").toString() : editions.front();
+            const int edition = editions.indexOf(version);
+            if (edition < 0) { throw std::invalid_argument("Choose a supported Minecraft Java format."); }
+            const bool compatible = boolean(arguments, "worldPainterEncoding");
+            exportAnvil(document_.project(), exportTarget_, {.edition = ExportSettings::Edition(edition),
+                .layout = compatible ? ExportSettings::Layout::WorldPainter : ExportSettings::Layout::ModernAnvil,
+                .subsurface = compatible ? ExportSettings::Subsurface::Stone : ExportSettings::Subsurface::StoneAndDeepslate,
+                .includeResources = boolean(arguments, "resources"), .includeCaverns = boolean(arguments, "caves"),
+                .includeLighting = boolean(arguments, "lighting"), .scheduleFluids = boolean(arguments, "fluidTicks")});
             return {{"path", exportTarget_}};
         }
         throw std::invalid_argument("Unknown or unavailable tool.");
