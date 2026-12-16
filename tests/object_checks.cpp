@@ -28,6 +28,26 @@ QByteArray readFile(const QString &path) {
     return file.readAll();
 }
 
+// Replaces the objects in a project's Custom Objects layers by the same objects loaded from their files.
+Project withLoadedObjects(const LegacyImport &imported, const QString &directory) {
+    auto project = imported.project();
+    for (auto &layer : project.dimensions[Overworld].objectLayers) {
+        for (auto &object : layer.objects) {
+            for (const auto &suffix : customObjectFileSuffixes()) {
+                const auto file = QDir(directory).filePath(object.name + "." + suffix);
+                if (!QFile::exists(file)) { continue; }
+                auto loaded = loadCustomObject(file);
+                const auto attributes = object.attributes;
+                object = loaded;
+                object.attributes = attributes;
+                object.attributes.file = loaded.attributes.file;
+            }
+        }
+        layer.java.clear();
+    }
+    return project;
+}
+
 // --export <project.world> <12111|112> <output> [Java region or SHA-256 digest]
 int exportProject(const QStringList &arguments) {
     const auto imported = readLegacyWorld(arguments[2]);
@@ -37,10 +57,10 @@ int exportProject(const QStringList &arguments) {
         .layout = ExportSettings::Layout::WorldPainter, .subsurface = ExportSettings::Subsurface::Project,
         .scheduleFluids = true, .clockMillis = 1700000000000LL, .plantSeed = imported.world.seed};
     QDir(arguments[4]).removeRecursively();
-    exportAnvil(imported.project(), arguments[4], options);
+    exportAnvil(arguments.size() == 7 ? withLoadedObjects(imported, arguments[6]) : imported.project(), arguments[4], options);
     const auto bytes = readFile(QDir(arguments[4]).filePath("region/r.0.0.mca"));
     const auto digest = QCryptographicHash::hash(bytes, QCryptographicHash::Sha256).toHex();
-    if (arguments.size() == 6) {
+    if (arguments.size() >= 6) {
         if (QFile::exists(arguments[5])) {
             require(readFile(arguments[5]) == bytes, "The Custom Objects region differs from the Java reference");
         } else {
@@ -133,8 +153,56 @@ int main(int argc, char **argv) {
     QCoreApplication app(argc, argv);
     const auto arguments = app.arguments();
     try {
-        if ((arguments.size() == 5 || arguments.size() == 6) && arguments[1] == "--export") { return exportProject(arguments); }
+        if (arguments.size() >= 5 && arguments.size() <= 7 && arguments[1] == "--export") { return exportProject(arguments); }
         if (arguments.size() == 4 && arguments[1] == "--edit") { return editProject(arguments); }
+        if (arguments.size() == 4 && arguments[1] == "--files") {
+            // --files <project.world> <directory>: object files load like the objects Java stored in the project.
+            const auto imported = readLegacyWorld(arguments[2]);
+            int checked = 0;
+            for (const auto &layer : imported.world.objectLayers) {
+                for (const auto &stored : layer.objects) {
+                    QString file;
+                    for (const auto &suffix : customObjectFileSuffixes()) {
+                        const auto candidate = QDir(arguments[3]).filePath(stored.name + "." + suffix);
+                        if (QFile::exists(candidate)) { file = candidate; }
+                    }
+                    if (file.isEmpty()) { continue; }
+                    auto loaded = loadCustomObject(file);
+                    // The fixture turns random rotation on and clears the file attribute.
+                    loaded.attributes.randomRotation = stored.attributes.randomRotation;
+                    loaded.attributes.connectBlocks = stored.attributes.connectBlocks;
+                    loaded.attributes.file = stored.attributes.file;
+                    const auto describe = [](const CustomObject &object) {
+                        QStringList blocks;
+                        for (int x = 0; x < object.size.x; ++x) {
+                            for (int y = 0; y < object.size.y; ++y) {
+                                for (int z = 0; z < object.size.z; ++z) {
+                                    const auto index = object.blockAt(x, y, z);
+                                    if (index < 0) { continue; }
+                                    const auto &m = object.palette[index];
+                                    QStringList properties;
+                                    for (auto it = m.properties.cbegin(); it != m.properties.cend(); ++it) { properties.append(it.key() + '=' + it.value()); }
+                                    blocks.append(QStringLiteral("%1,%2,%3 %4[%5]").arg(x).arg(y).arg(z).arg(m.id, properties.join(',')));
+                                }
+                            }
+                        }
+                        return blocks;
+                    };
+                    if (loaded.size != stored.size || describe(loaded) != describe(stored) || !(loaded.offset() == stored.offset()) ||
+                        loaded.blockEntities.size() != stored.blockEntities.size() || loaded.ignoreAir != stored.ignoreAir) {
+                        std::cerr << "Object " << stored.name.toStdString() << " differs: offset " << loaded.offset().x << "," << loaded.offset().y << ","
+                                  << loaded.offset().z << " vs " << stored.offset().x << "," << stored.offset().y << "," << stored.offset().z << '\n';
+                        for (const auto &line : describe(loaded)) { if (!describe(stored).contains(line)) { std::cerr << "  native " << line.toStdString() << '\n'; } }
+                        for (const auto &line : describe(stored)) { if (!describe(loaded).contains(line)) { std::cerr << "  java " << line.toStdString() << '\n'; } }
+                        return 1;
+                    }
+                    ++checked;
+                }
+            }
+            require(checked > 0, "No object files were checked");
+            std::cout << checked << " objects match\n";
+            return 0;
+        }
         if ((arguments.size() == 5 || arguments.size() == 6) && arguments[1] == "--preset") {
             // --preset <project.world> <layer id> <output.layer> [Java preset]
             const auto imported = readLegacyWorld(arguments[2]);

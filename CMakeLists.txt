@@ -106,6 +106,22 @@ if(BUILD_TESTING)
     add_test(NAME objects_preset_structures COMMAND object_checks --preset
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/object-files-1.21.11.world" "Reference objects structures"
         "${CMAKE_CURRENT_BINARY_DIR}/objects-structures.layer")
+    add_test(NAME object_files_load COMMAND object_checks --files
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/object-files-1.21.11.world" "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/objects")
+    add_test(NAME object_files_load_bo2 COMMAND object_checks --files
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/objects-1.21.11.world" "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/objects")
+    add_test(NAME object_files_loaded_1_21_11 COMMAND object_checks --export
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/object-files-1.21.11.world" 12111 "${CMAKE_CURRENT_BINARY_DIR}/object_files_loaded_1_21_11"
+        e23bddf8624608891ef59c470ac52f8994b91cd70f54ba7cd6fccd2a3f68f6ad "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/objects")
+    add_test(NAME object_files_loaded_1_12 COMMAND object_checks --export
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/object-files-1.12.world" 112 "${CMAKE_CURRENT_BINARY_DIR}/object_files_loaded_1_12"
+        1fc4ea66acc22ab8bccae443bf27c4d4419a8e10a320a2ca874c9940c52d7ea8 "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/objects")
+    add_test(NAME objects_loaded_1_21_11 COMMAND object_checks --export
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/objects-1.21.11.world" 12111 "${CMAKE_CURRENT_BINARY_DIR}/objects_loaded_1_21_11"
+        94acd7b4883f609661a0aff7679bf573c342c8fe3bd8b633c2b5f1f7fb618c8c "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/objects")
+    add_test(NAME objects_loaded_1_12 COMMAND object_checks --export
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/objects-1.12.world" 112 "${CMAKE_CURRENT_BINARY_DIR}/objects_loaded_1_12"
+        7ede5c23de8728bea91eafb14a5e87a183c9dc18f6867be081a5a904be54107b "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/objects")
     add_executable(export_parity tests/export_parity.cpp)
     target_link_libraries(export_parity PRIVATE worldpainter_core)
     target_compile_definitions(export_parity PRIVATE WP_FIXTURES_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures")

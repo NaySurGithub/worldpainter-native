@@ -1429,6 +1429,329 @@ QStringList customObjectFileSuffixes() { return {"bo2", "bo3", "schematic", "sch
 
 namespace {
 
+// Java's in-memory key order of a compound read by JNBT: a HashMap filled in file order, then copied by CompoundTag.
+void loadedOrder(nbt::Tag &tag) {
+    if (tag.type == nbt::Type::Compound) {
+        auto map = JavaStringMap::empty();
+        for (const auto &key : tag.keyOrder) { map.put(key); }
+        tag.keyOrder = JavaStringMap::copyOf(map.keys()).keys();
+        for (auto &[name, child] : tag.fields) { loadedOrder(child); }
+    } else if (tag.type == nbt::Type::List) {
+        for (auto &child : tag.children) { loadedOrder(child); }
+    }
+}
+
+nbt::Tag readNbtFile(const QByteArray &bytes) {
+    const bool gzip = bytes.size() > 2 && quint8(bytes[0]) == 0x1f && quint8(bytes[1]) == 0x8b;
+    auto tag = nbt::read(gzip ? nbt::unzip(bytes, 512 * 1024 * 1024) : bytes);
+    if (tag.type != nbt::Type::Compound) { throw std::runtime_error("The object file does not contain an NBT compound."); }
+    loadedOrder(tag);
+    return tag;
+}
+
+const nbt::Tag *child(const nbt::Tag &tag, const char *name) {
+    const auto found = tag.fields.find(name);
+    return found == tag.fields.end() ? nullptr : &found->second;
+}
+
+// TileEntity.setX/Y/Z on a loaded tag.
+void setIntKey(nbt::Tag &tag, const QString &key, int value) {
+    if (!tag.fields.contains(key)) {
+        auto map = JavaStringMap::empty();
+        for (const auto &name : tag.keyOrder) { map.put(name); }
+        map.put(key);
+        tag.keyOrder = map.keys();
+    }
+    tag.fields[key] = nbt::integer(value);
+}
+
+void removeKey(nbt::Tag &tag, const QString &key) {
+    tag.fields.erase(key);
+    tag.keyOrder.removeAll(key);
+}
+
+bool guessConnectBlocks(const CustomObject &object) {
+    const auto connecting = [](const TerrainMaterial &m) { return m.id.endsWith(u"_fence") || m.id.endsWith(u"glass_pane") || m.id == u"minecraft:iron_bars"; };
+    bool result = false;
+    for (int x = 0; x < object.size.x; ++x) {
+        for (int y = 0; y < object.size.y; ++y) {
+            for (int z = 0; z < object.size.z; ++z) {
+                const auto index = object.blockAt(x, y, z);
+                if (index < 0 || !connecting(object.palette[index])) { continue; }
+                const auto &p = object.palette[index].properties;
+                for (const char *side : {"west", "north", "east", "south"}) { if (p.value(side) == u"true") { return false; } }
+                const auto block = describeBlock(object.palette[index]);
+                const auto neighbour = [&](int nx, int ny) {
+                    if (nx < 0 || ny < 0 || nx >= object.size.x || ny >= object.size.y) { return false; }
+                    const auto other = object.blockAt(nx, ny, z);
+                    return other >= 0 && wouldConnect(block, describeBlock(object.palette[other]), {});
+                };
+                if (neighbour(x - 1, y) || neighbour(x, y - 1) || neighbour(x + 1, y) || neighbour(x, y + 1)) { result = true; }
+            }
+        }
+    }
+    return result;
+}
+
+void finishOffset(CustomObject &object, std::optional<ObjectVector> offset) {
+    if (!offset) { offset = guessOffset(object, [&](int x, int y, int z) { return object.blockAt(x, y, z) >= 0; }); }
+    if (offset->x || offset->y || offset->z) { object.attributes.offset = offset; }
+}
+
+CustomObject loadSchematic(const QString &name, const QByteArray &bytes) {
+    const auto root = readNbtFile(bytes);
+    const auto *materials = child(root, "Materials");
+    if (!materials || materials->text.compare("Alpha", Qt::CaseInsensitive) != 0) { throw std::runtime_error("Only Alpha schematics are supported."); }
+    CustomObject object;
+    object.kind = CustomObject::Kind::Schematic;
+    object.name = name;
+    const int width = int(child(root, "Width") ? child(root, "Width")->number : 0);
+    const int length = int(child(root, "Length") ? child(root, "Length")->number : 0);
+    const int height = int(child(root, "Height") ? child(root, "Height")->number : 0);
+    allocate(object, {width, length, height});
+    const auto *blocks = child(root, "Blocks");
+    const auto *data = child(root, "Data");
+    const auto *add = child(root, "AddBlocks");
+    const qsizetype count = qsizetype(width) * length * height;
+    if (!blocks || !data || blocks->bytes.size() < count || data->bytes.size() < count) { throw std::runtime_error("The schematic has no block data."); }
+    std::map<QString, int> palette;
+    for (int z = 0; z < height; ++z) {
+        for (int y = 0; y < length; ++y) {
+            for (int x = 0; x < width; ++x) {
+                const int offset = x + width * y + width * length * z;
+                if (blocks->bytes[offset] == 0) { continue; }
+                int id = quint8(blocks->bytes[offset]);
+                if (add && offset / 2 < add->bytes.size()) {
+                    id |= offset % 2 == 0 ? (quint8(add->bytes[offset / 2]) & 0x0f) << 8 : (quint8(add->bytes[offset / 2]) & 0xf0) << 4;
+                }
+                setBlock(object, palette, x, y, z, legacyTerrainMaterial(id, quint8(data->bytes[offset]) & 15));
+            }
+        }
+    }
+    std::optional<ObjectVector> offset;
+    if (child(root, "WEOffsetX")) {
+        const int ox = int(child(root, "WEOffsetX")->number), oy = int(child(root, "WEOffsetY")->number), oz = int(child(root, "WEOffsetZ")->number);
+        if (ox > -width && ox <= 0 && oz > -length && oz <= 0 && oy > -height && oy <= 0) { offset = ObjectVector{ox, oz, oy}; }
+    }
+    finishOffset(object, offset);
+    if (const auto *entities = child(root, "TileEntities")) {
+        for (const auto &entity : entities->children) { if (entity.type == nbt::Type::Compound) { object.blockEntities.append(nbt::write(entity)); } }
+    }
+    object.attributes.connectBlocks = guessConnectBlocks(object);
+    return object;
+}
+
+TerrainMaterial decodeStateString(const QString &text) {
+    const auto bracket = text.indexOf('[');
+    QString name = bracket < 0 ? text : text.left(bracket);
+    QMap<QString, QString> properties;
+    QStringList order;
+    if (bracket >= 0) {
+        for (const auto &pair : text.mid(bracket + 1, text.size() - bracket - 2).split(',')) {
+            const auto equals = pair.indexOf('=');
+            if (equals < 0) { continue; }
+            properties.insert(pair.left(equals).trimmed(), pair.mid(equals + 1).trimmed());
+            order.append(pair.left(equals).trimmed());
+        }
+    }
+    if (!name.contains(':')) { name = "minecraft:" + name; }
+    auto material = resolveTerrainMaterial(name, properties);
+    material.propertyOrder = order;
+    return material;
+}
+
+int readVarInt(const QByteArray &bytes, qsizetype &position) {
+    int value = 0, count = 0;
+    while (true) {
+        if (position >= bytes.size()) { throw std::runtime_error("The schem block data is truncated."); }
+        const auto byte = quint8(bytes[position++]);
+        value |= (byte & 0x7f) << (7 * count++);
+        if (count > 5) { throw std::runtime_error("The schem block data is invalid."); }
+        if (!(byte & 0x80)) { return value; }
+    }
+}
+
+CustomObject loadSchem(const QString &fallback, const QByteArray &bytes) {
+    auto root = readNbtFile(bytes);
+    if (root.fields.size() == 1 && child(root, "Schematic") && child(root, "Schematic")->type == nbt::Type::Compound) { root = *child(root, "Schematic"); }
+    CustomObject object;
+    object.kind = CustomObject::Kind::Schem;
+    object.name = fallback;
+    if (const auto *metadata = child(root, "Metadata"); metadata && child(*metadata, "Name")) { object.name = child(*metadata, "Name")->text; }
+    const int version = int(child(root, "Version") ? child(root, "Version")->number : 0);
+    const int width = int(child(root, "Width") ? child(root, "Width")->number : 0);
+    const int height = int(child(root, "Height") ? child(root, "Height")->number : 0);
+    const int length = int(child(root, "Length") ? child(root, "Length")->number : 0);
+    allocate(object, {width, length, height});
+    const nbt::Tag *paletteTag = nullptr, *dataTag = nullptr, *entitiesTag = nullptr;
+    if (version == 1 || version == 2) {
+        paletteTag = child(root, "Palette");
+        dataTag = child(root, "BlockData");
+        entitiesTag = child(root, version == 1 ? "TileEntities" : "BlockEntities");
+    } else if (version == 3) {
+        const auto *blocks = child(root, "Blocks");
+        if (blocks) { paletteTag = child(*blocks, "Palette"); dataTag = child(*blocks, "Data"); entitiesTag = child(*blocks, "BlockEntities"); }
+    } else {
+        throw std::runtime_error(QStringLiteral("Schem version %1 is not supported.").arg(version).toStdString());
+    }
+    if (!paletteTag || !dataTag) { throw std::runtime_error("The schem file has no palette or block data."); }
+    std::map<int, TerrainMaterial> states;
+    for (const auto &[key, value] : paletteTag->fields) { states[int(value.number)] = decodeStateString(key); }
+    std::vector<int> indexes;
+    if (dataTag->type == nbt::Type::Ints) { indexes.assign(dataTag->ints.begin(), dataTag->ints.end()); }
+    else {
+        qsizetype position = 0;
+        for (qsizetype i = 0; i < qsizetype(width) * height * length; ++i) { indexes.push_back(readVarInt(dataTag->bytes, position)); }
+    }
+    std::map<QString, int> palette;
+    for (int z = 0; z < height; ++z) {
+        for (int y = 0; y < length; ++y) {
+            for (int x = 0; x < width; ++x) {
+                const auto i = qsizetype(x) + qsizetype(y) * width + qsizetype(z) * width * length;
+                if (i >= qsizetype(indexes.size())) { continue; }
+                const auto state = states.find(indexes[i]);
+                if (state == states.end() || isPlainAir(state->second)) { continue; }
+                setBlock(object, palette, x, y, z, state->second);
+            }
+        }
+    }
+    if (entitiesTag) {
+        for (auto entity : entitiesTag->children) {
+            if (entity.type != nbt::Type::Compound) { continue; }
+            QString id;
+            int px = 0, py = 0, pz = 0;
+            if (const auto *value = child(entity, "Id")) { id = value->text; }
+            if (const auto *pos = child(entity, "Pos"); pos && pos->ints.size() >= 3) { px = pos->ints[0]; py = pos->ints[1]; pz = pos->ints[2]; }
+            removeKey(entity, "Id");
+            removeKey(entity, "Pos");
+            auto map = JavaStringMap::empty();
+            for (const auto &key : entity.keyOrder) { map.put(key); }
+            for (const char *key : {"id", "x", "y", "z"}) { map.put(key); }
+            entity.keyOrder = map.keys();
+            entity.fields["id"] = nbt::string(id);
+            entity.fields["x"] = nbt::integer(px);
+            entity.fields["y"] = nbt::integer(py);
+            entity.fields["z"] = nbt::integer(pz);
+            object.blockEntities.append(nbt::write(entity));
+        }
+    }
+    std::optional<ObjectVector> offset;
+    if (const auto *value = child(root, "Offset"); value && value->ints.size() >= 3) {
+        const auto &o = value->ints;
+        if (o[0] > -width && o[0] <= 0 && o[2] > -length && o[2] <= 0 && o[1] > -height && o[1] <= 0) { offset = ObjectVector{o[0], o[2], o[1]}; }
+    }
+    finishOffset(object, offset);
+    for (const auto &material : object.palette) {
+        if (material.properties.value("waterlogged") == u"true") { object.attributes.manageWaterlogged = false; break; }
+    }
+    return object;
+}
+
+CustomObject loadStructure(const QString &name, const QByteArray &bytes) {
+    const auto root = readNbtFile(bytes);
+    const auto *size = child(root, "size");
+    const auto *paletteTag = child(root, "palette");
+    const auto *blocks = child(root, "blocks");
+    if (!size || size->children.size() != 3 || !paletteTag || !blocks) { throw std::runtime_error("The structure file has no size, palette or blocks."); }
+    CustomObject object;
+    object.kind = CustomObject::Kind::Structure;
+    object.name = name.trimmed();
+    object.ignoreAir = true;
+    allocate(object, {int(size->children[0].number), int(size->children[2].number), int(size->children[1].number)});
+    std::vector<TerrainMaterial> states;
+    for (const auto &entry : paletteTag->children) {
+        QMap<QString, QString> properties;
+        QStringList order;
+        if (const auto *values = child(entry, "Properties")) {
+            for (const auto &key : values->keyOrder) { properties.insert(key, values->fields.at(key).text); order.append(key); }
+        }
+        auto material = resolveTerrainMaterial(child(entry, "Name") ? child(entry, "Name")->text : QString(), properties);
+        material.propertyOrder = order;
+        states.push_back(material);
+    }
+    std::map<QString, int> palette;
+    for (const auto &block : blocks->children) {
+        const auto *pos = child(block, "pos");
+        const auto *state = child(block, "state");
+        if (!pos || pos->children.size() != 3 || !state || state->number < 0 || state->number >= qint64(states.size())) { continue; }
+        const int x = int(pos->children[0].number), y = int(pos->children[2].number), z = int(pos->children[1].number);
+        if (x < 0 || y < 0 || z < 0 || x >= object.size.x || y >= object.size.y || z >= object.size.z) { continue; }
+        setBlock(object, palette, x, y, z, states[state->number]);
+        if (const auto *data = child(block, "nbt"); data && data->type == nbt::Type::Compound) {
+            auto entity = *data;
+            setIntKey(entity, "x", x);
+            setIntKey(entity, "y", z);
+            setIntKey(entity, "z", y);
+            object.blockEntities.append(nbt::write(entity));
+        }
+    }
+    finishOffset(object, guessOffset(object, [&](int x, int y, int z) {
+        const auto index = object.blockAt(x, y, z);
+        return index >= 0 && !isPlainAir(object.palette[index]);
+    }));
+    return object;
+}
+
+CustomObject loadBo3(const QString &name, const QByteArray &bytes) {
+    static const QHash<QString, int> names = [] {
+        static constexpr std::pair<const char *, int> entries[]{
+#include "data/bo3_materials.inc"
+        };
+        QHash<QString, int> result;
+        for (const auto &[key, id] : entries) { result.insert(QString::fromLatin1(key), id); }
+        return result;
+    }();
+    const auto material = [&](QString spec) {
+        spec = spec.trimmed();
+        const auto colon = spec.indexOf(':');
+        const auto idPart = (colon < 0 ? spec : spec.left(colon)).trimmed();
+        const int data = colon < 0 ? 0 : spec.mid(colon + 1).trimmed().toInt();
+        bool numeric = false;
+        int id = idPart.toInt(&numeric);
+        if (!numeric) {
+            if (!names.contains(idPart)) { throw std::runtime_error(QStringLiteral("Unknown bo3 material %1.").arg(idPart).toStdString()); }
+            id = names.value(idPart);
+        }
+        return legacyTerrainMaterial(id, data);
+    };
+    struct Entry { int x, y, z; TerrainMaterial material; };
+    std::vector<Entry> entries;
+    QMap<QString, QString> properties;
+    int lowX = INT_MAX, highX = INT_MIN, lowY = INT_MAX, highY = INT_MIN, lowZ = INT_MAX, highZ = INT_MIN;
+    for (auto raw : bytes.split('\n')) {
+        const auto line = QString::fromLatin1(raw).trimmed();
+        if (line.isEmpty() || line.startsWith('#')) { continue; }
+        // Like WorldPainter, any line starting with "Block" (BlockCheck too) places a block.
+        const bool block = line.startsWith("Block");
+        const bool random = line.startsWith("RandomBlock");
+        if (block || random) {
+            const auto args = line.mid(line.indexOf('(') + 1, line.lastIndexOf(')') - line.indexOf('(') - 1).split(',');
+            if (args.size() < 4) { throw std::runtime_error("The bo3 file has an invalid block line."); }
+            const int x = args[0].trimmed().toInt(), z = args[1].trimmed().toInt(), y = args[2].trimmed().toInt();
+            lowX = std::min(lowX, x); highX = std::max(highX, x);
+            lowY = std::min(lowY, y); highY = std::max(highY, y);
+            lowZ = std::min(lowZ, z); highZ = std::max(highZ, z);
+            // RandomBlock picks a block at random each time WorldPainter reads it; the first choice stands in for it.
+            entries.push_back({x, y, z, material(args[3])});
+        } else if (line.startsWith("BlockCheck") || line.startsWith("LightCheck") || line.startsWith("Branch") || line.startsWith("WeightedBranch")) {
+            continue;
+        } else if (const auto colon = line.indexOf(':'); colon >= 0) {
+            properties.insert(line.left(colon).trimmed(), line.mid(colon + 1).trimmed());
+        }
+    }
+    if (entries.empty()) { throw std::runtime_error("No blocks found in the file; is this a bo3 object?"); }
+    CustomObject object;
+    object.kind = CustomObject::Kind::Bo3;
+    object.name = name;
+    allocate(object, {highX - lowX + 1, highY - lowY + 1, highZ - lowZ + 1});
+    std::map<QString, int> palette;
+    for (const auto &entry : entries) { setBlock(object, palette, entry.x - lowX, entry.y - lowY, entry.z - lowZ, entry.material); }
+    if (lowX || lowY || lowZ) { object.attributes.offset = ObjectVector{lowX, lowY, lowZ}; }
+    if (properties.value("RotateRandomly").compare("true", Qt::CaseInsensitive) != 0) { object.attributes.randomRotation = false; }
+    object.attributes.connectBlocks = guessConnectBlocks(object);
+    return object;
+}
+
 CustomObject loadBo2(const QString &name, const QByteArray &bytes) {
     CustomObject object;
     object.kind = CustomObject::Kind::Bo2;
@@ -1478,6 +1801,7 @@ CustomObject loadBo2(const QString &name, const QByteArray &bytes) {
     for (const auto &entry : entries) { setBlock(object, palette, entry.x - lowX, entry.y - lowY, entry.z - lowZ, entry.material); }
     auto &attributes = object.attributes;
     if (lowX || lowY || lowZ) { attributes.offset = ObjectVector{lowX, lowY, lowZ}; }
+    attributes.connectBlocks = guessConnectBlocks(object);
     const auto falseValue = [&](const char *key) { return properties.contains(key) && properties.value(key).compare("true", Qt::CaseInsensitive) != 0; };
     const auto trueValue = [&](const char *key) { return properties.contains(key) && properties.value(key).compare("true", Qt::CaseInsensitive) == 0; };
     if (falseValue("randomRotation")) { attributes.randomRotation = false; }
@@ -1492,7 +1816,16 @@ CustomObject loadBo2(const QString &name, const QByteArray &bytes) {
 
 CustomObject loadCustomObject(const QString &name, const QString &suffix, const QByteArray &bytes) {
     const auto kind = suffix.toLower();
-    if (kind == u"bo2") { return loadBo2(name, bytes); }
+    CustomObject object;
+    if (kind == u"bo2") { object = loadBo2(name, bytes); }
+    else if (kind == u"bo3") { object = loadBo3(name, bytes); }
+    else if (kind == u"schematic") { object = loadSchematic(name, bytes); }
+    else if (kind == u"schem") { object = loadSchem(name, bytes); }
+    else if (kind == u"nbt") { object = loadStructure(name, bytes); }
+    if (!object.blocks.isEmpty()) {
+        object.source = bytes;
+        return object;
+    }
     throw std::runtime_error(QStringLiteral("Custom objects of type .%1 are not supported.").arg(suffix).toStdString());
 }
 
