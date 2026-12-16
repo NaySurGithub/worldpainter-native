@@ -100,6 +100,7 @@ struct SurfaceSettings {
     bool bottomless = false;
     quint8 resourceMinimum = 0;
     QVector<ResourceDeposit> deposits;
+    std::optional<Terrain> subsurface;
     bool operator==(const SurfaceSettings &) const = default;
 };
 

@@ -83,7 +83,8 @@ enum class Block : quint8 {
     DeepDiamondOre, DeepRedstoneOre, DeepEmeraldOre, DeepCopperOre, Glass, Snow2, Snow3, Snow4, Snow5, Snow6, Snow7, Snow8,
     Clay, Barrier, SnowyGrass, BrownMushroom,
     LichenDown, LichenUp, LichenNorth, LichenSouth, LichenEast, LichenWest,
-    WetLichenDown, WetLichenUp, WetLichenNorth, WetLichenSouth, WetLichenEast, WetLichenWest, Count
+    WetLichenDown, WetLichenUp, WetLichenNorth, WetLichenSouth, WetLichenEast, WetLichenWest,
+    Granite, Diorite, Andesite, Tuff, DeepslateX, DeepslateZ, Count
 };
 constexpr const char *blocks[]{"air", "grass_block", "sand", "stone", "dirt", "gravel", "snow_block",
     "terracotta", "deepslate", "mud", "bedrock", "water", "lava", "snow", "ice", "oak_log", "oak_leaves", "coarse_dirt", "chest", "netherrack", "end_stone", "sandstone", "gold_ore", "iron_ore", "coal_ore", "lapis_ore", "diamond_ore",
@@ -92,7 +93,8 @@ constexpr const char *blocks[]{"air", "grass_block", "sand", "stone", "dirt", "g
     "deepslate_redstone_ore", "deepslate_emerald_ore", "deepslate_copper_ore", "glass",
     "snow", "snow", "snow", "snow", "snow", "snow", "snow", "clay", "barrier", "grass_block", "brown_mushroom",
     "glow_lichen", "glow_lichen", "glow_lichen", "glow_lichen", "glow_lichen", "glow_lichen",
-    "glow_lichen", "glow_lichen", "glow_lichen", "glow_lichen", "glow_lichen", "glow_lichen"};
+    "glow_lichen", "glow_lichen", "glow_lichen", "glow_lichen", "glow_lichen", "glow_lichen",
+    "granite", "diorite", "andesite", "tuff", "deepslate", "deepslate"};
 static_assert(std::size(blocks) == int(Block::Count));
 constexpr const char *biomes[]{"plains", "forest", "desert", "ocean", "snowy_plains", "taiga", "badlands", "jungle",
     "swamp", "nether_wastes", "the_end", "river", "frozen_ocean", "frozen_river", "deep_ocean", "snowy_taiga", "the_void"};
@@ -137,6 +139,7 @@ int snowThickness(Block block) {
 bool isLichen(Block block) { return block >= Block::LichenDown && block <= Block::WetLichenWest; }
 bool waterlogged(Block block) { return block >= Block::WetLichenDown && block <= Block::WetLichenWest; }
 bool containsWater(Block block) { return block == Block::Water || waterlogged(block); }
+bool isDeepslate(Block block) { return block == Block::Deepslate || block == Block::DeepslateX || block == Block::DeepslateZ; }
 
 Tag blockState(Block block, bool referenceFormat) {
     Tag::Compound state{{"Name", string(id(blocks[int(block)]))}};
@@ -160,6 +163,8 @@ Tag blockState(Block block, bool referenceFormat) {
         state["Properties"] = ordered({{"east", flag(dryFace == Block::LichenEast)}, {"waterlogged", flag(waterlogged(block))},
             {"south", flag(dryFace == Block::LichenSouth)}, {"north", flag(dryFace == Block::LichenNorth)},
             {"west", flag(dryFace == Block::LichenWest)}, {"up", flag(dryFace == Block::LichenUp)}, {"down", flag(dryFace == Block::LichenDown)}});
+    } else if (isDeepslate(block)) {
+        state["Properties"] = compound({{"axis", string(block == Block::DeepslateX ? "x" : block == Block::DeepslateZ ? "z" : "y")}});
     }
     auto tag = compound(std::move(state));
     if (referenceFormat && tag.fields.contains("Properties")) { tag.keyOrder = {"Properties", "Name"}; }
@@ -262,23 +267,25 @@ Tag palette(const std::array<Value, Count> &values, int minimumBits, Type type, 
 Block subsurfaceBlock(int y, const ExportSettings &settings, DimensionKey key) {
     if (key == Nether) { return Block::Netherrack; }
     if (key == End) { return Block::EndStone; }
-    return y < 0 && settings.subsurface == ExportSettings::Subsurface::StoneAndDeepslate ? Block::Deepslate : Block::Stone;
+    return y < 0 && settings.subsurface != ExportSettings::Subsurface::Stone ? Block::Deepslate : Block::Stone;
 }
 
-Block columnBlock(const Cell &cell, int ground, int y, const ExportSettings &settings, DimensionKey key,
-                  int topDepth = 4, bool bottomless = false) {
+Block terrainBlock(Terrain terrain) {
     static constexpr Block surfaces[]{Block::Grass, Block::Sand, Block::Stone, Block::Dirt, Block::Gravel,
         Block::SnowBlock, Block::Terracotta, Block::Deepslate, Block::Mud, Block::Sand, Block::CoarseDirt,
         Block::Stone, Block::Netherrack, Block::EndStone, Block::Sandstone};
+    return surfaces[int(terrain)];
+}
+
+Block columnBlock(const Cell &cell, int ground, int y, int minimumY, bool bottomless) {
     if (!cell.present || hasLayer(cell, Layer::Void)) { return Block::Air; }
-    if (!bottomless && y == (key == Overworld && !usesOldBuildHeight(settings.edition) ? MinY : 0)) { return Block::Bedrock; }
-    if (y <= ground - topDepth) { return subsurfaceBlock(y, settings, key); }
+    if (!bottomless && y == minimumY) { return Block::Bedrock; }
     if (y < ground) {
         if (cell.terrain == Terrain::Grass || cell.terrain == Terrain::Snow) { return Block::Dirt; }
-        return surfaces[int(cell.terrain)];
+        return terrainBlock(cell.terrain);
     }
     if (y == ground) {
-        return hasLayer(cell, Layer::Sand) ? Block::Sand : surfaces[int(cell.terrain)];
+        return hasLayer(cell, Layer::Sand) ? Block::Sand : terrainBlock(cell.terrain);
     }
     if (y <= cell.water) {
         if (hasLayer(cell, Layer::Lava)) { return Block::Lava; }
@@ -302,8 +309,10 @@ float resourceThreshold(float promillage) {
 class SurfacePattern {
 public:
     SurfacePattern(const World &world, const ExportSettings &exportSettings, DimensionKey key)
-        : settings_(world.surfaceSettings), key_(key), depthNoise_(qint64(quint64(settings_ ? settings_->terrainSeed : world.seed) + 180728193)),
-          caveNoise_(caveNoiseSources(settings_ ? settings_->terrainSeed : world.seed)) {
+        : settings_(world.surfaceSettings), key_(key), seed_(settings_ ? settings_->terrainSeed : world.seed),
+          depthNoise_(qint64(quint64(seed_) + 180728193)), caveNoise_(caveNoiseSources(seed_)),
+          granite_(qint64(quint64(seed_) + 145827825)), diorite_(qint64(quint64(seed_) + 59606124)),
+          andesite_(qint64(quint64(seed_) + 87772192)), stoneRandom_(seed_) {
         if (!settings_ || !exportSettings.includeResources) { return; }
         for (const auto &deposit : settings_->deposits) {
             if (deposit.chance <= 0) { continue; }
@@ -338,6 +347,25 @@ public:
     }
 
     bool bottomless() const { return settings_ && settings_->bottomless; }
+    Block stoneMix(QPoint point, int y) const {
+        const bool deep = !(y >= 0 || (y >= -4 && y >= -stoneRandom_.nextInt(5)));
+        const float x = point.x() / 16.411f, z = point.y() / 16.411f, height = y / 16.411f;
+        static const float threshold = resourceThreshold(45);
+        if (granite_.sample(x, z, height) > threshold) { return deep ? Block::Tuff : Block::Granite; }
+        if (diorite_.sample(x, z, height) > threshold) { return deep ? Block::DeepslateX : Block::Diorite; }
+        if (andesite_.sample(x, z, height) > threshold) { return deep ? Block::DeepslateZ : Block::Andesite; }
+        return deep ? Block::Deepslate : Block::Stone;
+    }
+
+    Block subsurface(const ExportSettings &settings, QPoint point, int y) const {
+        if (settings.subsurface == ExportSettings::Subsurface::Project && settings_ && settings_->subsurface) {
+            const auto terrain = *settings_->subsurface;
+            if (terrain == Terrain::StoneMix) { return stoneMix(point, y); }
+            if (terrain == Terrain::Grass) { return Block::Dirt; }
+            return terrainBlock(terrain);
+        }
+        return subsurfaceBlock(y, settings, key_);
+    }
     bool excavates(Layer layer, QPoint point, int y, float bias) const {
         const float x = point.x() / 32.771f, z = point.y() / 32.771f;
         if (layer == Layer::Caverns) { return caveNoise_[0].sample(x, z, y / 16.411f) + 0.5f - bias > 0.5f; }
@@ -359,7 +387,7 @@ public:
             if (y < deposit.minY || y > deposit.maxY || deposit.chances[intensity] > 0.5f) { continue; }
             if (deposit.noise.sample(point.x() / deposit.scale, point.y() / deposit.scale, y / deposit.scale) <
                 deposit.chances[intensity]) { continue; }
-            if (base == Block::Deepslate && deposit.block >= Block::GoldOre && deposit.block <= Block::CopperOre) {
+            if (isDeepslate(base) && deposit.block >= Block::GoldOre && deposit.block <= Block::CopperOre) {
                 return Block(int(Block::DeepGoldOre) + int(deposit.block) - int(Block::GoldOre));
             }
             if (key_ == Nether && deposit.block == Block::GoldOre) { return Block::NetherGoldOre; }
@@ -383,8 +411,11 @@ private:
     };
     const std::optional<SurfaceSettings> &settings_;
     DimensionKey key_;
+    qint64 seed_;
     PerlinNoise depthNoise_;
     std::array<PerlinNoise, 6> caveNoise_;
+    PerlinNoise granite_, diorite_, andesite_;
+    mutable JavaRandom stoneRandom_;
     std::vector<Deposit> deposits_;
 };
 
@@ -405,6 +436,10 @@ LegacyBlock numericBlock(Block block, bool region) {
     if (block == Block::Barrier) { return {166}; }
     if (block == Block::SnowyGrass) { return {2}; }
     if (block == Block::BrownMushroom) { return {39}; }
+    if (block == Block::Granite) { return {1, 1}; }
+    if (block == Block::Diorite) { return {1, 3}; }
+    if (block == Block::Andesite) { return {1, 5}; }
+    if (block == Block::Tuff || isDeepslate(block)) { return {1}; }
     if (region && block == Block::Terracotta) { return {45}; }
     if (region && block == Block::NetherQuartzOre) { return {87}; }
     return values[int(block)];
@@ -1080,15 +1115,24 @@ RenderedChunk renderChunk(const World &world, int chunkX, int chunkZ, const Expo
 
     chunk.blocks.resize(lastSection - firstSection + 1);
     auto &terrainSections = chunk.blocks;
-    for (int section = firstSection; section <= lastSection; ++section) {
-        auto &states = terrainSections[section - firstSection];
-        for (int y = 0; y < ChunkSize; ++y) {
-            for (int column = 0; column < ColumnCount; ++column) {
-                const int elevation = section * ChunkSize + y;
-                const auto base = columnBlock(columns[column], ground[column], elevation, settings, key,
-                                              topDepth[column], pattern.bottomless());
-                states[y * ColumnCount + column] = pattern.resources(columns[column], base,
-                    origin + QPoint(column % ChunkSize, column / ChunkSize), elevation, ground[column] - topDepth[column]);
+    for (int x = 0; x < ChunkSize; ++x) {
+        for (int z = 0; z < ChunkSize; ++z) {
+            const int column = z * ChunkSize + x;
+            const auto &cell = columns[column];
+            if (!cell.present || hasLayer(cell, Layer::Void)) { continue; }
+            const auto point = origin + QPoint(x, z);
+            const int height = ground[column];
+            const int subsurface = height - topDepth[column];
+            const int top = std::min(maximumY, std::max(height + 1, int(cell.water)));
+            for (int y = minimumY; y <= top; ++y) {
+                auto base = columnBlock(cell, height, y, minimumY, pattern.bottomless());
+                if (base != Block::Bedrock) {
+                    if (y <= subsurface) { base = pattern.subsurface(settings, point, y); }
+                    else if (y <= height && cell.terrain == Terrain::StoneMix && base != Block::Sand) { base = pattern.stoneMix(point, y); }
+                }
+                const int index = y - minimumY;
+                terrainSections[index / ChunkSize][(index % ChunkSize) * ColumnCount + column] =
+                    pattern.resources(cell, base, point, y, subsurface);
             }
         }
     }
@@ -1214,18 +1258,19 @@ RenderedChunk renderEdge(const World &world, int chunkX, int chunkZ, const Expor
     } else if (fluid) {
         const auto liquid = border == Border::Water ? Block::Water : Block::Lava;
         for (int i = 0; i < ChunkColumns; ++i) {
-            const QPoint point(chunkX * ChunkSize + i % ChunkSize, chunkZ * ChunkSize + i / ChunkSize);
+            const int column = (i % ChunkSize) * ChunkSize + i / ChunkSize;
+            const QPoint point(chunkX * ChunkSize + i / ChunkSize, chunkZ * ChunkSize + i % ChunkSize);
             const int floor = terrain.floor(point, world.edges.level);
             const int subfloor = floor - pattern.depth(world, point, floor, false);
-            chunk.ground[i] = floor;
+            chunk.ground[column] = floor;
             for (int y = minimum; y <= std::min(maximum, std::max(floor, level)); ++y) {
                 Block block;
                 if (y == minimum && !pattern.bottomless()) { block = Block::Bedrock; }
-                else if (y <= subfloor) { block = subsurfaceBlock(y, settings, key); }
+                else if (y <= subfloor) { block = pattern.subsurface(settings, point, y); }
                 else if (y <= floor) { block = terrain.beach(point, y); }
                 else { block = liquid; }
-                chunk.blocks[(y - minimum) / ChunkSize][(y & 15) * ChunkColumns + i] =
-                    pattern.resources(chunk.columns[i], block, point, y, subfloor);
+                chunk.blocks[(y - minimum) / ChunkSize][(y & 15) * ChunkColumns + column] =
+                    pattern.resources(chunk.columns[column], block, point, y, subfloor);
             }
         }
     }
@@ -1958,7 +2003,9 @@ bool mergeChunk(Tag &chunk, const World &terrain, QPoint origin, DimensionKey ke
                     } else { section = touched.emplace(sectionY, previous->second).first; }
                 }
                 const int index = (y - sectionY * 16) * 256 + local.y() * 16 + local.x();
-                if (section->second.set(index, columnBlock(next, ground, y, settings, key))) { replaced.emplace(x, y, z); }
+                const auto base = !clear && y > minY && y <= ground - 4 ? subsurfaceBlock(y, settings, key)
+                    : columnBlock(next, ground, y, minY, false);
+                if (section->second.set(index, base)) { replaced.emplace(x, y, z); }
             }
         }
     }

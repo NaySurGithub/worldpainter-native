@@ -10,7 +10,7 @@ struct ExportSettings {
     enum class Mode { Survival, Creative, Adventure };
     enum class Edition { Java12111, Java261, Java1205, Java119, Java118, Java117, Java115, Java112, McRegion };
     enum class Layout { ModernAnvil, WorldPainter };
-    enum class Subsurface { StoneAndDeepslate, Stone };
+    enum class Subsurface { Project, StoneAndDeepslate, Stone };
     Mode mode = Mode::Creative;
     bool structures = false;
     bool allowCommands = true;

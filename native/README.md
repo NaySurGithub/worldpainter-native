@@ -30,6 +30,7 @@ On Linux or Windows, use the same CMake configure and build steps with `CMAKE_PR
 - **File → Export Overworld tiles** exports a rectangle of 128-block tiles. If the original spawn is outside the selection, the save uses the selected area's center or the nearest available terrain.
 - **Edit → Dimension border** configures finite or endless water, lava, void, and barrier borders, plus bedrock or barrier walls and roofs. Selected-tile export skips finite borders and outer walls. Native projects store these settings, and Java imports retain them.
 - **Generate underground resources** uses resource layer intensity, vertical ranges, and per-material placement settings from an imported Java project. Paint the Resources layer to change local intensity.
+- **Project materials** exports the dimension's stored subsurface, including WorldPainter's Stone Mix with granite, diorite, andesite, tuff, and oriented deepslate.
 - **Carve Caverns, Chasms and Caves** applies the painted layers with the depth limits and intensity from an imported Java project. The editor supports painting these layers and keeping their settings in a native project.
 - **Add cave mushrooms and glow lichen** uses the decoration ranges from imported Java projects. Glow lichen is available from Minecraft 1.17 onward and can be waterlogged.
 - **Calculate skylight and block light** and **Schedule water and lava flow** are available for the 1.18 or later formats. Lighting propagates between neighboring chunks. Fluid scheduling writes ticks for exposed water and lava sources.
@@ -98,6 +99,10 @@ for layer in Caverns Chasms Caves; do
 done
 java -Djava.awt.headless=true -Duser.home="$ref" -cp '/path/to/worldpainter/lib/*' \
   native/reference/ExportReference.java controlledCavernsDecoratedWet "$ref/decorWet"
+for material in StoneMix StoneMix12 SandstoneSubsurface; do
+  java -Djava.awt.headless=true -Duser.home="$ref" -cp '/path/to/worldpainter/lib/*' \
+    native/reference/ExportReference.java "controlled$material" "$ref/sub$material"
+done
 native/build/terrain_parity "$ref/tiles"
 native/build/export_parity "$ref/exports/Controlled Flat" "$ref/exports26/Controlled Flat" \
   "$ref/ores/Controlled Flat" "$ref/caverns/Controlled Flat" "$ref/chasms/Controlled Flat" \
@@ -112,11 +117,12 @@ native/build/export_parity "$ref/exports/Controlled Flat" "$ref/exports26/Contro
   "$ref/endlessBarrier/Controlled Flat" "$ref/endlessBarrier26/Controlled Flat" "$ref/endlessLava17/Controlled Flat" \
   "$ref/endlessWater15/Controlled Flat" "$ref/endlessVoid12/Controlled Flat" "$ref/endlessVoidRegion/Controlled Flat" \
   "$ref/decorCaverns/Controlled Flat" "$ref/decorChasms/Controlled Flat" "$ref/decorCaves/Controlled Flat" \
-  "$ref/decorWet/Controlled Flat"
+  "$ref/decorWet/Controlled Flat" "$ref/subStoneMix/Controlled Flat" "$ref/subStoneMix12/Controlled Flat" \
+  "$ref/subSandstoneSubsurface/Controlled Flat"
 native/build/height_map_parity "$ref/heightmaps"
 ```
 
-Seven terrain fixtures compare fixed-point elevations, water levels, terrain IDs, and relevant layer data. They include a Master dimension filling exterior terrain and a missing detail chunk. Ten brush and selection fixtures cover 12 shapes, raise and lower, smoothing and flattening, erosion, water and lava fills, the sponge, mountain, both pyramids, painting and erasing layers, filtered height edits, and copying overlapping selections. They include negative coordinates, pressure, and multiple ticks. Thirty-six controlled Minecraft exports compare complete level metadata, `session.lock`, and regions. The fixtures cover all nine format targets, resource settings, all three cave carving layers, cave mushrooms and glow lichen including waterlogged lichen and block light, scheduled lava ticks, an inverted ceiling, Frost, selected tiles, and finite and endless dimension borders. The fixtures fix the clock and the lava tick fixture also fixes Java's random seed. The border fixtures disable fluid scheduling.
+Seven terrain fixtures compare fixed-point elevations, water levels, terrain IDs, and relevant layer data. They include a Master dimension filling exterior terrain and a missing detail chunk. Ten brush and selection fixtures cover 12 shapes, raise and lower, smoothing and flattening, erosion, water and lava fills, the sponge, mountain, both pyramids, painting and erasing layers, filtered height edits, and copying overlapping selections. They include negative coordinates, pressure, and multiple ticks. Thirty-nine controlled Minecraft exports compare complete level metadata, `session.lock`, and regions. The fixtures cover all nine format targets, resource settings, subsurface materials, all three cave carving layers, cave mushrooms and glow lichen including waterlogged lichen and block light, scheduled lava ticks, an inverted ceiling, Frost, selected tiles, and finite and endless dimension borders. The fixtures fix the clock and the lava tick fixture also fixes Java's random seed. The border fixtures disable fluid scheduling. Stone Mix uses a deterministic native sequence for its transition near Y=0, where Java shares a random generator between export regions.
 
 Eight height-map export fixtures compare the complete PNG or TIFF bytes, including missing tiles, negative tile coordinates, hidden chunks, and a legacy project with a different build-height baseline. Two height-map import fixtures compare raw heights, water, terrain IDs, and void flags after PNG or 32-bit TIFF import. The official portable distribution's TIFF writer throws when asked to write 32-bit floating-point pixels. The native editor currently offers the integer sample formats for export.
 

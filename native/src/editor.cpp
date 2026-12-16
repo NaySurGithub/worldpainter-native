@@ -941,10 +941,7 @@ void Editor::exportMinecraftArea(std::optional<QRect> selectedTiles) {
     auto *fluids = new QCheckBox("Schedule water and lava flow", &dialog);
     auto *compatible = new QCheckBox("Use WorldPainter terrain-only encoding", &dialog);
     auto *subsurface = new QComboBox(&dialog);
-    subsurface->addItems({"Stone and deepslate", "Stone"});
-    connect(compatible, &QCheckBox::toggled, &dialog, [=](bool enabled) {
-        if (enabled) { subsurface->setCurrentIndex(1); }
-    });
+    subsurface->addItems({"Project materials", "Stone and deepslate", "Stone"});
     connect(edition, &QComboBox::currentIndexChanged, &dialog, [=](int version) {
         compatible->setEnabled(version < int(ExportSettings::Edition::Java1205));
         lighting->setEnabled(version < int(ExportSettings::Edition::Java117));

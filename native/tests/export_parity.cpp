@@ -30,6 +30,7 @@ int main(int argc, char **argv) {
             DimensionEdges edges;
             bool decorated = false;
             bool waterlogged = false;
+            std::optional<Terrain> subsurface;
         };
         const Case cases[]{
             {"1.21.11", ExportSettings::Edition::Java12111, {
@@ -203,6 +204,18 @@ int main(int argc, char **argv) {
                 {"level.dat", "4d7fa5c62b0ad396e66230c43ef62f8085e29767fff6255e05275165ee6592d1"},
                 {"session.lock", "121bd109d766c8df8316f3924cbb3023e02ae3d4e0fdd3174dd7736eba53ac0f"},
                 {"region/r.0.0.mca", "a22d0b50a7472c0807e05b1fff2b444f95a0dbd6515d9f6edae9ead9567c1902"}}, Pass::Caverns, {}, true, true},
+            {"Java12111-stonemix", ExportSettings::Edition::Java12111, {
+                {"level.dat", "4d7fa5c62b0ad396e66230c43ef62f8085e29767fff6255e05275165ee6592d1"},
+                {"session.lock", "121bd109d766c8df8316f3924cbb3023e02ae3d4e0fdd3174dd7736eba53ac0f"},
+                {"region/r.0.0.mca", "b26e1e97a8791a63b59f8ce49f9bc95b1c43878e2dd61afe1a87dce7c2a003d0"}}, Pass::Terrain, {}, false, false, Terrain::StoneMix},
+            {"Java112-stonemix12", ExportSettings::Edition::Java112, {
+                {"level.dat", "343ee9de0e1fed0932476dc1893ee53b73eac278456f438b600282208c831f70"},
+                {"session.lock", "121bd109d766c8df8316f3924cbb3023e02ae3d4e0fdd3174dd7736eba53ac0f"},
+                {"region/r.0.0.mca", "6409da7721f7096826edb3af880f564849da677291ac5badca140853b2c76f82"}}, Pass::Terrain, {}, false, false, Terrain::StoneMix},
+            {"Java12111-sandstonesubsurface", ExportSettings::Edition::Java12111, {
+                {"level.dat", "4d7fa5c62b0ad396e66230c43ef62f8085e29767fff6255e05275165ee6592d1"},
+                {"session.lock", "121bd109d766c8df8316f3924cbb3023e02ae3d4e0fdd3174dd7736eba53ac0f"},
+                {"region/r.0.0.mca", "0b6ba508c1d599f3568085dadacdcd78890a3ee390c186525e681824a824a5b0"}}, Pass::Terrain, {}, false, false, Terrain::Sandstone},
         };
         int failures = 0;
         int argument = 1;
@@ -210,7 +223,7 @@ int main(int argc, char **argv) {
             const auto path = QDir(directory.path()).filePath(QString::fromLatin1(test.directory));
             const ExportSettings options{.mode = ExportSettings::Mode::Survival, .allowCommands = false,
                 .edition = test.edition, .layout = ExportSettings::Layout::WorldPainter,
-                .subsurface = ExportSettings::Subsurface::Stone, .starterChest = true,
+                .subsurface = test.subsurface ? ExportSettings::Subsurface::Project : ExportSettings::Subsurface::Stone, .starterChest = true,
                 .includeResources = test.pass == Pass::Resources,
                 .includeCaverns = test.pass == Pass::Caverns || test.pass == Pass::Chasms || test.pass == Pass::LitCaverns || test.pass == Pass::Caves,
                 .includeLighting = test.pass == Pass::Lighting || test.pass == Pass::LitCaverns || test.waterlogged,
@@ -218,6 +231,21 @@ int main(int argc, char **argv) {
                 .selectedOverworldTiles = test.pass == Pass::Selection ? std::optional<QRect>(QRect(1, 0, 1, 1)) : std::nullopt,
                 .clockMillis = 1700000000000LL};
             auto input = world;
+            if (test.subsurface) {
+                if (argc > argument) {
+                    const QFileInfo save(QString::fromLocal8Bit(argv[argument]));
+                    input = readLegacyWorld(save.dir().filePath(save.fileName() + ".world")).world;
+                } else {
+                    input.surfaceSettings = SurfaceSettings{.terrainSeed = 123, .minimumTopDepth = 3, .coverSteepTerrain = true,
+                                                             .subsurface = test.subsurface};
+                }
+                const auto projectPath = path + ".wpnative";
+                writeProject(input, projectPath);
+                input = readProject(projectPath);
+                if (!input.surfaceSettings || input.surfaceSettings->subsurface != test.subsurface) {
+                    throw std::runtime_error("Incorrect subsurface material after project round trip.");
+                }
+            }
             if (test.edges.border != Border::None) {
                 input.edges = test.edges;
                 input.surfaceSettings = SurfaceSettings{.terrainSeed = 123, .minimumTopDepth = 3, .coverSteepTerrain = true};

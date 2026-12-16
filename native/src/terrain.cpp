@@ -1085,7 +1085,7 @@ static void writeWorld(const World &world, QIODevice &file) {
     stream.setVersion(StreamVersion);
     stream.writeRawData(Magic, 8);
     // Store bounded byte lengths so file input never allocates through QDataStream's container deserializers.
-    stream << quint16(13) << world.seed << qint16(world.seaLevel) << world.bounds << world.spawn << quint16(title.size());
+    stream << quint16(14) << world.seed << qint16(world.seaLevel) << world.bounds << world.spawn << quint16(title.size());
     require(stream.writeRawData(title.constData(), title.size()) == title.size(), file.errorString());
     stream << quint8(world.surfaceSettings.has_value());
     if (world.surfaceSettings) {
@@ -1137,6 +1137,7 @@ static void writeWorld(const World &world, QIODevice &file) {
             if (*decoration) { stream << qint32(decoration->value().bottom) << qint32(decoration->value().top); }
         }
     }
+    stream << quint8(world.surfaceSettings ? world.surfaceSettings->subsurface.value_or(Terrain::Count) : Terrain::Count);
     require(file.write(payload) == payload.size() && stream.status() == QDataStream::Ok, file.errorString());
 }
 
@@ -1149,7 +1150,7 @@ static World readWorld(QIODevice &file, qint64 length) {
     quint16 version, titleSize;
     qint16 sea;
     stream >> version >> world.seed >> sea >> world.bounds >> world.spawn >> titleSize;
-    require(stream.status() == QDataStream::Ok && version >= 1 && version <= 13, "Unsupported Native project format.");
+    require(stream.status() == QDataStream::Ok && version >= 1 && version <= 14, "Unsupported Native project format.");
     validateBounds(world.bounds);
     require(sea >= MinY && sea <= MaxY && titleSize <= 4096 && world.bounds.contains(world.spawn),
             "Invalid project metadata.");
@@ -1287,6 +1288,12 @@ static World readWorld(QIODevice &file, qint64 length) {
                 require(stream.status() == QDataStream::Ok && range.bottom <= range.top, "Invalid cave decoration elevations.");
             }
         }
+    }
+    if (version >= 14) {
+        quint8 material;
+        stream >> material;
+        require(stream.status() == QDataStream::Ok && material <= quint8(Terrain::Count), "Invalid subsurface material.");
+        if (world.surfaceSettings && material < quint8(Terrain::Count)) { world.surfaceSettings->subsurface = Terrain(material); }
     }
     const auto count = qsizetype(world.bounds.width()) * world.bounds.height();
     const int cellBytes = version == 1 ? FirstCellBytes : version == 2 ? SecondCellBytes : version < 5 ? ResourceCellBytes : CellBytes;

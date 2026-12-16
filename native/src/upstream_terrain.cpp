@@ -46,9 +46,10 @@ SurfaceSettings defaultSurfaceSettings(qint64 seed, DimensionKey key) {
     if (key == Nether) {
         return {.terrainSeed = seed, .minimumTopDepth = 3, .topDepthVariation = 4, .coverSteepTerrain = true,
             .resourceMinimum = 8, .deposits = {{"minecraft:nether_quartz_ore", 0, 255, 7, random.nextLong()},
-                {"minecraft:gold_ore", 0, 255, 3, random.nextLong()}, {"minecraft:ancient_debris", 0, 255, 1, random.nextLong()}}};
+                {"minecraft:gold_ore", 0, 255, 3, random.nextLong()}, {"minecraft:ancient_debris", 0, 255, 1, random.nextLong()}},
+            .subsurface = Terrain::Netherrack};
     }
-    if (key == End) { return {.terrainSeed = seed}; }
+    if (key == End) { return {.terrainSeed = seed, .subsurface = Terrain::EndStone}; }
     return {.terrainSeed = seed, .minimumTopDepth = 3, .topDepthVariation = 4, .coverSteepTerrain = true,
         .resourceMinimum = 8, .deposits = {
             {"minecraft:dirt", 0, MaxY, 57, random.nextLong()}, {"minecraft:gravel", MinY, MaxY, 28, random.nextLong()},
@@ -57,7 +58,7 @@ SurfaceSettings defaultSurfaceSettings(qint64 seed, DimensionKey key) {
             {"minecraft:diamond_ore", MinY, 15, 1, random.nextLong()}, {"minecraft:redstone_ore", MinY, 15, 8, random.nextLong()},
             {"minecraft:water", MinY, MaxY, 1, random.nextLong()}, {"minecraft:lava", MinY, 15, 2, random.nextLong()},
             {"minecraft:emerald_ore", 64, MaxY, 1, random.nextLong()}, {"minecraft:copper_ore", 0, 88, 6, random.nextLong()}
-        }};
+        }, .subsurface = Terrain::StoneMix};
 }
 
 World generateUpstreamTerrain(QString name, QRect tiles, qint64 seed, const TileFactorySettings &settings) {

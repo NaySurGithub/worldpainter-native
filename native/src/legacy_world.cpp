@@ -172,6 +172,14 @@ static SurfaceSettings surfaceSettings(const Object &dimension) {
     settings.topDepthVariation = std::clamp<qint64>(dimension.number("topLayerVariation", 4), 0, 2048);
     settings.coverSteepTerrain = dimension.number("coverSteepTerrain", 1);
     settings.bottomless = dimension.number("bottomless");
+    if (const auto *terrain = dimension.get("subsurfaceMaterial")) {
+        static constexpr const char *names[]{"GRASS", "SAND", "STONE", "DIRT", "GRAVEL", "SNOW",
+            "HARDENED_CLAY", "DEEPSLATE", "MUD", "", "COARSE_DIRT", "STONE_MIX", "NETHERRACK", "END_STONE", "SANDSTONE"};
+        static_assert(std::size(names) == int(Terrain::Count));
+        for (int i = 0; i < int(std::size(names)); ++i) {
+            if (*names[i] && terrain->text == QLatin1String(names[i])) { settings.subsurface = Terrain(i); break; }
+        }
+    }
     const auto *layers = dimension.get("layerSettings");
     if (!layers) { return settings; }
     for (std::size_t i = 1; i < layers->children.size(); i += 2) {

@@ -190,7 +190,9 @@ private:
             const QJsonObject flag{{"type", "boolean"}};
             tools.append(tool("minecraft_export", "Write a new Minecraft Java save to the configured destination.",
                 schema({{"version", QJsonObject{{"type", "string"}, {"enum", QJsonArray::fromStringList(editions)}}},
-                        {"worldPainterEncoding", flag}, {"resources", flag}, {"caves", flag}, {"caveDecorations", flag},
+                        {"worldPainterEncoding", flag},
+                        {"subsurface", QJsonObject{{"type", "string"}, {"enum", QJsonArray{"project", "stone_and_deepslate", "stone"}}}},
+                        {"resources", flag}, {"caves", flag}, {"caveDecorations", flag},
                         {"lighting", flag}, {"fluidTicks", flag}}), false));
         }
         return tools;
@@ -288,9 +290,16 @@ private:
             const int edition = editions.indexOf(version);
             if (edition < 0) { throw std::invalid_argument("Choose a supported Minecraft Java format."); }
             const bool compatible = boolean(arguments, "worldPainterEncoding");
+            auto subsurface = compatible ? ExportSettings::Subsurface::Stone : ExportSettings::Subsurface::StoneAndDeepslate;
+            if (arguments.contains("subsurface")) {
+                static const QStringList materials{"project", "stone_and_deepslate", "stone"};
+                const int material = materials.indexOf(arguments.value("subsurface").toString());
+                if (material < 0) { throw std::invalid_argument("Choose a supported subsurface material setting."); }
+                subsurface = ExportSettings::Subsurface(material);
+            }
             exportAnvil(document_.project(), exportTarget_, {.edition = ExportSettings::Edition(edition),
                 .layout = compatible ? ExportSettings::Layout::WorldPainter : ExportSettings::Layout::ModernAnvil,
-                .subsurface = compatible ? ExportSettings::Subsurface::Stone : ExportSettings::Subsurface::StoneAndDeepslate,
+                .subsurface = subsurface,
                 .includeResources = boolean(arguments, "resources"), .includeCaverns = boolean(arguments, "caves"),
                 .includeCaveDecorations = boolean(arguments, "caveDecorations", true),
                 .includeLighting = boolean(arguments, "lighting"), .scheduleFluids = boolean(arguments, "fluidTicks")});

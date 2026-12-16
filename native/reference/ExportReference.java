@@ -115,6 +115,7 @@ public final class ExportReference {
             case "controlledEndlessWater15" -> DefaultPlugin.JAVA_ANVIL_1_15;
             case "controlledEndlessVoid12" -> DefaultPlugin.JAVA_ANVIL;
             case "controlledEndlessVoidRegion" -> DefaultPlugin.JAVA_MCREGION;
+            case "controlledStoneMix12" -> DefaultPlugin.JAVA_ANVIL;
             default -> DefaultPlugin.JAVA_ANVIL_1_21_11;
         };
         Configuration.setInstance(new Configuration());
@@ -166,7 +167,8 @@ public final class ExportReference {
         world.setSpawnPoint(new Point(64, 64));
         world.setMapFeatures(false);
         final var surface = world.getDimension(Dimension.Anchor.NORMAL_DETAIL);
-        surface.setSubsurfaceMaterial(Terrain.STONE);
+        surface.setSubsurfaceMaterial(args[0].startsWith("controlledStoneMix") ? Terrain.STONE_MIX
+                : args[0].equals("controlledSandstoneSubsurface") ? Terrain.SANDSTONE : Terrain.STONE);
         surface.setTopLayerMinDepth(3);
         surface.setTopLayerVariation(0);
         final var tile = factory.createTile(0, 0);
