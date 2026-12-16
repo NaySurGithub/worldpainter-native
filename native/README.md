@@ -18,7 +18,7 @@ On Linux or Windows, use the same CMake configure and build steps with `CMAKE_PR
 
 ## Editor
 
-- **File → New world** offers the ported WorldPainter noise and flat factories and three native landscape presets. WorldPainter tile factories use 128-block tiles.
+- **File → New world** offers the ported WorldPainter noise and flat factories and three native landscape presets. The WorldPainter factories use 128-block tiles. Both `.wpnative` and Java `.world` saves carry their settings forward for future tiles.
 - Sculpt height, smooth slopes, flatten terrain, paint materials and biomes, place layers, control water or lava, and set spawn. Each stroke is one undo operation. Space plus drag pans, and the wheel zooms around the pointer. The 3D preview supports orbiting and PNG snapshots.
 - **Brush filters** restrict edits by elevation, slope, material, biome, or layer. Elevation filters can fade gradually across their limits.
 - Use the **Selection** brush to mark terrain and secondary click to remove it. Brush filters can keep edits inside or outside the mark. **Selection → Copy selection** lets you choose which terrain data to copy and place it with a click. Selection edits and copies support undo and native project saves.
@@ -142,13 +142,24 @@ for factory in noise alpine; do
   native/build/worldpainter_checks --edit-java-tiles "$ref/$factory-source.world" "$ref/$factory-native.world" \
     expand-noise "$ref/$factory-java.world"
 done
+for factory in flat noise; do
+  java -Djava.awt.headless=true -Duser.home="$ref" -cp '/path/to/worldpainter/lib/*' \
+    native/reference/ProjectReference.java authored-factory "$factory" \
+    "$ref/authored-$factory-java.world" "$ref/authored-$factory-java-resized.world"
+  native/build/worldpainter_checks --authored-java-factory "$factory" \
+    "$ref/authored-$factory-native.world" "$ref/authored-$factory-native-resized.world" \
+    "$ref/authored-$factory-java.world" "$ref/authored-$factory-java-resized.world"
+  java -Djava.awt.headless=true -Duser.home="$ref" -cp '/path/to/worldpainter/lib/*' \
+    native/reference/ProjectReference.java check-authored-factory \
+    "$ref/authored-$factory-native.world" "$ref/authored-$factory-native-resized.world"
+done
 ```
 
 Seven terrain fixtures compare fixed-point elevations, water levels, terrain IDs, and relevant layer data. They include a Master dimension filling exterior terrain and a missing detail chunk. Ten brush and selection fixtures cover 12 shapes, raise and lower, smoothing and flattening, erosion, water and lava fills, the sponge, mountain, both pyramids, painting and erasing layers, filtered height edits, and copying overlapping selections. They include negative coordinates, pressure, and multiple ticks. Forty-one controlled Minecraft exports compare all files in each save. The fixtures cover all nine format targets, resource settings, subsurface materials, underground biomes, all three cave carving layers, cave mushrooms and glow lichen including waterlogged lichen and block light, scheduled lava ticks, an inverted ceiling, Frost, selected tiles, read-only chunks, and finite and endless dimension borders. The fixtures fix the clock and the lava tick fixture also fixes Java's random seed. The border fixtures disable fluid scheduling. Stone Mix uses a deterministic native sequence for its transition near Y=0, where Java shares a random generator between export regions.
 
 Eight height-map export fixtures compare the complete PNG or TIFF bytes, including missing tiles, negative tile coordinates, hidden chunks, and a legacy project with a different build-height baseline. Two height-map import fixtures compare raw heights, water, terrain IDs, and void flags after PNG or 32-bit TIFF import. The official portable distribution's TIFF writer throws when asked to write 32-bit floating-point pixels. The native editor currently offers the integer sample formats for export.
 
-Four resize fixtures compare the complete `.world` bytes against WorldPainter 2.27.1. They cover adding and replacing flat tiles, extending scaled noise terrain with beaches and lava, and extending an alpine terrain composed from multiple noise maps. The alpine fixture fixes the Java random seed for Frost feathering. Java also reopens fixtures for partial crops, restored columns, and an added Nether dimension. Those checks include the original annotation layer on the retained Overworld tile.
+Resize fixtures compare the complete `.world` bytes against WorldPainter 2.27.1. They cover adding and replacing flat tiles, extending scaled noise terrain with beaches and lava, and extending an alpine terrain composed from multiple noise maps. The alpine fixture fixes the Java random seed for Frost feathering. Two authored factory fixtures compare complete flat and noise files before and after direct expansion. Java loads the native-authored files and generates matching tiles from their saved factory settings. Java also reopens fixtures for partial crops, restored columns, and an added Nether dimension. Those checks include the original annotation layer on the retained Overworld tile.
 
 ## Remaining parity work
 

@@ -158,6 +158,20 @@ struct DimensionEdges {
     bool operator==(const DimensionEdges &) const = default;
 };
 
+struct TileFactorySettings {
+    enum class Shape : quint8 { Flat, Noise };
+    Shape shape = Shape::Noise;
+    int baseHeight = 58;
+    int waterLevel = 62;
+    float range = 20;
+    double scale = 1;
+    bool beaches = true;
+    bool floodWithLava = false;
+    Terrain topTerrain = Terrain::Grass;
+    qint64 themeRandomSeed = 0;
+    bool operator==(const TileFactorySettings &) const = default;
+};
+
 struct World {
     QString name;
     qint64 seed = 0;
@@ -176,6 +190,7 @@ struct World {
     QVector<MapOverlay> overlays;
     bool showOverlays = true;
     DimensionEdges edges;
+    std::optional<TileFactorySettings> tileFactory;
 
     qsizetype index(QPoint point) const;
     const Cell &at(QPoint point) const;

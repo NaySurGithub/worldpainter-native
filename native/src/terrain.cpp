@@ -2,6 +2,7 @@
 #include "legacy_world.h"
 #include "nbt.h"
 #include "perlin_noise.h"
+#include "upstream_terrain.h"
 
 #include <QBitArray>
 #include <QDataStream>
@@ -616,10 +617,12 @@ void Document::resizeWorld(QRect bounds) {
     next.cells.clear();
     next.spawn = bounds.center();
     const bool expands = !world_.bounds.contains(bounds);
-    if (!expands || !legacySource_.isEmpty()) {
+    if (!expands || next.tileFactory || !legacySource_.isEmpty()) {
         next.cells.resize(qsizetype(bounds.width()) * bounds.height());
     }
-    if (expands && (legacySource_.isEmpty() || !fillLegacyFactoryTerrain(legacySource_, active_, next, world_.bounds))) {
+    if (expands && next.tileFactory) {
+        fillUpstreamTileFactory(next, world_.bounds);
+    } else if (expands && (legacySource_.isEmpty() || !fillLegacyFactoryTerrain(legacySource_, active_, next, world_.bounds))) {
         next.cells.clear();
         auto generated = generate(world_.name, bounds, world_.seed, world_.seaLevel, Landscape::Hills);
         next.cells = std::move(generated.cells);
@@ -1129,7 +1132,7 @@ static void writeWorld(const World &world, QIODevice &file) {
     stream.setVersion(StreamVersion);
     stream.writeRawData(Magic, 8);
     // Store bounded byte lengths so file input never allocates through QDataStream's container deserializers.
-    stream << quint16(16) << world.seed << qint16(world.seaLevel) << world.bounds << world.spawn << quint16(title.size());
+    stream << quint16(world.tileFactory ? 17 : 16) << world.seed << qint16(world.seaLevel) << world.bounds << world.spawn << quint16(title.size());
     require(stream.writeRawData(title.constData(), title.size()) == title.size(), file.errorString());
     stream << quint8(world.surfaceSettings.has_value());
     if (world.surfaceSettings) {
@@ -1183,6 +1186,13 @@ static void writeWorld(const World &world, QIODevice &file) {
     }
     stream << quint8(world.surfaceSettings ? world.surfaceSettings->subsurface.value_or(Terrain::Count) : Terrain::Count);
     stream << quint8(world.surfaceSettings ? world.surfaceSettings->undergroundBiome.value_or(Biome::Count) : Biome::Count);
+    if (world.tileFactory) {
+        const auto &settings = *world.tileFactory;
+        require(isValidTileFactory(settings), "Invalid WorldPainter tile factory settings.");
+        const quint8 flags = quint8(settings.beaches) | (quint8(settings.floodWithLava) << 1);
+        stream << quint8(settings.shape) << qint32(settings.baseHeight) << qint16(settings.waterLevel)
+               << double(settings.range) << settings.scale << flags << quint8(settings.topTerrain) << settings.themeRandomSeed;
+    }
     require(file.write(payload) == payload.size() && stream.status() == QDataStream::Ok, file.errorString());
 }
 
@@ -1195,7 +1205,7 @@ static World readWorld(QIODevice &file, qint64 length) {
     quint16 version, titleSize;
     qint16 sea;
     stream >> version >> world.seed >> sea >> world.bounds >> world.spawn >> titleSize;
-    require(stream.status() == QDataStream::Ok && version >= 1 && version <= 16, "Unsupported Native project format.");
+    require(stream.status() == QDataStream::Ok && version >= 1 && version <= 17, "Unsupported Native project format.");
     validateBounds(world.bounds);
     require(sea >= MinY && sea <= MaxY && titleSize <= 4096 && world.bounds.contains(world.spawn),
             "Invalid project metadata.");
@@ -1345,6 +1355,20 @@ static World readWorld(QIODevice &file, qint64 length) {
         stream >> biome;
         require(stream.status() == QDataStream::Ok && biome <= quint8(Biome::Count), "Invalid underground biome.");
         if (world.surfaceSettings && biome < quint8(Biome::Count)) { world.surfaceSettings->undergroundBiome = Biome(biome); }
+    }
+    if (version >= 17) {
+        quint8 shape, flags, terrain;
+        qint32 height;
+        qint16 water;
+        double range, scale;
+        qint64 randomSeed;
+        stream >> shape >> height >> water >> range >> scale >> flags >> terrain >> randomSeed;
+        require(stream.status() == QDataStream::Ok && range >= 0 && range <= std::numeric_limits<float>::max() && flags <= 3,
+                "Invalid WorldPainter tile factory settings.");
+        TileFactorySettings settings{TileFactorySettings::Shape(shape), height, water, float(range), scale,
+                                     bool(flags & 1), bool(flags & 2), Terrain(terrain), randomSeed};
+        require(isValidTileFactory(settings), "Invalid WorldPainter tile factory settings.");
+        world.tileFactory = settings;
     }
     const auto count = qsizetype(world.bounds.width()) * world.bounds.height();
     const int cellBytes = version == 1 ? FirstCellBytes : version == 2 ? SecondCellBytes : version < 5 ? ResourceCellBytes : CellBytes;

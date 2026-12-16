@@ -61,26 +61,24 @@ SurfaceSettings defaultSurfaceSettings(qint64 seed, DimensionKey key) {
         }, .subsurface = Terrain::StoneMix};
 }
 
-World generateUpstreamTerrain(QString name, QRect tiles, qint64 seed, const TileFactorySettings &settings) {
-    if (tiles.width() < 1 || tiles.height() < 1 || tiles.width() > MaxExtent / TileSize ||
-        tiles.height() > MaxExtent / TileSize || tiles.left() < -234375 || tiles.top() < -234375 ||
-        tiles.right() >= 234375 || tiles.bottom() >= 234375 || settings.waterLevel < MinY ||
-        settings.waterLevel > MaxY || !std::isfinite(settings.range) || settings.range < 0 ||
-        !std::isfinite(settings.scale) || settings.scale < 0.001) {
-        throw std::invalid_argument("Invalid WorldPainter tile factory bounds or settings.");
-    }
-    const QRect bounds(tiles.x() * TileSize, tiles.y() * TileSize, tiles.width() * TileSize, tiles.height() * TileSize);
-    World world{std::move(name), seed, settings.waterLevel, bounds, bounds.center(), {}};
-    world.cells.resize(qsizetype(bounds.width()) * bounds.height());
-    world.surfaceSettings = defaultSurfaceSettings(seed);
-    if (settings.shape == TileFactorySettings::Shape::Flat) { world.flatFactoryHeight = float(std::clamp(settings.baseHeight, MinY, MaxY)); }
-    const PerlinNoise noise(seed);
+bool isValidTileFactory(const TileFactorySettings &settings) {
+    return settings.shape <= TileFactorySettings::Shape::Noise && settings.topTerrain < Terrain::Count &&
+           settings.waterLevel >= MinY && settings.waterLevel <= MaxY &&
+           std::isfinite(settings.range) && settings.range >= 0 &&
+           std::isfinite(settings.scale) && settings.scale >= 0.001;
+}
+
+void fillUpstreamTileFactory(World &world, QRect retained) {
+    const auto &settings = world.tileFactory.value();
+    const PerlinNoise noise(world.surfaceSettings ? world.surfaceSettings->terrainSeed : world.seed);
     JavaRandom random(settings.themeRandomSeed);
-    for (int tx = tiles.left(); tx <= tiles.right(); ++tx) {
-        for (int tz = tiles.top(); tz <= tiles.bottom(); ++tz) {
+    for (int tx = world.bounds.left() >> 7; tx <= world.bounds.right() >> 7; ++tx) {
+        for (int tz = world.bounds.top() >> 7; tz <= world.bounds.bottom() >> 7; ++tz) {
+            const QPoint origin(tx * TileSize, tz * TileSize);
+            if (retained.contains(QRect(origin, QSize(TileSize, TileSize)))) { continue; }
             for (int x = 0; x < TileSize; ++x) {
                 for (int z = 0; z < TileSize; ++z) {
-                    const QPoint point(tx * TileSize + x, tz * TileSize + z);
+                    const QPoint point = origin + QPoint(x, z);
                     double exact = settings.baseHeight;
                     if (settings.shape == TileFactorySettings::Shape::Noise) {
                         exact += (noise.sample(point.x() / double(LargeBlobs) / settings.scale,
@@ -88,17 +86,33 @@ World generateUpstreamTerrain(QString name, QRect tiles, qint64 seed, const Tile
                     }
                     const float limited = std::clamp(float(exact), float(MinY), float(MaxY));
                     const int raw = int((limited - MinY) * 256);
-                    auto &cell = world.at(point);
+                    Cell cell;
                     cell.height = raw / 256.0f + MinY;
                     cell.water = settings.waterLevel;
                     const int rounded = int(std::floor(double(cell.height) + 0.5));
                     cell.terrain = chooseTerrain(x, z, rounded, settings, noise);
                     if (settings.floodWithLava) { cell.layers |= quint8(Layer::Lava); }
                     if (frost(rounded, settings.waterLevel, random)) { cell.layers |= quint8(Layer::Frost); }
+                    if (world.bounds.contains(point) && !retained.contains(point)) { world.at(point) = cell; }
                 }
             }
         }
     }
+}
+
+World generateUpstreamTerrain(QString name, QRect tiles, qint64 seed, const TileFactorySettings &settings) {
+    if (tiles.width() < 1 || tiles.height() < 1 || tiles.width() > MaxExtent / TileSize ||
+        tiles.height() > MaxExtent / TileSize || tiles.left() < -234375 || tiles.top() < -234375 ||
+        tiles.right() >= 234375 || tiles.bottom() >= 234375 || !isValidTileFactory(settings)) {
+        throw std::invalid_argument("Invalid WorldPainter tile factory bounds or settings.");
+    }
+    const QRect bounds(tiles.x() * TileSize, tiles.y() * TileSize, tiles.width() * TileSize, tiles.height() * TileSize);
+    World world{std::move(name), seed, settings.waterLevel, bounds, bounds.center(), {}};
+    world.cells.resize(qsizetype(bounds.width()) * bounds.height());
+    world.surfaceSettings = defaultSurfaceSettings(seed);
+    world.tileFactory = settings;
+    if (settings.shape == TileFactorySettings::Shape::Flat) { world.flatFactoryHeight = float(std::clamp(settings.baseHeight, MinY, MaxY)); }
+    fillUpstreamTileFactory(world);
     return world;
 }
 

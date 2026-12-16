@@ -62,13 +62,6 @@ enum class ThemeLayer { Frost, Lava, Void, Resources, Caverns, Chasms, Caves };
 struct HeightRule {
     ThemeLayer layer;
     int start, fullStart, fullEnd, end;
-
-    int level(int height) const {
-        if (height < start || height > end) { return 0; }
-        if (height < fullStart) { return 15 - (fullStart - height) * 15 / (fullStart - start + 1); }
-        if (height > fullEnd) { return 15 - (height - fullEnd) * 15 / (end - fullEnd + 1); }
-        return 15;
-    }
 };
 
 std::optional<std::vector<HeightRule>> readHeightRules(const Object &theme) {
@@ -95,7 +88,7 @@ std::optional<std::vector<HeightRule>> readHeightRules(const Object &theme) {
 }
 
 void applyHeightRule(Cell &cell, const HeightRule &rule, int height, JavaRandom &random) {
-    const int level = rule.level(height);
+    const int level = javaHeightFilterLevel(height, rule.start, rule.fullStart, rule.fullEnd, rule.end);
     const auto paint = [&](Layer layer) {
         const bool set = level > 0 && (level == 15 || random.nextInt(15) < level);
         if (set) { cell.layers |= quint8(layer); }

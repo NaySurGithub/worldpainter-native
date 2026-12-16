@@ -164,6 +164,50 @@ void checkJavaTileEdit(const QString &source, const QString &path, const QString
                 edited.world.cells == imported.world.cells, "New Java dimension retains the existing Overworld");
     }
 }
+
+void checkAuthoredTileFactory(const QString &kind, const QString &javaPath, const QString &resizedJavaPath) {
+    using namespace wp;
+    const bool flat = kind == "flat";
+    require(flat || kind == "noise", "Unknown authored factory type");
+    const qint64 seed = flat ? 99746213LL : -193476233LL;
+    const auto settings = flat ?
+        TileFactorySettings{.shape = TileFactorySettings::Shape::Flat, .baseHeight = 267, .waterLevel = 36,
+                            .beaches = false, .topTerrain = Terrain::Sand} :
+        TileFactorySettings{.baseHeight = 54, .waterLevel = 62, .range = 18.75f, .scale = 0.825, .floodWithLava = true};
+    auto world = generateUpstreamTerrain("Authored " + kind + " factory", QRect(0, 0, 1, 1), seed, settings);
+    world.spawn = {64, 64};
+    world.showOverlays = false;
+    world.surfaceSettings = SurfaceSettings{.terrainSeed = seed, .coverSteepTerrain = true, .subsurface = Terrain::Stone};
+
+    QTemporaryDir directory;
+    require(directory.isValid(), "Could not create an authored project test directory");
+    const auto nativePath = QDir(directory.path()).filePath("authored.wpnative");
+    writeProject(world, nativePath);
+    auto reopened = readProject(nativePath);
+    require(reopened.tileFactory == settings, "The native project preserves the authored tile factory settings");
+    Document native;
+    native.replace(std::move(reopened));
+    native.resizeWorld({-128, 0, 256, 128});
+
+    writeJavaProject(Project{{{Overworld, world}}}, javaPath, 1700000000000LL);
+    const auto imported = readLegacyWorld(javaPath);
+    Document java;
+    java.replace(imported.project());
+    java.resizeWorld({-128, 0, 256, 128});
+    writeLegacyCopy(imported.sourceBytes, java.project(), resizedJavaPath);
+    const auto edited = readLegacyWorld(resizedJavaPath).world;
+    require(edited.bounds == native.world().bounds && edited.spawn == native.world().spawn,
+            "The native and Java projects extend to the same bounds");
+    for (int z = 0; z < 128; ++z) {
+        for (int x = -128; x < 128; ++x) {
+            const auto &actual = edited.at({x, z});
+            const auto &expected = native.world().at({x, z});
+            require(actual.rawHeight() == expected.rawHeight() && actual.water == expected.water &&
+                    actual.terrain == expected.terrain && actual.layers == expected.layers,
+                    "The authored factory generates the same terrain after either project format is reopened");
+        }
+    }
+}
 }
 
 int main(int argc, char **argv) {
@@ -171,6 +215,17 @@ int main(int argc, char **argv) {
     try {
         using namespace wp;
         const auto arguments = app.arguments();
+        if (arguments.size() >= 5 && arguments[1] == "--authored-java-factory") {
+            checkAuthoredTileFactory(arguments[2], arguments[3], arguments[4]);
+            if (arguments.size() == 7) {
+                for (int i = 3; i <= 4; ++i) {
+                    QFile created(arguments[i]), reference(arguments[i + 2]);
+                    require(created.open(QIODevice::ReadOnly) && reference.open(QIODevice::ReadOnly) &&
+                            created.readAll() == reference.readAll(), "Authored Java factory bytes differ from the reference");
+                }
+            }
+            return 0;
+        }
         if (arguments.size() >= 5 && arguments[1] == "--edit-java-tiles") {
             checkJavaTileEdit(arguments[2], arguments[3], arguments[4]);
             if (arguments.size() == 6) {
@@ -476,6 +531,22 @@ int main(int argc, char **argv) {
                 require(actual.rawHeight() == expected.rawHeight() && actual.water == expected.water &&
                         actual.terrain == expected.terrain && actual.layers == expected.layers,
                         "The imported factory recreates every column of the newly generated tile");
+            }
+        }
+        struct AuthoredReference { QString kind; const char *createdHash; const char *resizedHash; };
+        for (const auto &[kind, createdHash, resizedHash] : {
+                 AuthoredReference{"flat", "a1f2dc2fb63032d76bfc8de0b5a0ade271491926d6e2f6d32cd9b3b8217bbd53",
+                                   "9d628907496c0d412c127a468c4fc0380a08c31fe1e2d878545e209bb5bb92c6"},
+                 AuthoredReference{"noise", "0d7edbe649d4e494f2fbd96667678809ba970e609e377c3ad153054fed99a376",
+                                   "10b8524adf805c62870feb53992d90040fd4465da2cfc1a64509352bde99d136"}}) {
+            const auto createdPath = dir.filePath("authored-" + kind + ".world");
+            const auto resizedPath = dir.filePath("authored-" + kind + "-resized.world");
+            checkAuthoredTileFactory(kind, createdPath, resizedPath);
+            for (const auto &[path, digest] : {std::pair{createdPath, createdHash}, {resizedPath, resizedHash}}) {
+                QFile file(path);
+                require(file.open(QIODevice::ReadOnly) &&
+                        QCryptographicHash::hash(file.readAll(), QCryptographicHash::Sha256).toHex() == digest,
+                        "Authored Java factory project matches the WorldPainter 2.27.1 reference");
             }
         }
         require(paintedProject.open(QIODevice::ReadOnly) &&

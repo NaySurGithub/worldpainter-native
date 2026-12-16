@@ -17,6 +17,13 @@ static_assert(std::size(JavaTerrainIds) == int(Terrain::Count));
 static_assert(std::size(JavaTerrainNames) == int(Terrain::Count));
 static_assert(std::size(JavaBiomeIds) == int(Biome::Count));
 
+inline int javaHeightFilterLevel(int height, int start, int fullStart, int fullEnd, int end) {
+    if (height < start || height > end) { return 0; }
+    if (height < fullStart) { return 15 - (fullStart - height) * 15 / (fullStart - start + 1); }
+    if (height > fullEnd) { return 15 - (height - fullEnd) * 15 / (end - fullEnd + 1); }
+    return 15;
+}
+
 bool fillJavaTileFactory(const java::Object &factory, DimensionKey key, World &world, QRect retained);
 void writeJavaProject(const Project &project, const QString &path, std::optional<qint64> clockMillis = std::nullopt);
 

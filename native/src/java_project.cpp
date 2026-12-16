@@ -1,6 +1,8 @@
 #include "java_project.h"
 #include "java_serialization.h"
 #include "nbt.h"
+#include "perlin_noise.h"
+#include "upstream_terrain.h"
 
 #include <QDateTime>
 #include <QFile>
@@ -204,6 +206,12 @@ private:
         return value;
     }
 
+    Object &integer(int number) {
+        auto &value = clone(type("integer"));
+        value.scalars["value"] = number;
+        return value;
+    }
+
     Object &list(const Object &prototype, const std::vector<const Object *> &items) {
         auto &value = clone(prototype);
         value.scalars["size"] = items.size();
@@ -388,6 +396,130 @@ private:
         return result;
     }
 
+    Object &factoryTheme(const TileFactorySettings &settings, qint64 seed, int minimum, int maximum) {
+        auto &theme = clone(field(type("noiseFactory"), "theme"));
+        const int water = std::clamp(settings.waterLevel, minimum, maximum - 1);
+        theme.scalars["seed"] = seed;
+        theme.scalars["waterHeight"] = water;
+        theme.scalars["minHeight"] = minimum;
+        theme.scalars["maxHeight"] = maximum;
+        theme.scalars["beaches"] = settings.beaches;
+        theme.scalars["randomise"] = settings.shape == TileFactorySettings::Shape::Noise;
+
+        const float factor = std::min(maximum, 320) / 128.0f;
+        const std::array levels{minimum - 1, water + int(32 * factor), water + int(48 * factor), water + int(80 * factor)};
+        const std::array materials{settings.topTerrain, Terrain::CoarseDirt, Terrain::StoneMix, Terrain::Snow};
+        auto &ranges = clone(field(theme, "terrainRanges"));
+        QByteArray size(4, Qt::Uninitialized);
+        qToBigEndian<quint32>(levels.size(), size.data());
+        ranges.annotations = {{.block = std::move(size)}};
+        ranges.children.clear();
+        std::array<const Object *, 4> terrains{};
+        for (std::size_t i = 0; i < levels.size(); ++i) {
+            const auto &level = integer(levels[i]);
+            terrains[i] = &constant("terrain", QLatin1String(JavaTerrainNames[int(materials[i])]));
+            ranges.annotations.push_back({.object = &level});
+            ranges.annotations.push_back({.object = terrains[i]});
+            ranges.children.insert(ranges.children.end(), {&level, terrains[i]});
+        }
+        theme.fields["terrainRanges"] = &ranges;
+        auto &table = clone(field(theme, "terrainRangesTable"));
+        table.children.clear();
+        for (int y = minimum; y < maximum; ++y) {
+            const auto entry = std::lower_bound(levels.begin(), levels.end(), y) - levels.begin() - 1;
+            table.children.push_back(terrains[entry]);
+        }
+        theme.fields["terrainRangesTable"] = &table;
+
+        const int frostHeight = water + int(64 * factor);
+        const int start = frostHeight > minimum ? std::max(frostHeight - 2, minimum) : minimum;
+        const int fullStart = frostHeight > minimum ? frostHeight + 2 : minimum;
+        const int end = maximum - 1;
+        const auto &layerMap = field(theme, "layerMap");
+        auto &filter = clone(*layerMap.children.at(0));
+        filter.scalars["start"] = start;
+        filter.scalars["fullStart"] = fullStart;
+        filter.scalars["fullEnd"] = end;
+        filter.scalars["end"] = end;
+        filter.scalars["startHeight"] = frostHeight;
+        filter.scalars["stopHeight"] = maximum;
+        const auto &frost = layer("Frost");
+        theme.fields["layerMap"] = &hashMap(layerMap, {{&filter, &frost}});
+
+        auto &layerCache = clone(field(theme, "bitLayerCache"));
+        layerCache.children = {&frost};
+        theme.fields["bitLayerCache"] = &layerCache;
+        auto &levelCache = clone(field(theme, "bitLayerLevelCache"));
+        QByteArray values((maximum - minimum) * 4, Qt::Uninitialized);
+        for (int y = minimum; y < maximum; ++y) {
+            qToBigEndian<qint32>(javaHeightFilterLevel(y, start, fullStart, end, end), values.data() + (y - minimum) * 4);
+        }
+        levelCache.children = {&array(*levelCache.children.at(0), std::move(values))};
+        theme.fields["bitLayerLevelCache"] = &levelCache;
+        return theme;
+    }
+
+    Object &authoredFactory(const TileFactorySettings &settings, qint64 seed, int minimum, int maximum) {
+        if (!isValidTileFactory(settings)) { throw std::runtime_error("Invalid WorldPainter tile factory settings."); }
+        const bool flat = settings.shape == TileFactorySettings::Shape::Flat;
+        auto &factory = clone(flat ? field(*dimension_, "tileFactory") : type("noiseFactory"));
+        factory.scalars["seed"] = seed;
+        factory.scalars["minHeight"] = minimum;
+        factory.scalars["maxHeight"] = maximum;
+        factory.scalars["floodWithLava"] = settings.floodWithLava;
+        factory.fields["theme"] = &factoryTheme(settings, seed, minimum, maximum);
+
+        auto &height = clone(field(factory, "heightMap"));
+        factory.fields["heightMap"] = &height;
+        if (flat) {
+            height.scalars["dHeight"] = std::bit_cast<qint64>(double(settings.baseHeight));
+            height.scalars["seed"] = seed;
+            return factory;
+        }
+        auto &children = clone(field(height, "children"));
+        auto &base = clone(*children.children.at(0));
+        auto &noise = clone(*children.children.at(1));
+        base.scalars["dHeight"] = std::bit_cast<qint64>(double(settings.baseHeight));
+        base.scalars["seed"] = seed;
+        noise.scalars["seed"] = seed;
+        noise.scalars["dHeight"] = std::bit_cast<qint64>(double(settings.range));
+        noise.scalars["scale"] = std::bit_cast<qint64>(settings.scale);
+        base.fields["parent"] = &height;
+        noise.fields["parent"] = &height;
+        children.children = {&base, &noise};
+        height.fields["children"] = &children;
+        height.fields["indices"] = &clone(field(height, "indices"));
+        height.fields["roles"] = &clone(field(height, "roles"));
+
+        auto &perlin = clone(field(noise, "perlinNoise"));
+        perlin.scalars["seed"] = seed;
+        auto &fastPerlin = clone(field(perlin, "fastPerlin"));
+        const auto pairs = PerlinNoise(seed).permutationPairs();
+        QByteArray bytes(pairs.size() * 2, Qt::Uninitialized);
+        for (std::size_t i = 0; i < pairs.size(); ++i) { qToBigEndian(pairs[i], bytes.data() + i * 2); }
+        fastPerlin.fields["permPair"] = &array(field(fastPerlin, "permPair"), std::move(bytes));
+        perlin.fields["fastPerlin"] = &fastPerlin;
+        noise.fields["perlinNoise"] = &perlin;
+        return factory;
+    }
+
+    Object &tileFactory(const World &world, DimensionKey key, qint64 seed, int minimum, int maximum) {
+        if (world.tileFactory) { return authoredFactory(*world.tileFactory, seed, minimum, maximum); }
+        const auto &prototype = key.id == Overworld.id ?
+            (world.flatFactoryHeight ? field(*dimension_, "tileFactory") : type("noiseFactory")) : type("shortFactory");
+        auto &factory = clone(prototype);
+        factory.scalars["seed"] = seed;
+        auto &theme = clone(field(prototype, "theme"));
+        theme.scalars["waterHeight"] = std::clamp(world.seaLevel, minimum, maximum - 1);
+        factory.fields["theme"] = &theme;
+        if (world.flatFactoryHeight || key.id != Overworld.id) {
+            auto &height = clone(field(prototype, "heightMap"));
+            height.scalars["dHeight"] = std::bit_cast<qint64>(double(world.flatFactoryHeight.value_or(58)));
+            factory.fields["heightMap"] = &height;
+        }
+        return factory;
+    }
+
     Object &makeDimension(DimensionKey key, const World &world, const Object &root, JavaRandom &identities) {
         if (key.id < Overworld.id || key.id > End.id || world.bounds.isEmpty() ||
             world.bounds.width() > MaxExtent || world.bounds.height() > MaxExtent ||
@@ -411,9 +543,7 @@ private:
         dimension.scalars["coverSteepTerrain"] = settings.coverSteepTerrain;
         dimension.scalars["bottomless"] = settings.bottomless;
         if (settings.undergroundBiome) {
-            auto &id = clone(type("integer"));
-            id.scalars["value"] = JavaBiomeIds[int(*settings.undergroundBiome)];
-            dimension.fields["undergroundBiome"] = &id;
+            dimension.fields["undergroundBiome"] = &integer(JavaBiomeIds[int(*settings.undergroundBiome)]);
         }
         dimension.fields["subsurfaceMaterial"] = &constant("terrain",
             QLatin1String(JavaTerrainNames[int(settings.subsurface.value_or(Terrain::Stone))]));
@@ -438,19 +568,7 @@ private:
         } else {
             dimension.fields["generator"] = nullptr;
         }
-        const auto &factoryPrototype = key.id == Overworld.id ?
-            (world.flatFactoryHeight ? field(*dimension_, "tileFactory") : type("noiseFactory")) : type("shortFactory");
-        auto &factory = clone(factoryPrototype);
-        factory.scalars["seed"] = settings.terrainSeed;
-        auto &theme = clone(field(factoryPrototype, "theme"));
-        theme.scalars["waterHeight"] = std::clamp(world.seaLevel, minimum, maximum - 1);
-        factory.fields["theme"] = &theme;
-        if (world.flatFactoryHeight || key.id != Overworld.id) {
-            auto &height = clone(field(factoryPrototype, "heightMap"));
-            height.scalars["dHeight"] = std::bit_cast<qint64>(double(world.flatFactoryHeight.value_or(58)));
-            factory.fields["heightMap"] = &height;
-        }
-        dimension.fields["tileFactory"] = &factory;
+        dimension.fields["tileFactory"] = &tileFactory(world, key, settings.terrainSeed, minimum, maximum);
 
         static constexpr const char *borders[]{"", "VOID", "WATER", "LAVA", "BARRIER", "ENDLESS_VOID", "ENDLESS_WATER",
                                                 "ENDLESS_LAVA", "ENDLESS_BARRIER"};

@@ -18,6 +18,14 @@ public:
         for (int i = 255; i >= 0; --i) { std::swap(permutation_[i], permutation_[random.nextInt(i + 1)]); }
     }
 
+    std::array<quint16, 256> permutationPairs() const {
+        std::array<quint16, 256> pairs{};
+        for (int i = 0; i < int(pairs.size()); ++i) {
+            pairs[i] = perm(i) | (perm(i + 1) << 8);
+        }
+        return pairs;
+    }
+
     float sample(double x, double y) const {
         const double floorX = std::floor(x), floorY = std::floor(y);
         const int ix = coordinateIndex(floorX), iy = coordinateIndex(floorY);
