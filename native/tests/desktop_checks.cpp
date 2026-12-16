@@ -2,6 +2,8 @@
 #include "mcp_window.h"
 #include "relief_view.h"
 #include "theme.h"
+#include "custom_terrain.h"
+#include "java_project.h"
 
 #include <QApplication>
 #include <QAction>
@@ -26,6 +28,7 @@ private slots:
     void referenceImage();
     void dropProject();
     void authorCustomTerrain();
+    void dropTerrainPresets();
 };
 
 void DesktopChecks::paintUndoAndOpenMcp() {
@@ -173,6 +176,39 @@ void DesktopChecks::authorCustomTerrain() {
     QVERIFY(!document->world().customTerrain.contains(slot));
     document->history().redo();
     QCOMPARE(document->world().terrainName(slot), QStringLiteral("Timber"));
+}
+
+void DesktopChecks::dropTerrainPresets() {
+    using namespace wp;
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    const auto first = directory.filePath("timber.terrain");
+    const auto second = directory.filePath("gravel.terrain");
+    writeJavaTerrainPreset(CustomTerrain{.name = "Timber", .rows = {{legacyTerrainMaterial(17, 4)}}}, first);
+    writeJavaTerrainPreset(CustomTerrain{.name = "Gravel", .rows = {{legacyTerrainMaterial(13, 0)}}}, second);
+    Editor editor;
+    editor.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&editor));
+    auto *document = editor.findChild<Document *>();
+    QVERIFY(document);
+    const auto project = document->world().name;
+    QVERIFY(editor.open(first));
+    QCOMPARE(document->world().name, project);
+    QCOMPARE(document->world().customTerrain.size(), 1);
+    QMimeData mime;
+    mime.setUrls({QUrl::fromLocalFile(first), QUrl::fromLocalFile(second)});
+    QDragEnterEvent enter(QPoint(300, 240), Qt::CopyAction, &mime, Qt::LeftButton, Qt::NoModifier);
+    QCoreApplication::sendEvent(&editor, &enter);
+    QVERIFY(enter.isAccepted());
+    QDropEvent drop(QPointF(300, 240), Qt::CopyAction, &mime, Qt::LeftButton, Qt::NoModifier);
+    QCoreApplication::sendEvent(&editor, &drop);
+    QVERIFY(drop.isAccepted());
+    QCOMPARE(document->world().name, project);
+    QCOMPARE(document->world().customTerrain.size(), 3);
+    QCOMPARE(document->history().count(), 2);
+    document->history().undo();
+    QCOMPARE(document->world().customTerrain.size(), 1);
+    QCOMPARE(document->world().terrainName(Terrain::CustomFirst), QStringLiteral("Timber"));
 }
 } // namespace
 

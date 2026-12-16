@@ -123,6 +123,11 @@ public:
         tallTile_ = field(*dimension_, "tiles").children.at(1);
     }
 
+    QByteArray writeTerrainPreset(const CustomTerrain &terrain) {
+        schema_.roots = {&mixedMaterial(Terrain::CustomFirst, terrain)};
+        return java::write(schema_);
+    }
+
     QByteArray write(const Project &project) {
         const auto surface = project.dimensions.constFind(Overworld);
         if (surface == project.dimensions.cend() || !surface->contains(surface->spawn)) {
@@ -277,7 +282,7 @@ private:
         mixed.fields["name"] = &string(terrain.name);
         static constexpr const char *modes[]{"SIMPLE", "NOISE", "BLOBS", "LAYERED"};
         mixed.fields["mode"] = &constant("materialModes", QLatin1String(modes[int(terrain.mode)]));
-        mixed.scalars["biome"] = terrain.biome ? JavaBiomeIds[int(*terrain.biome)] : -1;
+        mixed.scalars["biome"] = terrain.biome ? JavaBiomeIds[int(*terrain.biome)] : terrain.javaBiomeId.value_or(-1);
         mixed.scalars["scale"] = std::bit_cast<quint32>(terrain.scale);
         mixed.scalars["repeat"] = terrain.repeat;
         mixed.scalars["layerXSlope"] = std::bit_cast<qint64>(terrain.xSlope);
@@ -1037,12 +1042,20 @@ private:
 
 } // namespace
 
-void writeJavaProject(const Project &project, const QString &path, std::optional<qint64> clockMillis) {
-    const auto bytes = nbt::zip(ProjectWriter(projectSchema(), clockMillis.value_or(QDateTime::currentMSecsSinceEpoch())).write(project), true);
+static void writeJavaFile(QByteArrayView data, const QString &path) {
+    const auto bytes = nbt::zip(data, true);
     QSaveFile file(path);
     if (!file.open(QIODevice::WriteOnly) || file.write(bytes) != bytes.size() || !file.commit()) {
         throw std::runtime_error(file.errorString().toStdString());
     }
+}
+
+void writeJavaProject(const Project &project, const QString &path, std::optional<qint64> clockMillis) {
+    writeJavaFile(ProjectWriter(projectSchema(), clockMillis.value_or(QDateTime::currentMSecsSinceEpoch())).write(project), path);
+}
+
+void writeJavaTerrainPreset(const CustomTerrain &terrain, const QString &path) {
+    writeJavaFile(ProjectWriter(projectSchema(), 0).writeTerrainPreset(terrain), path);
 }
 
 void patchJavaProject(java::Stream &graph, const java::Object &root, std::vector<JavaTileLayerBuffer> buffers,

@@ -3,6 +3,9 @@ import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.ObjectOutputStream;
+import java.io.ObjectInputStream;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.BitSet;
 import java.util.Date;
@@ -11,6 +14,7 @@ import java.util.Map;
 import java.util.Random;
 import java.util.UUID;
 import java.util.zip.GZIPOutputStream;
+import java.util.zip.GZIPInputStream;
 import org.pepsoft.minecraft.Direction;
 import org.pepsoft.minecraft.Material;
 import org.pepsoft.minecraft.SeededGenerator;
@@ -20,6 +24,7 @@ import org.pepsoft.worldpainter.Dimension;
 import org.pepsoft.worldpainter.Generator;
 import org.pepsoft.worldpainter.HeightMapTileFactory;
 import org.pepsoft.worldpainter.MixedMaterial;
+import org.pepsoft.worldpainter.MixedMaterialManager;
 import org.pepsoft.worldpainter.NoiseSettings;
 import org.pepsoft.worldpainter.Overlay;
 import org.pepsoft.worldpainter.Terrain;
@@ -99,7 +104,7 @@ public final class ProjectReference {
         write(resized, world, null);
     }
 
-    private static void authorMaterials(String original, String edited) throws Exception {
+    private static void authorMaterials(String original, String edited, String presets) throws Exception {
         final var world = flatWorld("Created in C++ 🌍");
         final var surface = world.getDimension(Dimension.Anchor.NORMAL_DETAIL);
         surface.setLayerSettings(Resources.INSTANCE, null);
@@ -127,6 +132,16 @@ public final class ProjectReference {
             id.set(mixes[i], new UUID(0x456789abcd124000L, 0x8100000000000000L + i));
             world.setMixedMaterial(i, mixes[i]);
         }
+        if (presets != null) {
+            final var folder = Files.createDirectories(Path.of(presets));
+            for (int i = 0; i < mixes.length; i++) {
+                writeMaterialPreset(mixes[i], folder.resolve("mix-" + i + ".terrain").toString());
+            }
+            final var unusedBiome = new MixedMaterial("Highland grass",
+                    new MixedMaterial.Row(Material.get("minecraft:grass_block", "snowy", false), 3, 1), 200, null);
+            id.set(unusedBiome, new UUID(0x456789abcd124000L, 0x8100000000000010L));
+            writeMaterialPreset(unusedBiome, folder.resolve("biome-id.terrain").toString());
+        }
         surface.setSubsurfaceMaterial(Terrain.CUSTOM_2);
         surface.setTopLayerAnchor(Dimension.LayerAnchor.TERRAIN);
         surface.setSubsurfaceLayerAnchor(Dimension.LayerAnchor.TERRAIN);
@@ -144,6 +159,34 @@ public final class ProjectReference {
         surface.setTopLayerAnchor(Dimension.LayerAnchor.BEDROCK);
         surface.getTile(0, 0).setTerrain(13, 14, Terrain.CUSTOM_6);
         write(edited, world, null);
+    }
+
+    private static MixedMaterial loadMaterialPreset(String source) throws Exception {
+        MixedMaterialManager.getInstance().clear();
+        try (var in = new ObjectInputStream(new GZIPInputStream(new FileInputStream(source)))) {
+            return (MixedMaterial) in.readObject();
+        }
+    }
+
+    private static void writeMaterialPreset(MixedMaterial material, String output) throws Exception {
+        try (var out = new ObjectOutputStream(new GZIPOutputStream(new FileOutputStream(output)))) {
+            out.writeObject(material);
+        }
+    }
+
+    private static void checkMaterialPreset(String source, String candidate) throws Exception {
+        final var reference = loadMaterialPreset(source);
+        final var actual = loadMaterialPreset(candidate);
+        if (!java.util.Objects.equals(reference.getId(), actual.getId()) ||
+                !java.util.Objects.equals(reference.getName(), actual.getName()) ||
+                !java.util.Objects.equals(reference.getColour(), actual.getColour()) ||
+                !java.util.Objects.equals(reference.getVariation(), actual.getVariation()) ||
+                reference.getMode() != actual.getMode() || reference.getBiome() != actual.getBiome() ||
+                reference.getLayerXSlope() != actual.getLayerXSlope() || reference.getLayerYSlope() != actual.getLayerYSlope() ||
+                reference.getScale() != actual.getScale() || reference.isRepeat() != actual.isRepeat() ||
+                !java.util.Arrays.equals(reference.getRows(), actual.getRows())) {
+            throw new IllegalStateException("WorldPainter read different material settings from the two presets");
+        }
     }
 
     private static void checkAuthoredFactory(String source, String resized) throws Exception {
@@ -284,7 +327,9 @@ public final class ProjectReference {
             case "factory-resize" -> writeFactoryResize(args[1], args[2], args[3]);
             case "authored-factory" -> writeAuthoredFactory(args[1], args[2], args[3]);
             case "check-authored-factory" -> checkAuthoredFactory(args[1], args[2]);
-            case "authored-materials" -> authorMaterials(args[1], args[2]);
+            case "authored-materials" -> authorMaterials(args[1], args[2], args.length > 3 ? args[3] : null);
+            case "rewrite-terrain-preset" -> writeMaterialPreset(loadMaterialPreset(args[1]), args[2]);
+            case "check-terrain-preset" -> checkMaterialPreset(args[1], args[2]);
             case "layers" -> {
                 final var world = flatWorld("Created in C++ 🌍");
                 final var surface = world.getDimension(Dimension.Anchor.NORMAL_DETAIL);

@@ -80,7 +80,8 @@ const QMap<int, TerrainMaterial> &legacyMaterials() {
 bool validCustomTerrain(const CustomTerrain &terrain) {
     if (terrain.mode > CustomTerrain::Mode::Layered || terrain.rows.size() > 1024 ||
         (terrain.mode == CustomTerrain::Mode::Simple ? terrain.rows.size() != 1 : terrain.rows.size() < 2) ||
-        (terrain.biome && *terrain.biome >= Biome::Count) || terrain.name.size() > 4096 ||
+        (terrain.biome && *terrain.biome >= Biome::Count) || (terrain.javaBiomeId && (terrain.biome || *terrain.javaBiomeId < 0)) ||
+        terrain.name.size() > 4096 ||
         !std::isfinite(terrain.scale) || terrain.scale <= 0 ||
         !std::isfinite(terrain.xSlope) || !std::isfinite(terrain.zSlope)) { return false; }
     if (terrain.variation && (terrain.variation->range < 0 || terrain.variation->roughness < 0 ||
@@ -108,6 +109,7 @@ QByteArray encodeCustomTerrain(const QMap<Terrain, CustomTerrain> &terrain) {
         QJsonObject entry{{"slot", int(it.key())}, {"name", value.name}, {"mode", int(value.mode)}, {"scale", value.scale},
                           {"repeat", value.repeat}, {"xSlope", value.xSlope}, {"zSlope", value.zSlope}, {"rows", rows}};
         if (value.biome) { entry["biome"] = int(*value.biome); }
+        if (value.javaBiomeId) { entry["javaBiomeId"] = *value.javaBiomeId; }
         if (value.color) { entry["color"] = QString::number(*value.color, 16); }
         if (!value.identity.isNull()) { entry["id"] = value.identity.toString(QUuid::WithoutBraces); }
         if (value.variation) {
@@ -140,6 +142,7 @@ QMap<Terrain, CustomTerrain> decodeCustomTerrain(QByteArrayView bytes) {
             check(biome >= 0 && biome < int(Biome::Count));
             material.biome = Biome(biome);
         }
+        if (entry.contains("javaBiomeId")) { material.javaBiomeId = entry["javaBiomeId"].toInt(-1); }
         if (entry.contains("color")) {
             bool valid = false;
             material.color = entry["color"].toString().toUInt(&valid, 16);

@@ -151,6 +151,7 @@ struct CustomTerrain {
     double zSlope = 0;
     std::optional<Variation> variation;
     QUuid identity;
+    std::optional<qint32> javaBiomeId;
     bool operator==(const CustomTerrain &) const = default;
 };
 
@@ -303,6 +304,7 @@ public:
     void setUndergroundBiome(std::optional<Biome> biome);
     void setTerrainLayers(std::optional<Terrain> subsurface, bool topFollowsTerrain, bool subsurfaceFollowsTerrain);
     void setCustomTerrain(Terrain slot, std::optional<CustomTerrain> definition);
+    QList<Terrain> importCustomTerrains(QVector<CustomTerrain> definitions, bool duplicateIdentities);
     bool usesTerrain(Terrain terrain) const;
     void setSelection(bool selected);
     QRect selectionBounds() const;

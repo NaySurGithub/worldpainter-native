@@ -73,12 +73,17 @@ private:
     void editUndergroundBiome();
     void manageCustomTerrain();
     void editTerrainLayers();
+    bool importTerrainPresets(QStringList paths = {}, std::optional<Terrain> replace = std::nullopt);
+    void importTerrainFromProject();
+    void chooseProjectTerrain(const QMap<Terrain, CustomTerrain> &definitions);
+    void exportTerrainPreset(Terrain slot);
+    void selectTerrainMaterial(Terrain terrain);
     void openMcp();
     void openRelief();
     void manageOverlays();
     void manageBrushFilters();
     void copySelection();
-    void runTask(QString title, Task task, bool cancellable = true);
+    void runTask(QString title, Task task, bool cancellable = true, std::function<void()> completed = {});
     void showError(const QString &text);
 
     Document document_;
@@ -95,6 +100,7 @@ private:
     QLabel *position_ = nullptr;
     QLabel *zoom_ = nullptr;
     QString projectPath_;
+    QString terrainPresetDirectory_;
     QAction *legacySave_ = nullptr;
     McpWindow *mcp_ = nullptr;
     ReliefWindow *relief_ = nullptr;

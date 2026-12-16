@@ -744,6 +744,33 @@ void Document::setCustomTerrain(Terrain slot, std::optional<CustomTerrain> defin
     }
 }
 
+QList<Terrain> Document::importCustomTerrains(QVector<CustomTerrain> definitions, bool duplicateIdentities) {
+    if (definitions.isEmpty()) { return {}; }
+    endStroke();
+    auto materials = world_.customTerrain;
+    require(definitions.size() <= CustomTerrainCount - materials.size(),
+            "There are not enough free custom terrain slots for this import.");
+    QList<Terrain> added;
+    int next = int(Terrain::CustomFirst);
+    for (auto &definition : definitions) {
+        require(validCustomTerrain(definition), "The import contains an invalid custom terrain definition.");
+        if (duplicateIdentities || definition.identity.isNull()) {
+            definition.identity = QUuid::createUuid();
+        } else {
+            const auto existing = std::find_if(materials.cbegin(), materials.cend(), [&](const auto &material) {
+                return material.identity == definition.identity;
+            });
+            if (existing != materials.cend()) { definition = *existing; }
+        }
+        while (materials.contains(Terrain(next))) { ++next; }
+        const auto slot = Terrain(next++);
+        materials.insert(slot, std::move(definition));
+        added.append(slot);
+    }
+    history_.push(new CustomTerrainCommand(*this, std::move(materials), "Import custom terrain"));
+    return added;
+}
+
 void Document::setSelection(bool selected) {
     endStroke();
     QBitArray changed(world_.cells.size());

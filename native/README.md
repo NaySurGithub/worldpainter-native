@@ -33,6 +33,7 @@ On Linux or Windows, use the same CMake configure and build steps with `CMAKE_PR
 - **Generate underground resources** uses resource layer intensity, vertical ranges, and per-material placement settings from an imported Java project. Paint the Resources layer to change local intensity.
 - **Project materials** exports the dimension's stored subsurface, including WorldPainter's Stone Mix with granite, diorite, andesite, tuff, and oriented deepslate.
 - **Edit → Custom terrain** creates, edits, duplicates, and removes material mixes. The material picker shows each mix by name. Both `.wpnative` and Java `.world` saves carry the definitions, including block states, weights, noise, and layer variation. **Edit → Terrain layers** chooses the dimension's subsurface material and whether layers follow the terrain.
+- Import Java `.terrain` presets from the **Custom terrain** dialog, the **File** menu, or by dropping them on the editor. The dialog also exports presets, replaces a slot while preserving its painted columns, and imports selected presets from Java or native projects.
 - **Edit → Underground biome** sets the biome beneath the terrain's top layer. The surface keeps its painted or automatic biome.
 - **Carve Caverns, Chasms and Caves** applies the painted layers with the depth limits and intensity from an imported Java project. The editor supports painting these layers and keeping their settings in a native project.
 - **Add cave mushrooms and glow lichen** uses the decoration ranges from imported Java projects. Glow lichen is available from Minecraft 1.17 onward and can be waterlogged.
@@ -166,14 +167,19 @@ Three custom-terrain Minecraft exports match WorldPainter 2.27.1 file for file a
 
 Two custom terrain authoring fixtures compare complete Java projects before and after editing. They cover material and block-state data for all four mix modes, removal of an unused mix, stable identities, painted tiles, and changes to the subsurface material and layer anchors.
 
+Five standalone preset fixtures match the complete Java files. They cover all four mix modes and a Java biome ID outside the native palette. The older `Dirt_Grass_Sand_Gravel.terrain` fixture also matches the result of reopening and saving it in WorldPainter 2.27.1.
+
 ```sh
 java -Djava.awt.headless=true -Duser.home="$ref" -cp '/path/to/worldpainter/lib/*' \
   native/reference/ExportReference.java controlledCustomNoise "$ref/custom-noise"
 native/build/worldpainter_checks --check-custom-terrain "$ref/custom-noise/Controlled Flat.world"
 java -Djava.awt.headless=true -Duser.home="$ref" -cp '/path/to/worldpainter/lib/*' \
-  native/reference/ProjectReference.java authored-materials "$ref/mixes-java.world" "$ref/mixes-java-edited.world"
+  native/reference/ProjectReference.java authored-materials "$ref/mixes-java.world" "$ref/mixes-java-edited.world" "$ref/presets-java"
 native/build/worldpainter_checks --author-custom-terrain "$ref/mixes-native.world" "$ref/mixes-native-edited.world" \
   "$ref/mixes-java.world" "$ref/mixes-java-edited.world"
+for preset in "$ref"/presets-java/*.terrain; do
+  native/build/worldpainter_checks --roundtrip-terrain-preset "$preset" "$ref/native-${preset##*/}" "$preset"
+done
 ```
 
 ## Remaining parity work

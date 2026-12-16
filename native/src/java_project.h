@@ -43,6 +43,7 @@ inline int javaHeightFilterLevel(int height, int start, int fullStart, int fullE
 bool fillJavaTileFactory(const java::Object &factory, DimensionKey key, World &world, QRect retained);
 TerrainMaterial readJavaMaterial(const java::Object &material);
 void writeJavaProject(const Project &project, const QString &path, std::optional<qint64> clockMillis = std::nullopt);
+void writeJavaTerrainPreset(const CustomTerrain &terrain, const QString &path);
 
 struct JavaTileLayerBuffer {
     const java::Object *tile;

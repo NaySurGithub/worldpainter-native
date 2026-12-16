@@ -30,6 +30,7 @@
 #include <QImageReader>
 #include <QLabel>
 #include <QLineEdit>
+#include <QListWidget>
 #include <QMenuBar>
 #include <QMessageBox>
 #include <QMimeData>
@@ -170,6 +171,16 @@ QString droppedProject(const QMimeData &data) {
     if (!file.isFile()) { return {}; }
     const auto suffix = file.suffix().toLower();
     return suffix == "world" || suffix == "wpnative" ? path : QString{};
+}
+
+QStringList droppedTerrainPresets(const QMimeData &data) {
+    QStringList paths;
+    for (const auto &url : data.urls()) {
+        const QFileInfo file(url.toLocalFile());
+        if (!url.isLocalFile() || !file.isFile() || file.suffix().compare("terrain", Qt::CaseInsensitive) != 0) { return {}; }
+        paths.append(file.filePath());
+    }
+    return paths;
 }
 
 } // namespace
@@ -518,6 +529,7 @@ void Editor::buildMenus() {
     legacySave_ = file->addAction("Save as Java WorldPainter project…", this, &Editor::saveLegacy);
     file->addSeparator();
     file->addAction("Import height map…", this, &Editor::importHeight);
+    file->addAction("Import terrain presets…", this, [this] { importTerrainPresets(); });
     file->addAction("Import Minecraft world…", this, &Editor::importMinecraft);
     file->addAction("Export to Minecraft…", QKeySequence(QStringLiteral("Ctrl+E")), this, &Editor::exportMinecraft);
     file->addAction("Export Overworld tiles…", this, &Editor::exportOverworldTiles);
@@ -644,28 +656,50 @@ void Editor::manageCustomTerrain() {
         choices->setCurrentIndex(std::max(0, choices->findData(int(canvas_->brush().terrain))));
     }
     layout->addRow("Material", choices);
-    enum { Duplicate = 2, Remove = 3 };
+    enum { Duplicate = 2, Remove = 3, ImportPresets, ImportProject, ReplacePreset, ExportPreset };
     auto *buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &picker);
     auto *edit = buttons->button(QDialogButtonBox::Ok);
     edit->setObjectName("Primary");
     auto *duplicate = buttons->addButton("Duplicate", QDialogButtonBox::ActionRole);
     auto *remove = buttons->addButton("Remove", QDialogButtonBox::ActionRole);
+    auto *files = new QGridLayout;
+    auto *importPresets = new QPushButton("Import presets…", &picker);
+    auto *importProject = new QPushButton("Import from project…", &picker);
+    auto *replace = new QPushButton("Replace from preset…", &picker);
+    auto *exportPreset = new QPushButton("Export preset…", &picker);
+    files->addWidget(importPresets, 0, 0);
+    files->addWidget(importProject, 0, 1);
+    files->addWidget(replace, 1, 0);
+    files->addWidget(exportPreset, 1, 1);
+    layout->addRow(files);
     const auto refresh = [&] {
         const int chosen = choices->currentData().toInt();
         const bool existing = chosen >= int(Terrain::CustomFirst);
         edit->setText(existing ? "Edit" : "Create");
         duplicate->setEnabled(existing && empty < int(Terrain::Count));
         remove->setEnabled(existing && !document_.usesTerrain(Terrain(chosen)));
+        importPresets->setEnabled(empty < int(Terrain::Count));
+        importProject->setEnabled(empty < int(Terrain::Count));
+        replace->setEnabled(existing);
+        exportPreset->setEnabled(existing);
     };
     connect(choices, &QComboBox::currentIndexChanged, &picker, refresh);
     connect(buttons, &QDialogButtonBox::accepted, &picker, &QDialog::accept);
     connect(buttons, &QDialogButtonBox::rejected, &picker, &QDialog::reject);
     connect(duplicate, &QPushButton::clicked, &picker, [&] { picker.done(Duplicate); });
     connect(remove, &QPushButton::clicked, &picker, [&] { picker.done(Remove); });
+    connect(importPresets, &QPushButton::clicked, &picker, [&] { picker.done(ImportPresets); });
+    connect(importProject, &QPushButton::clicked, &picker, [&] { picker.done(ImportProject); });
+    connect(replace, &QPushButton::clicked, &picker, [&] { picker.done(ReplacePreset); });
+    connect(exportPreset, &QPushButton::clicked, &picker, [&] { picker.done(ExportPreset); });
     layout->addRow(buttons);
     refresh();
     const int result = picker.exec(), chosen = choices->currentData().toInt();
     if (result == QDialog::Rejected) { return; }
+    if (result == ImportPresets) { importTerrainPresets(); return; }
+    if (result == ImportProject) { importTerrainFromProject(); return; }
+    if (result == ReplacePreset) { importTerrainPresets({}, Terrain(chosen)); return; }
+    if (result == ExportPreset) { exportTerrainPreset(Terrain(chosen)); return; }
     if (result == Remove) {
         try { document_.setCustomTerrain(Terrain(chosen), std::nullopt); }
         catch (const std::exception &error) { showError(QString::fromUtf8(error.what())); }
@@ -684,8 +718,147 @@ void Editor::manageCustomTerrain() {
     }
     if (const auto edited = editCustomTerrain(this, std::move(material))) {
         document_.setCustomTerrain(slot, edited);
-        materials_->setCurrentIndex(materials_->findData(int(slot)));
-        selectTool(Tool::Paint);
+        selectTerrainMaterial(slot);
+    }
+}
+
+void Editor::selectTerrainMaterial(Terrain terrain) {
+    materials_->setCurrentIndex(materials_->findData(int(terrain)));
+    selectTool(Tool::Paint);
+}
+
+bool Editor::importTerrainPresets(QStringList paths, std::optional<Terrain> replace) {
+    if (busy_) { return false; }
+    if (!replace && document_.world().customTerrain.size() == CustomTerrainCount) {
+        showError("All custom terrain slots are in use.");
+        return false;
+    }
+    if (paths.isEmpty()) {
+        const auto folder = terrainPresetDirectory_.isEmpty() ?
+            QStandardPaths::writableLocation(QStandardPaths::DocumentsLocation) : terrainPresetDirectory_;
+        const QString filter = "WorldPainter terrain presets (*.terrain)";
+        if (replace) {
+            const auto path = QFileDialog::getOpenFileName(this, "Replace custom terrain", folder, filter);
+            if (!path.isEmpty()) { paths.append(path); }
+        } else {
+            paths = QFileDialog::getOpenFileNames(this, "Import terrain presets", folder, filter);
+        }
+    }
+    if (paths.isEmpty()) { return false; }
+    QVector<CustomTerrain> presets;
+    QStringList errors;
+    for (const auto &path : paths) {
+        try { presets.append(readJavaTerrainPreset(path)); }
+        catch (const std::exception &error) {
+            errors.append(QStringLiteral("Could not read %1. %2").arg(QFileInfo(path).fileName(), QString::fromUtf8(error.what())));
+        }
+    }
+    if (!replace && presets.size() > CustomTerrainCount - document_.world().customTerrain.size()) {
+        errors.prepend("There are not enough free custom terrain slots for these presets.");
+        showError(errors.join("\n"));
+        return false;
+    }
+    if (presets.isEmpty()) { showError(errors.join("\n")); return false; }
+    if (replace) {
+        auto material = std::move(presets.front());
+        material.identity = QUuid::createUuid();
+        document_.setCustomTerrain(*replace, std::move(material));
+        selectTerrainMaterial(*replace);
+    } else {
+        const auto added = document_.importCustomTerrains(std::move(presets), true);
+        if (added.size() == 1) { selectTerrainMaterial(added.front()); }
+    }
+    terrainPresetDirectory_ = QFileInfo(paths.constLast()).absolutePath();
+    if (!errors.isEmpty()) { showError(errors.join("\n")); }
+    return true;
+}
+
+void Editor::importTerrainFromProject() {
+    if (busy_) { return; }
+    if (document_.world().customTerrain.size() == CustomTerrainCount) { showError("All custom terrain slots are in use."); return; }
+    const auto folder = projectPath_.isEmpty() ? QStandardPaths::writableLocation(QStandardPaths::DocumentsLocation) :
+                                                QFileInfo(projectPath_).absolutePath();
+    const auto path = QFileDialog::getOpenFileName(this, "Import terrain from a project", folder,
+                                                  "WorldPainter projects (*.world *.wpnative)");
+    if (path.isEmpty()) { return; }
+    const auto definitions = std::make_shared<QMap<Terrain, CustomTerrain>>();
+    runTask("Reading custom terrain", [path, definitions](const Progress &) {
+        *definitions = path.endsWith(".wpnative", Qt::CaseInsensitive) ? readProject(path).customTerrain : readLegacyTerrainPresets(path);
+        return Result{};
+    }, false, [this, definitions] { chooseProjectTerrain(*definitions); });
+}
+
+void Editor::chooseProjectTerrain(const QMap<Terrain, CustomTerrain> &definitions) {
+    if (definitions.isEmpty()) { showError("This project has no importable custom terrain."); return; }
+    const int available = CustomTerrainCount - int(document_.world().customTerrain.size());
+    QDialog picker(this);
+    auto *layout = form(picker, "Import custom terrain");
+    auto *list = new QListWidget(&picker);
+    list->setMinimumHeight(190);
+    for (auto it = definitions.cbegin(); it != definitions.cend(); ++it) {
+        const auto &material = it.value();
+        auto *item = new QListWidgetItem(material.name.isEmpty() ? QString::fromLatin1(name(it.key())) : material.name, list);
+        item->setData(Qt::UserRole, int(it.key()));
+        item->setFlags(item->flags() | Qt::ItemIsUserCheckable);
+        item->setCheckState(definitions.size() <= available ? Qt::Checked : Qt::Unchecked);
+    }
+    layout->addRow(list);
+    auto *status = new QLabel(&picker);
+    layout->addRow(status);
+    auto *buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &picker);
+    auto *importButton = buttons->button(QDialogButtonBox::Ok);
+    importButton->setText("Import");
+    importButton->setObjectName("Primary");
+    layout->addRow(buttons);
+    const auto selected = [&] {
+        QList<Terrain> result;
+        for (int i = 0; i < list->count(); ++i) {
+            const auto *item = list->item(i);
+            if (item->checkState() == Qt::Checked) { result.append(Terrain(item->data(Qt::UserRole).toInt())); }
+        }
+        return result;
+    };
+    const auto refresh = [&] {
+        const auto total = selected().size();
+        status->setText(QStringLiteral("%1 selected · %2 available slots").arg(total).arg(available));
+        importButton->setEnabled(total > 0 && total <= available);
+    };
+    connect(list, &QListWidget::itemChanged, &picker, refresh);
+    connect(buttons, &QDialogButtonBox::accepted, &picker, &QDialog::accept);
+    connect(buttons, &QDialogButtonBox::rejected, &picker, &QDialog::reject);
+    refresh();
+    if (picker.exec() == QDialog::Accepted) {
+        QVector<CustomTerrain> materials;
+        for (const auto slot : selected()) { materials.append(definitions.value(slot)); }
+        const auto added = document_.importCustomTerrains(std::move(materials), false);
+        if (added.size() == 1) { selectTerrainMaterial(added.front()); }
+    }
+}
+
+void Editor::exportTerrainPreset(Terrain slot) {
+    if (busy_) { return; }
+    const auto &world = document_.world();
+    const auto material = world.customTerrain.constFind(slot);
+    if (material == world.customTerrain.cend()) { return; }
+    QFileDialog dialog(this, "Export terrain preset");
+    dialog.setAcceptMode(QFileDialog::AcceptSave);
+    dialog.setNameFilter("WorldPainter terrain presets (*.terrain)");
+    dialog.setDefaultSuffix("terrain");
+    dialog.setDirectory(terrainPresetDirectory_.isEmpty() ?
+        QStandardPaths::writableLocation(QStandardPaths::DocumentsLocation) : terrainPresetDirectory_);
+    dialog.selectFile(safeFolderName(world.terrainName(slot)) + ".terrain");
+    if (dialog.exec() != QDialog::Accepted) { return; }
+    auto path = dialog.selectedFiles().first();
+    if (!path.endsWith(".terrain", Qt::CaseInsensitive)) {
+        path += ".terrain";
+        if (QFileInfo::exists(path) && QMessageBox::question(this, "Replace terrain preset",
+                QStringLiteral("Replace %1?").arg(QFileInfo(path).fileName())) != QMessageBox::Yes) { return; }
+    }
+    try {
+        writeJavaTerrainPreset(*material, path);
+        terrainPresetDirectory_ = QFileInfo(path).absolutePath();
+    } catch (const std::exception &error) {
+        showError(QString::fromUtf8(error.what()));
     }
 }
 
@@ -839,6 +1012,7 @@ void Editor::chooseOpen() {
 }
 
 bool Editor::open(const QString &path) {
+    if (path.endsWith(".terrain", Qt::CaseInsensitive)) { return importTerrainPresets({path}); }
     if (busy_ || !confirmDiscard()) { return false; }
     if (path.endsWith(".world", Qt::CaseInsensitive)) {
         runTask("Importing WorldPainter project", [path](const Progress &) {
@@ -864,10 +1038,17 @@ bool Editor::open(const QString &path) {
 }
 
 void Editor::dragEnterEvent(QDragEnterEvent *event) {
-    if (!busy_ && !droppedProject(*event->mimeData()).isEmpty()) { event->acceptProposedAction(); }
+    if (!busy_ && (!droppedProject(*event->mimeData()).isEmpty() || !droppedTerrainPresets(*event->mimeData()).isEmpty())) {
+        event->acceptProposedAction();
+    }
 }
 
 void Editor::dropEvent(QDropEvent *event) {
+    const auto presets = droppedTerrainPresets(*event->mimeData());
+    if (!presets.isEmpty()) {
+        if (importTerrainPresets(presets)) { event->acceptProposedAction(); }
+        return;
+    }
     const auto path = droppedProject(*event->mimeData());
     if (!path.isEmpty() && open(path)) { event->acceptProposedAction(); }
 }
@@ -1418,7 +1599,7 @@ void Editor::openMcp() {
     mcp_->activateWindow();
 }
 
-void Editor::runTask(QString title, Task task, bool cancellable) {
+void Editor::runTask(QString title, Task task, bool cancellable, std::function<void()> completed) {
     if (busy_) { return; }
     busy_ = true;
     auto *dialog = new QProgressDialog(std::move(title), cancellable ? QStringLiteral("Cancel") : QString{},
@@ -1439,10 +1620,11 @@ void Editor::runTask(QString title, Task task, bool cancellable) {
     timer->start(60);
     struct Job { Result result; QString error; };
     auto *watcher = new QFutureWatcher<Job>(dialog);
-    connect(watcher, &QFutureWatcher<Job>::finished, this, [this, state, dialog, watcher] {
+    connect(watcher, &QFutureWatcher<Job>::finished, this, [this, state, dialog, watcher, completed = std::move(completed)] {
         auto job = watcher->result();
         busy_ = false;
         const bool cancelled = state->cancelled;
+        dialog->hide();
         dialog->deleteLater();
         if (cancelled) { return; }
         if (!job.error.isEmpty()) { showError(job.error); return; }
@@ -1450,6 +1632,7 @@ void Editor::runTask(QString title, Task task, bool cancellable) {
         if (job.result.explain && !job.result.message.isEmpty()) {
             QMessageBox::information(this, "WorldPainter Native", job.result.message);
         }
+        if (completed) { completed(); }
     });
     watcher->setFuture(QtConcurrent::run([state, task = std::move(task)] {
         try {

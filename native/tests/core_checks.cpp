@@ -263,6 +263,56 @@ void checkCustomMaterialAuthoring(const QString &original, const QString &edited
     writeJavaProject(native, original, 1700000000000LL);
     const auto read = readLegacyWorld(original);
     require(read.world.customTerrain == native.dimensions.constFind(Overworld)->customTerrain, "Authored Java mixes round trip");
+    const auto presets = readLegacyTerrainPresets(original);
+    require(presets == read.world.customTerrain, "Java mixes can be read independently of terrain columns");
+    QTemporaryDir library;
+    require(library.isValid(), "Could not create a terrain preset test directory");
+    const std::array digests{
+        "e095c39af52d77e05ecd2f1abcfc4a6cab17afd4c5e92e4cb440ceee59beec46",
+        "79f9712b13904f3b798177602fec86d63c37ec89b736637e913b9918ec5bf21b",
+        "4be395d375bf3244fbe7672f356bb1e6cc5ae18df69e5c90b653cb5e65f2c98c",
+        "7dbfc43e41b53297ea45f0abaf9adc8a1c1916cb3107338e2dd3a041a4e38ed2"
+    };
+    for (auto it = presets.cbegin(); it != presets.cend(); ++it) {
+        const auto path = QDir(library.path()).filePath(QString::number(int(it.key())) + ".terrain");
+        writeJavaTerrainPreset(it.value(), path);
+        require(readJavaTerrainPreset(path) == it.value(), "A standalone preset retains its entire material definition");
+        QFile file(path);
+        require(file.open(QIODevice::ReadOnly) &&
+                QCryptographicHash::hash(file.readAll(), QCryptographicHash::Sha256).toHex() ==
+                    digests.at(int(it.key()) - int(Terrain::CustomFirst)),
+                "The standalone preset matches the complete Java reference file");
+    }
+    const auto biomePreset = QDir(library.path()).filePath("biome-id.terrain");
+    auto javaBiome = CustomTerrain{.name = "Highland grass", .rows = {{legacyTerrainMaterial(2, 0), 3, 1}},
+                                  .identity = identity(16), .javaBiomeId = 200};
+    writeJavaTerrainPreset(javaBiome, biomePreset);
+    require(readJavaTerrainPreset(biomePreset) == javaBiome, "A preset preserves Java biome IDs outside the native palette");
+    QFile biomeReference(biomePreset);
+    require(biomeReference.open(QIODevice::ReadOnly) &&
+            QCryptographicHash::hash(biomeReference.readAll(), QCryptographicHash::Sha256).toHex() ==
+                "6dd5b68c2d63ad47d90bc174dbdd0e80ffcd14d3765e39d1c11ad1ba145049d7",
+            "The preset with an additional Java biome matches the complete Java reference file");
+
+    Document target;
+    target.replace(flatJavaProject());
+    target.setCustomTerrain(slot(1), presets.value(slot(1)));
+    const auto identities = target.importCustomTerrains({presets.value(slot(0)), presets.value(slot(0))}, true);
+    require(identities == QList{slot(0), slot(2)} &&
+            target.world().customTerrain.value(slot(0)).identity != target.world().customTerrain.value(slot(2)).identity &&
+            target.world().customTerrain.value(slot(0)).identity != presets.value(slot(0)).identity,
+            "Preset import fills available slots with independent copies");
+    const auto imported = target.importCustomTerrains({presets.value(slot(1))}, false);
+    require(imported == QList{slot(3)} && target.world().customTerrain.value(slot(3)) == target.world().customTerrain.value(slot(1)),
+            "Project import shares the identity of an existing mix");
+    target.history().undo();
+    target.history().undo();
+    require(target.world().customTerrain.keys() == QList{slot(1)}, "Batch preset import is one undo operation");
+    target.importCustomTerrains({javaBiome}, false);
+    const auto workspace = QDir(library.path()).filePath("terrain-library.wpnative");
+    writeWorkspace(target.project(), workspace);
+    require(readProject(workspace).customTerrain.value(slot(0)) == javaBiome,
+            "A native workspace preserves the Java biome ID from an imported preset");
     require(read.world.surfaceSettings->subsurface == slot(1) && read.world.surfaceSettings->topLayersFollowTerrain &&
             read.world.surfaceSettings->subsurfaceLayersFollowTerrain && read.world.at({12, 14}).terrain == slot(0),
             "Authored Java material assignments round trip");
@@ -288,6 +338,17 @@ int main(int argc, char **argv) {
     try {
         using namespace wp;
         const auto arguments = app.arguments();
+        if (arguments.size() >= 4 && arguments[1] == "--roundtrip-terrain-preset") {
+            const auto material = readJavaTerrainPreset(arguments[2]);
+            writeJavaTerrainPreset(material, arguments[3]);
+            require(readJavaTerrainPreset(arguments[3]) == material, "A standalone preset retains its complete material after saving");
+            if (arguments.size() == 5) {
+                QFile created(arguments[3]), expected(arguments[4]);
+                require(created.open(QIODevice::ReadOnly) && expected.open(QIODevice::ReadOnly) &&
+                        created.readAll() == expected.readAll(), "Standalone terrain preset bytes differ from Java");
+            }
+            return 0;
+        }
         if (arguments.size() >= 4 && arguments[1] == "--author-custom-terrain") {
             checkCustomMaterialAuthoring(arguments[2], arguments[3]);
             if (arguments.size() == 6) {
@@ -555,6 +616,15 @@ int main(int argc, char **argv) {
         catch (const std::runtime_error &) { cancelled = true; }
         require(cancelled && !QFileInfo::exists(cancelPath), "cancelled export leaves no partial save");
         if (argc > 1) {
+            const auto olderPreset = QDir(QString::fromLocal8Bit(argv[1])).filePath("WPGUI/src/test/resources/testset/Dirt_Grass_Sand_Gravel.terrain");
+            QFile normalized(dir.filePath("legacy.terrain"));
+            const auto legacy = readJavaTerrainPreset(olderPreset);
+            require(legacy.mode == CustomTerrain::Mode::Blobs && legacy.rows.size() == 4, "An older Java terrain preset imports");
+            writeJavaTerrainPreset(legacy, normalized.fileName());
+            require(normalized.open(QIODevice::ReadOnly) &&
+                    QCryptographicHash::hash(normalized.readAll(), QCryptographicHash::Sha256).toHex() ==
+                        "83f7db12b7c17c909f18374ca6e4de08c0ba050b594acb46981cb08546721bec",
+                    "The older preset matches the file rewritten by WorldPainter 2.27.1");
             for (const auto *fixture : {"WPGUI/src/test/resources/Generated World.world",
                                         "WPCore/src/test/resources/testset/test-v2.3.6-1.world"}) {
                 const auto loaded = readLegacyWorld(QDir(QString::fromLocal8Bit(argv[1])).filePath(fixture));

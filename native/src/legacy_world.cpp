@@ -149,58 +149,67 @@ TerrainMaterial readJavaMaterial(const java::Object &material) {
 
 namespace {
 
+std::optional<CustomTerrain> decodeMixedMaterial(const Object &definition) {
+    if (!definition.is("org.pepsoft.worldpainter.MixedMaterial")) { return std::nullopt; }
+    const auto *rows = definition.get("rows");
+    if (!rows || rows->children.size() > 1024) { return std::nullopt; }
+    CustomTerrain terrain;
+    if (const auto *name = definition.get("name")) { terrain.name = name->text; }
+    if (const auto *id = definition.get("id")) {
+        QByteArray bytes(16, Qt::Uninitialized);
+        qToBigEndian(id->number("mostSigBits"), bytes.data());
+        qToBigEndian(id->number("leastSigBits"), bytes.data() + 8);
+        terrain.identity = QUuid::fromRfc4122(bytes);
+    }
+    if (const auto *mode = definition.get("mode")) {
+        if (mode->text == "NOISE") { terrain.mode = CustomTerrain::Mode::Noise; }
+        else if (mode->text == "BLOBS") { terrain.mode = CustomTerrain::Mode::Blobs; }
+        else if (mode->text == "LAYERED") { terrain.mode = CustomTerrain::Mode::Layered; }
+        else if (mode->text != "SIMPLE") { return std::nullopt; }
+    } else if (rows->children.size() > 1) {
+        terrain.mode = definition.number("noise") ? CustomTerrain::Mode::Noise : CustomTerrain::Mode::Blobs;
+    }
+    const int biome = definition.number("biome", -1);
+    if (biome >= 0) {
+        const auto known = std::find(std::begin(JavaBiomeIds), std::end(JavaBiomeIds), biome);
+        if (known == std::end(JavaBiomeIds)) { terrain.javaBiomeId = biome; }
+        else { terrain.biome = Biome(known - std::begin(JavaBiomeIds)); }
+    }
+    if (const auto *color = definition.get("colour")) { terrain.color = QRgb(color->number("value")); }
+    terrain.scale = std::bit_cast<float>(quint32(definition.number("scale", 0x3f800000)));
+    terrain.repeat = definition.number("repeat");
+    terrain.xSlope = std::bit_cast<double>(quint64(definition.number("layerXSlope")));
+    terrain.zSlope = std::bit_cast<double>(quint64(definition.number("layerYSlope")));
+    if (const auto *variation = definition.get("variation")) {
+        terrain.variation = CustomTerrain::Variation{int(variation->number("range")), int(variation->number("roughness")),
+            std::bit_cast<float>(quint32(variation->number("scale", 0x3f800000))), variation->number("seed")};
+    }
+    for (const auto *row : rows->children) {
+        const auto *material = row ? row->get("material") : nullptr;
+        if (!material) { return std::nullopt; }
+        terrain.rows.append({readJavaMaterial(*material), int(row->number("occurrence")),
+            std::bit_cast<float>(quint32(row->number("scale", 0x3f800000)))});
+    }
+    if (!validCustomTerrain(terrain)) { return std::nullopt; }
+    return terrain;
+}
+
 static QMap<Terrain, CustomTerrain> customTerrain(const Object &root, bool &converted) {
     const auto *mixed = root.get("mixedMaterials");
     const auto *legacy = root.get("customMaterials");
     QMap<Terrain, CustomTerrain> result;
     for (int i = 0; i < CustomTerrainCount; ++i) {
-        CustomTerrain terrain;
         const auto *definition = mixed && i < std::ssize(mixed->children) ? mixed->children[i] : nullptr;
+        std::optional<CustomTerrain> terrain;
         if (definition) {
-            const auto *rows = definition->get("rows");
-            if (!rows) { converted = true; continue; }
-            if (const auto *name = definition->get("name")) { terrain.name = name->text; }
-            if (const auto *id = definition->get("id")) {
-                QByteArray bytes(16, Qt::Uninitialized);
-                qToBigEndian(id->number("mostSigBits"), bytes.data());
-                qToBigEndian(id->number("leastSigBits"), bytes.data() + 8);
-                terrain.identity = QUuid::fromRfc4122(bytes);
-            }
-            if (const auto *mode = definition->get("mode")) {
-                if (mode->text == "NOISE") { terrain.mode = CustomTerrain::Mode::Noise; }
-                else if (mode->text == "BLOBS") { terrain.mode = CustomTerrain::Mode::Blobs; }
-                else if (mode->text == "LAYERED") { terrain.mode = CustomTerrain::Mode::Layered; }
-            } else if (rows->children.size() > 1) {
-                terrain.mode = definition->number("noise") ? CustomTerrain::Mode::Noise : CustomTerrain::Mode::Blobs;
-            }
-            const int biome = definition->number("biome", -1);
-            if (biome >= 0) {
-                bool unknown = false;
-                const auto type = convertBiome(biome, unknown);
-                if (!unknown) { terrain.biome = type; }
-                converted |= unknown;
-            }
-            if (const auto *color = definition->get("colour")) { terrain.color = QRgb(color->number("value")); }
-            terrain.scale = std::bit_cast<float>(quint32(definition->number("scale", 0x3f800000)));
-            terrain.repeat = definition->number("repeat");
-            terrain.xSlope = std::bit_cast<double>(quint64(definition->number("layerXSlope")));
-            terrain.zSlope = std::bit_cast<double>(quint64(definition->number("layerYSlope")));
-            if (const auto *variation = definition->get("variation")) {
-                terrain.variation = CustomTerrain::Variation{int(variation->number("range")), int(variation->number("roughness")),
-                    std::bit_cast<float>(quint32(variation->number("scale", 0x3f800000))), variation->number("seed")};
-            }
-            for (const auto *row : rows->children) {
-                const auto *material = row ? row->get("material") : nullptr;
-                if (!material) { terrain.rows.clear(); break; }
-                terrain.rows.append({readJavaMaterial(*material), int(row->number("occurrence")),
-                    std::bit_cast<float>(quint32(row->number("scale", 0x3f800000)))});
-            }
+            terrain = decodeMixedMaterial(*definition);
         } else if (legacy && i < std::ssize(legacy->children) && legacy->children[i]) {
-            terrain.rows.append({readJavaMaterial(*legacy->children[i])});
+            auto material = readJavaMaterial(*legacy->children[i]);
+            terrain.emplace(CustomTerrain{.name = material.id, .rows = {{std::move(material)}}});
         } else {
             continue;
         }
-        if (validCustomTerrain(terrain)) { result.insert(Terrain(int(Terrain::CustomFirst) + i), std::move(terrain)); }
+        if (terrain && validCustomTerrain(*terrain)) { result.insert(Terrain(int(Terrain::CustomFirst) + i), std::move(*terrain)); }
         else { converted = true; }
     }
     return result;
@@ -520,11 +529,29 @@ bool fillLegacyFactoryTerrain(QByteArrayView source, DimensionKey key, World &wo
 }
 
 
-LegacyImport readLegacyWorld(const QString &path) {
+static QByteArray readJavaFile(const QString &path) {
     QFile file(path);
     if (!file.open(QIODevice::ReadOnly)) { throw std::runtime_error(file.errorString().toStdString()); }
     require(file.size() <= MaxLegacyProjectBytes, "WorldPainter file exceeds the supported import size.");
-    auto bytes = file.readAll();
+    return file.readAll();
+}
+
+CustomTerrain readJavaTerrainPreset(const QString &path) {
+    const auto stream = java::read(nbt::unzip(readJavaFile(path), 512 * 1024 * 1024));
+    require(stream.roots.size() == 1 && stream.roots.front(), "A WorldPainter terrain preset contains one material definition.");
+    auto material = decodeMixedMaterial(*stream.roots.front());
+    require(material.has_value(), "The file does not contain a supported WorldPainter terrain preset.");
+    return std::move(*material);
+}
+
+QMap<Terrain, CustomTerrain> readLegacyTerrainPresets(const QString &path) {
+    const auto stream = java::read(nbt::unzip(readJavaFile(path), 512 * 1024 * 1024));
+    bool converted = false;
+    return customTerrain(*findWorld(stream), converted);
+}
+
+LegacyImport readLegacyWorld(const QString &path) {
+    auto bytes = readJavaFile(path);
     const auto stream = java::read(nbt::unzip(bytes, 512 * 1024 * 1024));
     const auto *root = findWorld(stream);
     const auto dimensions = findDimensions(*root);

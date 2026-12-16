@@ -75,7 +75,8 @@ std::optional<CustomTerrain> editCustomTerrain(QWidget *parent, CustomTerrain te
     auto *biome = new QComboBox(&dialog);
     biome->addItem("Automatic");
     for (int i = 0; i < int(Biome::Count); ++i) { biome->addItem(QString::fromLatin1(wp::name(Biome(i)))); }
-    biome->setCurrentIndex(terrain.biome ? int(*terrain.biome) + 1 : 0);
+    if (terrain.javaBiomeId) { biome->addItem(QStringLiteral("Java biome ID %1").arg(*terrain.javaBiomeId)); }
+    biome->setCurrentIndex(terrain.biome ? int(*terrain.biome) + 1 : terrain.javaBiomeId ? biome->count() - 1 : 0);
     layout->addRow("Default biome", biome);
     auto *color = new QLineEdit(&dialog);
     color->setMaxLength(9);
@@ -206,7 +207,9 @@ std::optional<CustomTerrain> editCustomTerrain(QWidget *parent, CustomTerrain te
             error->setText(simple ? "Single-block terrain requires one block." : "This pattern requires at least two blocks.");
             return;
         }
-        edited.biome = biome->currentIndex() > 0 ? std::optional(Biome(biome->currentIndex() - 1)) : std::nullopt;
+        const int chosenBiome = biome->currentIndex() - 1;
+        edited.biome = chosenBiome >= 0 && chosenBiome < int(Biome::Count) ? std::optional(Biome(chosenBiome)) : std::nullopt;
+        edited.javaBiomeId = chosenBiome == int(Biome::Count) ? terrain.javaBiomeId : std::nullopt;
         edited.color.reset();
         auto hex = color->text().trimmed();
         if (!hex.isEmpty()) {
