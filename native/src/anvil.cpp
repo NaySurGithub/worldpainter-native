@@ -812,9 +812,20 @@ Biome quartBiome(const std::array<Cell, ChunkColumns> &columns, int firstX, int 
     return best;
 }
 
+struct SectionLight {
+    QByteArray sky;
+    QByteArray block;
+};
+
+struct ChunkLight {
+    std::vector<SectionLight> sections;
+    std::optional<std::array<qint32, ChunkColumns>> heights;
+};
+
 QByteArray legacyChunkData(int x, int z, Edition edition, qint64 now, const std::array<Cell, ChunkColumns> &columns,
                            const std::array<int, ChunkColumns> &ground, std::span<SectionBlocks> sections, Tag::List blockEntities,
-                           bool covered, std::optional<Biome> undergroundBiome, int undergroundTop, const BlockCatalog &catalog) {
+                           bool covered, std::optional<Biome> undergroundBiome, int undergroundTop, const BlockCatalog &catalog,
+                           const ChunkLight &lighting) {
     const int top = lastBuildHeight(edition);
     QVector<qint32> heights(ChunkColumns);
     QByteArray biomes2D(ChunkColumns, '\0');
@@ -823,13 +834,19 @@ QByteArray legacyChunkData(int x, int z, Edition edition, qint64 now, const std:
         if (cell.present && (covered || !hasLayer(cell, Layer::Void))) {
             heights[i] = covered ? top : std::min(top, std::max(ground[i], int(cell.water)) + 1);
         }
+        if (lighting.heights) { heights[i] = (*lighting.heights)[i]; }
         biomes2D[i] = char(legacyBiome(cell.biome));
     }
     const auto entities = list(Type::Compound);
     const auto tileEntities = list(Type::Compound, std::move(blockEntities));
     if (edition == Edition::McRegion) {
         QByteArray blocks(128 * ChunkColumns, '\0'), data(blocks.size() / 2, '\0'), heightBytes(ChunkColumns, '\0');
+        QByteArray skyLight(data.size(), '\0'), blockLight(data.size(), '\0');
         for (int i = 0; i < ChunkColumns; ++i) { heightBytes[i] = char(heights[i]); }
+        const auto copyLight = [&](QByteArray &to, const QByteArray &from, int toIndex, int fromIndex) {
+            const auto nibble = quint8(from[fromIndex / 2]) >> ((fromIndex & 1) * 4);
+            setNibble(to, toIndex, nibble & 15);
+        };
         for (int y = 0; y <= top; ++y) {
             const auto &states = sections[y / ChunkSize];
             for (int i = 0; i < ChunkColumns; ++i) {
@@ -837,19 +854,32 @@ QByteArray legacyChunkData(int x, int z, Edition edition, qint64 now, const std:
                 const auto block = numericBlock(states[(y % 16) * ChunkColumns + i], true, catalog);
                 blocks[offset] = char(block.id);
                 setNibble(data, offset, block.data);
+                if (!lighting.sections.empty()) {
+                    const auto &light = lighting.sections[y / ChunkSize];
+                    const int index = (y % ChunkSize) * ChunkColumns + i;
+                    copyLight(skyLight, light.sky, offset, index);
+                    copyLight(blockLight, light.block, offset, index);
+                }
             }
         }
         return zip(write(compound({{"Level", ordered({
-            {"zPos", integer(z)}, {"Blocks", byteArray(std::move(blocks))}, {"SkyLight", byteArray(QByteArray(16384, '\0'))},
-            {"HeightMap", byteArray(std::move(heightBytes))}, {"LastUpdate", longInt(now)}, {"BlockLight", byteArray(QByteArray(16384, '\0'))},
+            {"zPos", integer(z)}, {"Blocks", byteArray(std::move(blocks))}, {"SkyLight", byteArray(std::move(skyLight))},
+            {"HeightMap", byteArray(std::move(heightBytes))}, {"LastUpdate", longInt(now)}, {"BlockLight", byteArray(std::move(blockLight))},
             {"Data", byteArray(std::move(data))}, {"xPos", integer(x)}, {"TileEntities", tileEntities},
             {"TerrainPopulated", byte(1)}, {"Entities", entities}})}})));
     }
     Tag::List sectionTags;
     for (int y = 0; y < int(sections.size()); ++y) {
         const auto &states = sections[y];
-        if (std::none_of(states.begin(), states.end(), [](const auto block) { return block != Block::Air; })) { continue; }
-        if (edition == Edition::Java112) {
+        const bool hasBlocks = std::any_of(states.cbegin(), states.cend(), [](Block block) { return block != Block::Air; });
+        const auto *light = lighting.sections.empty() ? nullptr : &lighting.sections[y];
+        const auto hasLight = [](const QByteArray &array) {
+            return std::any_of(array.cbegin(), array.cend(), [](char value) { return value != 0; });
+        };
+        const bool numeric = edition == Edition::Java112;
+        if (!hasBlocks && !(light && (hasLight(light->block) ||
+            (numeric ? light->sky.count(char(0xff)) != light->sky.size() : hasLight(light->sky))))) { continue; }
+        if (numeric) {
             QByteArray blocks(states.size(), '\0'), data(states.size() / 2, '\0');
             QByteArray add;
             for (int i = 0; i < int(states.size()); ++i) {
@@ -861,8 +891,8 @@ QByteArray legacyChunkData(int x, int z, Edition edition, qint64 now, const std:
                     setNibble(add, i, block.id >> 8);
                 }
             }
-            auto section = ordered({{"Blocks", byteArray(std::move(blocks))}, {"SkyLight", byteArray(QByteArray(2048, '\xff'))},
-                {"Y", byte(y)}, {"BlockLight", byteArray(QByteArray(2048, '\0'))}, {"Data", byteArray(std::move(data))}});
+            auto section = ordered({{"Blocks", byteArray(std::move(blocks))}, {"SkyLight", byteArray(light ? light->sky : QByteArray(2048, '\xff'))},
+                {"Y", byte(y)}, {"BlockLight", byteArray(light ? light->block : QByteArray(2048, '\0'))}, {"Data", byteArray(std::move(data))}});
             if (!add.isEmpty()) {
                 section.fields.emplace("Add", byteArray(std::move(add)));
                 section.keyOrder.insert(2, "Add");
@@ -871,7 +901,16 @@ QByteArray legacyChunkData(int x, int z, Edition edition, qint64 now, const std:
         } else {
             const auto blocks = palette<Block, int(Block::Count)>(states, 4, Type::Compound, true,
                 [&](Block block) { return catalog.state(block, true); }, edition == Edition::Java115);
-            sectionTags.push_back(ordered({{"BlockStates", blocks.get("data")}, {"Palette", blocks.get("palette")}, {"Y", byte(y)}}));
+            auto section = ordered({{"BlockStates", blocks.get("data")}, {"Palette", blocks.get("palette")}, {"Y", byte(y)}});
+            if (light && !light->sky.isEmpty()) {
+                section.fields.emplace("SkyLight", byteArray(light->sky));
+                section.keyOrder.insert(2, "SkyLight");
+            }
+            if (light && !light->block.isEmpty()) {
+                section.fields.emplace("BlockLight", byteArray(light->block));
+                section.keyOrder.append("BlockLight");
+            }
+            sectionTags.push_back(std::move(section));
         }
     }
     if (edition == Edition::Java112) {
@@ -1121,11 +1160,6 @@ void applyCustomTerrainLayers(const World &world, RenderedChunk &chunk, const Su
     for (; pocket != end; ++pocket) { applyPockets(*pocket); }
 }
 
-struct SectionLight {
-    QByteArray sky;
-    QByteArray block;
-};
-
 int opacity(Block block, const BlockCatalog &catalog) {
     if (block >= Block::Count) { return catalog.info(block).opacity; }
     if (snowThickness(block) || isLichen(block) || block == Block::BrownMushroom) { return 0; }
@@ -1144,80 +1178,103 @@ int opacity(Block block, const BlockCatalog &catalog) {
 
 class LightVolume {
 public:
-    explicit LightVolume(const std::array<const RenderedChunk *, 9> &neighbors, const BlockCatalog &catalog) {
-        const auto &target = *neighbors[4];
-        sections_ = int(target.blocks.size());
-        const int size = Plane * sections_ * ChunkSize;
-        opacity_.resize(size, 15);
-        sky_.resize(size);
-        block_.resize(size);
-        for (int i = 0; i < int(neighbors.size()); ++i) {
-            const auto *chunk = neighbors[i];
-            if (!chunk || chunk->blocks.empty()) { continue; }
-            const int startX = i % 3 * ChunkSize, startZ = i / 3 * ChunkSize;
-            for (int z = 0; z < ChunkSize; ++z) {
-                for (int x = 0; x < ChunkSize; ++x) {
-                    int pos = location(startX + x, sections_ * ChunkSize - 1, startZ + z);
-                    bool daylight = true;
-                    Block above = Block::Air;
-                    for (int section = sections_ - 1; section >= 0; --section) {
-                        for (int y = ChunkSize - 1; y >= 0; --y, pos -= Plane) {
-                            const auto material = chunk->blocks[section][y * ChunkColumns + z * ChunkSize + x];
-                            const int loss = opacity(material, catalog);
+    template <class Render>
+    LightVolume(QRect chunks, int sections, Edition edition, const BlockCatalog &catalog, const Render &render)
+        : chunks_(chunks), width_(chunks.width() * ChunkSize), plane_(width_ * chunks.height() * ChunkSize),
+          height_(sections * ChunkSize), edition_(edition), opacity_(plane_ * height_, 15), sky_(opacity_.size()),
+          block_(opacity_.size()), tops_(chunks.width() * chunks.height(), -1), heights_(tops_.size()) {
+        const int waterOpacity = edition >= Edition::Java112 ? 3 : 1;
+        const bool mcregion = edition == Edition::McRegion;
+        int lowestChanged = height_ - 1, highestChanged = 0;
+        for (int cx = chunks.left(); cx <= chunks.right(); ++cx) {
+            for (int cz = chunks.top(); cz <= chunks.bottom(); ++cz) {
+                const auto &chunk = render(cx, cz);
+                if (chunk.blocks.empty()) { continue; }
+                int highest = height_ - 1;
+                while (highest >= 0) {
+                    const auto &section = chunk.blocks[highest / ChunkSize];
+                    const auto begin = section.cbegin() + highest % ChunkSize * ChunkColumns;
+                    if (std::any_of(begin, begin + ChunkColumns, [](Block block) { return block != Block::Air; })) { break; }
+                    --highest;
+                }
+                const int chunkId = chunkIndex(cx, cz);
+                tops_[chunkId] = highest;
+                heights_[chunkId].fill(std::max(highest, 0));
+                const auto origin = (QPoint(cx, cz) - chunks.topLeft()) * ChunkSize;
+                const int highestInitial = (highest / ChunkSize + 1) * ChunkSize - 1;
+                for (int z = 0; z < ChunkSize; ++z) {
+                    for (int x = 0; x < ChunkSize; ++x) {
+                        bool daylight = true;
+                        Block above = Block::Air;
+                        int pos = location(origin.x() + x, height_ - 1, origin.y() + z);
+                        for (int y = height_ - 1; y >= 0; --y, pos -= plane_) {
+                            const auto material = chunk.blocks[y / ChunkSize][(y % ChunkSize) * ChunkColumns + z * ChunkSize + x];
+                            const int loss = containsWater(material) ? waterOpacity : opacity(material, catalog);
                             opacity_[pos] = loss;
-                            sky_[pos] = daylight && (loss == 0 || (material == Block::Water && above == Block::Air)) ? 15 : 0;
+                            if (mcregion && (y > highestInitial || highest < 0)) { continue; }
+                            const bool litWaterSurface = waterOpacity == 1 && material == Block::Water && above == Block::Air;
+                            sky_[pos] = daylight && (loss == 0 || litWaterSurface) ? 15 : 0;
                             daylight = daylight && loss == 0;
+                            if (daylight && y <= highestInitial) { heights_[chunkId][z * ChunkSize + x] = y; }
                             block_[pos] = material >= Block::Count ? catalog.info(material).light :
                                 material == Block::Lava ? 15 : isLichen(material) ? 7 : material == Block::BrownMushroom ? 1 : 0;
+                            if (loss != 15 || block_[pos]) { lowestChanged = std::min(lowestChanged, y); }
+                            if (loss != 0 || block_[pos]) { highestChanged = std::max(highestChanged, y); }
                             above = material;
                         }
                     }
                 }
             }
         }
-        spread(sky_);
-        spread(block_);
+        if (mcregion) { spreadMcRegion(lowestChanged, highestChanged); }
+        else {
+            spread(sky_);
+            spread(block_);
+        }
     }
 
-    std::vector<SectionLight> center() const {
-        std::vector<SectionLight> output(sections_);
+    ChunkLight forChunk(int x, int z) const {
+        ChunkLight output;
+        const int sectionCount = height_ / ChunkSize;
+        output.sections.resize(sectionCount);
+        const bool numeric = edition_ >= Edition::Java112;
+        if (numeric) { output.heights = heights_[chunkIndex(x, z)]; }
+        const auto origin = (QPoint(x, z) - chunks_.topLeft()) * ChunkSize;
         const auto full = QByteArray(2048, '\xff'), dark = QByteArray(2048, '\0');
         bool shadowsAbove = false;
-        for (int section = sections_ - 1; section >= 0; --section) {
+        for (int section = sectionCount - 1; section >= 0; --section) {
             QByteArray sky(2048, '\0'), block(2048, '\0');
-            for (int y = 0; y < ChunkSize; ++y) {
-                for (int z = 0; z < ChunkSize; ++z) {
-                    for (int x = 0; x < ChunkSize; ++x) {
-                        const int pos = location(x + ChunkSize, y + section * ChunkSize, z + ChunkSize);
-                        const int index = (y * ChunkSize + z) * ChunkSize + x;
+            for (int dy = 0; dy < ChunkSize; ++dy) {
+                for (int dz = 0; dz < ChunkSize; ++dz) {
+                    for (int dx = 0; dx < ChunkSize; ++dx) {
+                        const int pos = location(origin.x() + dx, dy + section * ChunkSize, origin.y() + dz);
+                        const int index = (dy * ChunkSize + dz) * ChunkSize + dx;
                         setNibble(sky, index, sky_[pos]);
                         setNibble(block, index, block_[pos]);
                     }
                 }
             }
-            if (sky != (shadowsAbove ? dark : full)) {
-                output[section].sky = std::move(sky);
+            if (numeric || sky != (shadowsAbove ? dark : full)) {
+                output.sections[section].sky = std::move(sky);
                 shadowsAbove = true;
             }
-            if (block != dark) { output[section].block = std::move(block); }
+            if (numeric || block != dark) { output.sections[section].block = std::move(block); }
         }
         return output;
     }
 
 private:
-    static constexpr int Extent = ChunkSize * 3;
-    static constexpr int Plane = Extent * Extent;
-
-    static int location(int x, int y, int z) { return y * Plane + z * Extent + x; }
+    int chunkIndex(int x, int z) const { return (z - chunks_.top()) * chunks_.width() + x - chunks_.left(); }
+    int location(int x, int y, int z) const { return y * plane_ + z * width_ + x; }
 
     template <class Visit> void eachNeighbor(int pos, Visit &&visit) const {
-        const int x = pos % Extent, z = (pos % Plane) / Extent;
+        const int x = pos % width_, row = pos % plane_;
         if (x != 0) { visit(pos - 1); }
-        if (x < Extent - 1) { visit(pos + 1); }
-        if (z != 0) { visit(pos - Extent); }
-        if (z < Extent - 1) { visit(pos + Extent); }
-        if (pos >= Plane) { visit(pos - Plane); }
-        if (std::size_t(pos + Plane) < opacity_.size()) { visit(pos + Plane); }
+        if (x < width_ - 1) { visit(pos + 1); }
+        if (row >= width_) { visit(pos - width_); }
+        if (row < plane_ - width_) { visit(pos + width_); }
+        if (pos >= plane_) { visit(pos - plane_); }
+        if (pos < int(opacity_.size()) - plane_) { visit(pos + plane_); }
     }
 
     void spread(std::vector<quint8> &light) const {
@@ -1241,8 +1298,58 @@ private:
         }
     }
 
-    int sections_ = 0;
+    void spreadMcRegion(int minimum, int maximum) {
+        // McRegion stores zero-filled arrays above the last initialized section. Java increases
+        // the propagated range one level past each pass's changes, up to 15 blocks above nearby terrain.
+        struct LitChunk { QPoint origin; int limit; };
+        std::vector<LitChunk> active;
+        for (int x = chunks_.left(); x <= chunks_.right(); ++x) {
+            for (int z = chunks_.top(); z <= chunks_.bottom(); ++z) {
+                if (tops_[chunkIndex(x, z)] < 0) { continue; }
+                int highest = 0;
+                const auto nearby = QRect(x - 1, z - 1, 3, 3).intersected(chunks_);
+                for (int nx = nearby.left(); nx <= nearby.right(); ++nx) {
+                    for (int nz = nearby.top(); nz <= nearby.bottom(); ++nz) { highest = std::max(highest, tops_[chunkIndex(nx, nz)]); }
+                }
+                active.push_back({(QPoint(x, z) - chunks_.topLeft()) * ChunkSize, std::min(highest + 15, height_ - 1)});
+            }
+        }
+        while (minimum <= maximum) {
+            int nextMinimum = height_, nextMaximum = -1;
+            for (const auto &[origin, limit] : active) {
+                for (int x = 0; x < ChunkSize; ++x) {
+                    for (int z = 0; z < ChunkSize; ++z) {
+                        for (int y = std::min(maximum, limit); y >= minimum; --y) {
+                            const int pos = location(origin.x() + x, y, origin.y() + z);
+                            if (opacity_[pos] == 15) { continue; }
+                            int sky = y == height_ - 1 ? 15 : 0, block = 0;
+                            eachNeighbor(pos, [&](int neighbor) {
+                                sky = std::max<int>(sky, sky_[neighbor]);
+                                block = std::max<int>(block, block_[neighbor]);
+                            });
+                            const int loss = std::max<int>(opacity_[pos], 1);
+                            sky = std::max<int>(sky - loss, sky_[pos]);
+                            block = std::max<int>(block - loss, block_[pos]);
+                            if (sky == sky_[pos] && block == block_[pos]) { continue; }
+                            sky_[pos] = sky;
+                            block_[pos] = block;
+                            nextMinimum = std::min(nextMinimum, std::max(y - 1, 0));
+                            nextMaximum = std::max(nextMaximum, std::min(y + 1, height_ - 1));
+                        }
+                    }
+                }
+            }
+            minimum = nextMinimum;
+            maximum = nextMaximum;
+        }
+    }
+
+    QRect chunks_;
+    int width_, plane_, height_;
+    Edition edition_;
     std::vector<quint8> opacity_, sky_, block_;
+    std::vector<int> tops_;
+    std::vector<std::array<qint32, ChunkColumns>> heights_;
 };
 
 using RenderCache = std::map<std::pair<int, int>, RenderedChunk>;
@@ -1840,7 +1947,7 @@ void mergeCeiling(RenderedChunk &ground, const RenderedChunk &ceiling, const Wor
 }
 
 QByteArray chunkData(RenderedChunk &chunk, int chunkX, int chunkZ, qint64 now, const ExportSettings &settings, const BlockCatalog &catalog,
-                     const std::vector<SectionLight> &lighting = {}) {
+                     const ChunkLight &lighting = {}) {
     if (chunk.blocks.empty()) { return {}; }
     for (int section = 0; section < int(chunk.blocks.size()); ++section) {
         for (int i = 0; i < int(chunk.blocks[section].size()); ++i) {
@@ -1860,7 +1967,7 @@ QByteArray chunkData(RenderedChunk &chunk, int chunkX, int chunkZ, qint64 now, c
     auto &blockEntities = chunk.blockEntities;
     if (usesOldBuildHeight(settings.edition)) {
         return legacyChunkData(chunkX, chunkZ, settings.edition, now, chunk.columns, chunk.ground, chunk.blocks,
-                              std::move(blockEntities), chunk.covered, chunk.undergroundBiome, chunk.undergroundTop, catalog);
+                              std::move(blockEntities), chunk.covered, chunk.undergroundBiome, chunk.undergroundTop, catalog, lighting);
     }
     const int firstSection = chunk.firstSection;
     const bool referenceFormat = usesWorldPainterCodec(settings);
@@ -1892,7 +1999,7 @@ QByteArray chunkData(RenderedChunk &chunk, int chunkX, int chunkZ, qint64 now, c
                 if (!containsWater(block) && block != Block::Lava && !info.watery) { floorHeight[column] = height; }
             }
         }
-        const auto *light = lighting.empty() ? nullptr : &lighting[section - firstSection];
+        const auto *light = lighting.sections.empty() ? nullptr : &lighting.sections[section - firstSection];
         const bool hasBlocks = std::any_of(states.begin(), states.end(), [](Block block) { return block != Block::Air; });
         auto sectionBiomes = climates;
         if (chunk.undergroundBiome) {
@@ -1935,7 +2042,7 @@ QByteArray chunkData(RenderedChunk &chunk, int chunkX, int chunkZ, qint64 now, c
     return zip(write(compound({
         {"DataVersion", integer(settings.edition == ExportSettings::Edition::Java261 ? DataVersion261 : DataVersion12111)}, {"xPos", integer(chunkX)}, {"zPos", integer(chunkZ)},
         {"yPos", integer(firstSection)}, {"Status", string(id("full"))}, {"InhabitedTime", longInt(0)},
-        {"LastUpdate", longInt(0)}, {"isLightOn", byte(!lighting.empty())}, {"sections", list(Type::Compound, std::move(sections))},
+        {"LastUpdate", longInt(0)}, {"isLightOn", byte(!lighting.sections.empty())}, {"sections", list(Type::Compound, std::move(sections))},
         {"Heightmaps", compound({{"WORLD_SURFACE", longArray(pack(surfaceHeight, 9))},
                                  {"MOTION_BLOCKING", longArray(pack(motionHeight, 9))},
                                  {"MOTION_BLOCKING_NO_LEAVES", longArray(pack(motionNoLeaves, 9))},
@@ -2731,7 +2838,7 @@ static void exportDimension(const World &world, const World *ceiling, const QDir
         const int minX = std::max(left, rx * RegionSize), maxX = std::min(right, rx * RegionSize + RegionSize - 1);
         const int minZ = std::max(top, rz * RegionSize), maxZ = std::min(bottom, rz * RegionSize + RegionSize - 1);
         const bool xMajor = usesWorldPainterCodec(settings);
-        const bool light = settings.includeLighting && !usesOldBuildHeight(settings.edition);
+        const bool light = settings.includeLighting;
         JavaRandom frostRandom(qint64(quint64(now) + quint64(qint64(rx) * 65537 + rz)));
         const auto addFeatures = [&](RenderedChunk &chunk, int x, int z) {
             applyFrost(chunk, world, x, z, frostRandom, catalog);
@@ -2767,6 +2874,11 @@ static void exportDimension(const World &world, const World *ceiling, const QDir
             for (auto &[position, chunk] : cache) { addFeatures(chunk, position.first, position.second); }
             if (fluids) { scheduleFluidUpdates(cache, QRect(QPoint(minX, minZ), QPoint(maxX, maxZ)), fluidRandom); }
         }
+        std::optional<LightVolume> regionLighting;
+        if (light && settings.edition == Edition::McRegion) {
+            const QRect envelope(QPoint(minX - 1, minZ - 1), QPoint(maxX + 1, maxZ + 1));
+            regionLighting.emplace(envelope, 128 / ChunkSize, settings.edition, catalog, render);
+        }
         const int inner = xMajor ? maxZ - minZ + 1 : maxX - minX + 1;
         const int outer = xMajor ? maxX - minX + 1 : maxZ - minZ + 1;
         for (int i = 0; i < outer; ++i) {
@@ -2776,11 +2888,9 @@ static void exportDimension(const World &world, const World *ceiling, const QDir
                 if (light) {
                     auto &center = render(x, z);
                     if (!center.blocks.empty()) {
-                        std::array<const RenderedChunk *, 9> neighbors;
-                        for (int index = 0; index < int(neighbors.size()); ++index) {
-                            neighbors[index] = &render(x + index % 3 - 1, z + index / 3 - 1);
-                        }
-                        region.add(x, z, chunkData(center, x, z, now, settings, catalog, LightVolume(neighbors, catalog).center()));
+                        const auto lighting = regionLighting ? regionLighting->forChunk(x, z)
+                            : LightVolume(QRect(x - 1, z - 1, 3, 3), int(center.blocks.size()), settings.edition, catalog, render).forChunk(x, z);
+                        region.add(x, z, chunkData(center, x, z, now, settings, catalog, lighting));
                     }
                 } else if (cacheRegion) {
                     region.add(x, z, chunkData(render(x, z), x, z, now, settings, catalog));

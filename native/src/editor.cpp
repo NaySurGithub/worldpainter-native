@@ -1644,7 +1644,6 @@ void Editor::exportMinecraftArea(std::optional<QRect> selectedTiles) {
     subsurface->addItems({"Project materials", "Stone and deepslate", "Stone"});
     connect(edition, &QComboBox::currentIndexChanged, &dialog, [=](int version) {
         compatible->setEnabled(version < int(ExportSettings::Edition::Java1205));
-        lighting->setEnabled(version < int(ExportSettings::Edition::Java117));
         fluids->setEnabled(version < int(ExportSettings::Edition::Java117));
     });
     commands->setChecked(true);
@@ -1670,7 +1669,7 @@ void Editor::exportMinecraftArea(std::optional<QRect> selectedTiles) {
                                  .subsurface = ExportSettings::Subsurface(subsurface->currentIndex()),
                                  .starterChest = starter->isChecked(), .includeResources = resources->isChecked(),
                                  .includeCaverns = caverns->isChecked(), .includeCaveDecorations = decorations->isChecked(),
-                                 .includeLighting = lighting->isEnabled() && lighting->isChecked(),
+                                 .includeLighting = lighting->isChecked(),
                                  .scheduleFluids = fluids->isEnabled() && fluids->isChecked(), .selectedOverworldTiles = selectedTiles};
     const auto project = document_.project();
     runTask("Exporting Minecraft regions", [project, path, options](const Progress &progress) {

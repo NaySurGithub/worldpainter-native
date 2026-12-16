@@ -21,7 +21,7 @@ int main(int argc, char **argv) {
         World world{.name = "Controlled Flat", .seed = 123, .seaLevel = MinY, .bounds = bounds, .spawn = {64, 64}};
         world.cells.fill(Cell{.height = 58, .terrain = Terrain::Stone}, 128 * 128);
         struct Fixture { const char *path; const char *sha256; };
-        enum class Pass { Terrain, Resources, Caverns, Chasms, Lighting, LitCaverns, Caves, Ceiling, Frost, FrozenLake, Selection };
+        enum class Pass { Terrain, Resources, Caverns, Chasms, Lighting, LegacyLighting, LitCaverns, Caves, Ceiling, Frost, FrozenLake, Selection };
         using Border = DimensionEdges::Border;
         using Boundary = DimensionEdges::Boundary;
         struct Case {
@@ -228,6 +228,22 @@ int main(int argc, char **argv) {
                 {"level.dat", "4d7fa5c62b0ad396e66230c43ef62f8085e29767fff6255e05275165ee6592d1"},
                 {"session.lock", "121bd109d766c8df8316f3924cbb3023e02ae3d4e0fdd3174dd7736eba53ac0f"},
                 {"region/r.0.0.mca", "656ac22fdf1e938a1e19cc8032ddcabb85522e0735a7cd52dda08efe6b3847d5"}}, Pass::Terrain, {}, false, false, {}, false, Biome::LushCaves},
+            {"1.12-lighting", ExportSettings::Edition::Java112, {
+                {"level.dat", "343ee9de0e1fed0932476dc1893ee53b73eac278456f438b600282208c831f70"},
+                {"session.lock", "121bd109d766c8df8316f3924cbb3023e02ae3d4e0fdd3174dd7736eba53ac0f"},
+                {"region/r.0.0.mca", "cf60015b4d9529149dd6dd00e14b9bc58d824e067b85219aa99d8ac08f1d5317"}}, Pass::LegacyLighting},
+            {"1.15-lighting", ExportSettings::Edition::Java115, {
+                {"level.dat", "ffcf99182bcc0a829eaef5347394035af8389deccb1e20f5d62e44a90f535e39"},
+                {"session.lock", "121bd109d766c8df8316f3924cbb3023e02ae3d4e0fdd3174dd7736eba53ac0f"},
+                {"region/r.0.0.mca", "7a3697900051a2bba164ef898b9c8e6aab2977e7971d9bda8b16c097cbfac59d"}}, Pass::LegacyLighting},
+            {"1.17-lighting", ExportSettings::Edition::Java117, {
+                {"level.dat", "ddc24eca50512c7cfb463d218dd0cd80dbdb979efe4d682002a2eb4811cd9ab6"},
+                {"session.lock", "121bd109d766c8df8316f3924cbb3023e02ae3d4e0fdd3174dd7736eba53ac0f"},
+                {"region/r.0.0.mca", "ebdd12f78d9530fcc183bb7d863e8474c8784f9625c6664a9267838358e89cfd"}}, Pass::LegacyLighting},
+            {"McRegion-lighting", ExportSettings::Edition::McRegion, {
+                {"level.dat", "689b2f90c0ee77982183a05b40b3aa6fbcab1bbc7e90f83392bde6dc24da8054"},
+                {"session.lock", "121bd109d766c8df8316f3924cbb3023e02ae3d4e0fdd3174dd7736eba53ac0f"},
+                {"region/r.0.0.mcr", "dba80e7bb0f62544d9f5dc9bb87e04505f5a63dafca4713b23d8a57a4fb66bf5"}}, Pass::LegacyLighting},
         };
         int failures = 0;
         int argument = 1;
@@ -238,7 +254,8 @@ int main(int argc, char **argv) {
                 .subsurface = test.subsurface ? ExportSettings::Subsurface::Project : ExportSettings::Subsurface::Stone, .starterChest = true,
                 .includeResources = test.pass == Pass::Resources,
                 .includeCaverns = test.pass == Pass::Caverns || test.pass == Pass::Chasms || test.pass == Pass::LitCaverns || test.pass == Pass::Caves,
-                .includeLighting = test.pass == Pass::Lighting || test.pass == Pass::LitCaverns || test.waterlogged,
+                .includeLighting = test.pass == Pass::Lighting || test.pass == Pass::LegacyLighting ||
+                    test.pass == Pass::LitCaverns || test.waterlogged,
                 .scheduleFluids = test.pass == Pass::LitCaverns,
                 .selectedOverworldTiles = test.pass == Pass::Selection ? std::optional<QRect>(QRect(1, 0, 1, 1)) : std::nullopt,
                 .clockMillis = 1700000000000LL};
@@ -363,6 +380,26 @@ int main(int argc, char **argv) {
                     if (!caveSettings || !caveSettings->mushrooms || !caveSettings->lichen) {
                         throw std::runtime_error("Cave decorations were lost during project round trip.");
                     }
+                }
+            }
+            if (test.pass == Pass::LegacyLighting) {
+                for (int z = 25; z < 44; ++z) {
+                    for (int x = 26; x < 42; ++x) {
+                        auto &cell = input.at({x, z});
+                        cell.height = 52;
+                        cell.water = 61;
+                    }
+                }
+                for (int z = 27; z < 41; ++z) {
+                    for (int x = 60; x < 68; ++x) {
+                        auto &cell = input.at({x, z});
+                        cell.height = 54;
+                        cell.water = 59;
+                        cell.layers |= quint8(Layer::Lava);
+                    }
+                }
+                for (int z = 66; z < 87; ++z) {
+                    for (int x = 72; x < 96; ++x) { input.at({x, z}).height = 86; }
                 }
             }
             if (test.pass == Pass::Frost) {

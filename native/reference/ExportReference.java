@@ -37,6 +37,7 @@ import org.pepsoft.worldpainter.layers.Caverns;
 import org.pepsoft.worldpainter.layers.Caves;
 import org.pepsoft.worldpainter.layers.Chasms;
 import org.pepsoft.worldpainter.layers.Frost;
+import org.pepsoft.worldpainter.layers.FloodWithLava;
 import org.pepsoft.worldpainter.layers.ReadOnly;
 import org.pepsoft.worldpainter.layers.groundcover.GroundCoverLayer;
 import org.pepsoft.worldpainter.layers.pockets.UndergroundPocketsLayer;
@@ -116,10 +117,10 @@ public final class ExportReference {
     public static void main(String[] args) throws Exception {
         final var platform = switch (args[0]) {
             case "controlled26" -> DefaultPlugin.JAVA_ANVIL_26_1;
-            case "controlledRegion" -> DefaultPlugin.JAVA_MCREGION;
-            case "controlled12" -> DefaultPlugin.JAVA_ANVIL;
-            case "controlled15" -> DefaultPlugin.JAVA_ANVIL_1_15;
-            case "controlled17" -> DefaultPlugin.JAVA_ANVIL_1_17;
+            case "controlledRegion", "controlledLegacyLightsRegion" -> DefaultPlugin.JAVA_MCREGION;
+            case "controlled12", "controlledLegacyLights12" -> DefaultPlugin.JAVA_ANVIL;
+            case "controlled15", "controlledLegacyLights15" -> DefaultPlugin.JAVA_ANVIL_1_15;
+            case "controlled17", "controlledLegacyLights17" -> DefaultPlugin.JAVA_ANVIL_1_17;
             case "controlled18" -> DefaultPlugin.JAVA_ANVIL_1_18;
             case "controlled19" -> DefaultPlugin.JAVA_ANVIL_1_19;
             case "controlled205" -> DefaultPlugin.JAVA_ANVIL_1_20_5;
@@ -193,7 +194,8 @@ public final class ExportReference {
         final boolean tunnels = args[0].startsWith("controlledCaves");
         final boolean decorated = args[0].contains("Decorated");
         final boolean wetDecorations = args[0].equals("controlledCavernsDecoratedWet");
-        final boolean lighting = wetDecorations || args[0].equals("controlledLights") || args[0].equals("controlledLightsCave");
+        final boolean legacyLights = args[0].startsWith("controlledLegacyLights");
+        final boolean lighting = wetDecorations || legacyLights || args[0].equals("controlledLights") || args[0].equals("controlledLightsCave");
         final boolean lightCave = args[0].equals("controlledLightsCave");
         final File folder = Files.createDirectories(Path.of(args[1])).toFile();
         final boolean legacy = platform == DefaultPlugin.JAVA_MCREGION || platform == DefaultPlugin.JAVA_ANVIL
@@ -215,6 +217,24 @@ public final class ExportReference {
         if (args[0].equals("controlledUndergroundBiome")) { surface.setUndergroundBiome(175); }
         final var tile = factory.createTile(0, 0);
         surface.addTile(tile);
+        if (legacyLights) {
+            for (int z = 25; z < 44; z++) {
+                for (int x = 26; x < 42; x++) {
+                    tile.setHeight(x, z, 52);
+                    tile.setWaterLevel(x, z, 61);
+                }
+            }
+            for (int z = 27; z < 41; z++) {
+                for (int x = 60; x < 68; x++) {
+                    tile.setHeight(x, z, 54);
+                    tile.setWaterLevel(x, z, 59);
+                    tile.setBitLayerValue(FloodWithLava.INSTANCE, x, z, true);
+                }
+            }
+            for (int z = 66; z < 87; z++) {
+                for (int x = 72; x < 96; x++) { tile.setHeight(x, z, 86); }
+            }
+        }
         if (args[0].startsWith("controlledAnnotations")) {
             final var annotations = new AnnotationsSettings();
             annotations.setExport(true);
