@@ -50,6 +50,7 @@ struct JavaTileLayerBuffer {
     QString layer;
     bool bitLayer;
     QByteArray bytes;
+    bool custom = false;
 };
 
 struct JavaTileMapEdit {

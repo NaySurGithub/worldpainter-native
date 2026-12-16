@@ -424,15 +424,16 @@ QWidget *Editor::buildInspector() {
     for (int i = 0; i < int(Biome::Count); ++i) { biome->addItem(swatch(color(Biome(i))), QString::fromLatin1(name(Biome(i)))); }
     connect(biome, &QComboBox::currentIndexChanged, this, [this](int i) { canvas_->brush().biome = Biome(i); });
     paintPages_->addWidget(biome);
-    auto *layers = new QComboBox;
-    for (auto layer : {Layer::Trees, Layer::Snow, Layer::Frost, Layer::Sand, Layer::Void, Layer::Lava, Layer::Resources,
-                       Layer::Caverns, Layer::Chasms, Layer::Caves, Layer::ReadOnly}) {
-        layers->addItem(swatch(color(layer)), QString::fromLatin1(name(layer)), int(layer));
-    }
-    connect(layers, &QComboBox::currentIndexChanged, this, [this, layers](int i) {
-        canvas_->brush().layer = Layer(layers->itemData(i).toInt());
+    layers_ = new QComboBox;
+    layers_->setObjectName("PaintLayers");
+    connect(layers_, &QComboBox::currentIndexChanged, this, [this](int i) {
+        if (i < 0) { return; }
+        const auto item = layers_->itemData(i);
+        auto &brush = canvas_->brush();
+        if (item.metaType().id() == QMetaType::QString) { brush.groundCover = item.toString(); }
+        else { brush.groundCover.clear(); brush.layer = Layer(item.toInt()); }
     });
-    paintPages_->addWidget(layers);
+    paintPages_->addWidget(layers_);
     auto *fluid = new QComboBox;
     fluid->addItems({"Water", "Lava"});
     connect(fluid, &QComboBox::currentIndexChanged, this, [this](int i) { canvas_->brush().floodWithLava = i == 1; });
@@ -633,6 +634,21 @@ void Editor::updateDocumentLabels() {
         }
         materials_->setCurrentIndex(std::max(0, materials_->findData(int(canvas_->brush().terrain))));
         canvas_->brush().terrain = Terrain(materials_->currentData().toInt());
+    }
+    {
+        const QSignalBlocker blocker(layers_);
+        auto &brush = canvas_->brush();
+        layers_->clear();
+        for (auto layer : {Layer::Trees, Layer::Snow, Layer::Frost, Layer::Sand, Layer::Void, Layer::Lava, Layer::Resources,
+                           Layer::Caverns, Layer::Chasms, Layer::Caves, Layer::ReadOnly}) {
+            layers_->addItem(swatch(color(layer)), QString::fromLatin1(name(layer)), int(layer));
+        }
+        for (auto it = world.groundCover.cbegin(); it != world.groundCover.cend(); ++it) {
+            layers_->addItem(swatch(QColor::fromRgb(it->settings.color)), it->settings.name, it.key());
+        }
+        const int custom = brush.groundCover.isEmpty() ? -1 : layers_->findData(brush.groundCover);
+        if (custom < 0) { brush.groundCover.clear(); }
+        layers_->setCurrentIndex(custom >= 0 ? custom : layers_->findData(int(brush.layer)));
     }
     const bool spawnEditable = document_.activeDimension() == Overworld;
     tools_->button(int(Tool::Spawn))->setEnabled(spawnEditable);

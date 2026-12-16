@@ -7,6 +7,9 @@ namespace wp {
 bool validCustomTerrain(const CustomTerrain &terrain);
 QByteArray encodeCustomTerrain(const QMap<Terrain, CustomTerrain> &terrain);
 QMap<Terrain, CustomTerrain> decodeCustomTerrain(QByteArrayView bytes);
+bool validGroundCover(const GroundCoverSettings &layer);
+QByteArray encodeGroundCover(const QMap<QString, GroundCoverLayer> &layers, qsizetype columns);
+QMap<QString, GroundCoverLayer> decodeGroundCover(QByteArrayView bytes, qsizetype columns);
 TerrainMaterial legacyTerrainMaterial(int blockType, int data);
 TerrainMaterial resolveTerrainMaterial(QString id, QMap<QString, QString> properties);
 float perlinThreshold(float promillage);
@@ -15,6 +18,7 @@ struct TerrainMaterialInfo {
     int opacity = 15;
     int light = 0;
     bool insubstantial = false;
+    bool veryInsubstantial = false;
     bool watery = false;
     bool leaf = false;
     QRgb color = 0xffb05eb5;

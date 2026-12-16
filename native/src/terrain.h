@@ -3,6 +3,7 @@
 #include "java_random.h"
 
 #include <QByteArray>
+#include <QBitArray>
 #include <QImage>
 #include <QMap>
 #include <QPoint>
@@ -91,6 +92,7 @@ struct Brush {
     BrushTarget onlyOn;
     BrushTarget exceptOn;
     SelectionFilter selection = SelectionFilter::Anywhere;
+    QString groundCover;
 };
 
 struct ResourceDeposit {
@@ -154,6 +156,35 @@ struct CustomTerrain {
     std::optional<qint32> javaBiomeId;
     bool operator==(const CustomTerrain &) const = default;
 };
+
+struct GroundCoverSettings {
+    enum class Edge : quint8 { Sheer, Linear, Smooth, Rounded };
+    enum class Anchor : quint8 { Bedrock, Terrain, Top };
+    QString name;
+    QString palette = "Custom Layers";
+    CustomTerrain material;
+    std::optional<int> exportIndex;
+    int priority = 30;
+    QRgb color = 0xff80776c;
+    float opacity = 1;
+    bool hidden = false;
+    bool exportLayer = true;
+    int thickness = 1;
+    int edgeWidth = 1;
+    Edge edge = Edge::Sheer;
+    Anchor anchor = Anchor::Terrain;
+    bool smooth = false;
+    std::optional<CustomTerrain::Variation> variation;
+    bool operator==(const GroundCoverSettings &) const = default;
+};
+
+struct GroundCoverLayer {
+    GroundCoverSettings settings;
+    QBitArray painted;
+    bool operator==(const GroundCoverLayer &) const = default;
+};
+
+bool groundCoverOrder(const GroundCoverSettings &a, const GroundCoverSettings &b);
 
 struct CaveLayerSettings {
     struct ElevationRange {
@@ -238,6 +269,7 @@ struct World {
     DimensionEdges edges;
     std::optional<TileFactorySettings> tileFactory;
     QMap<Terrain, CustomTerrain> customTerrain;
+    QMap<QString, GroundCoverLayer> groundCover;
 
     qsizetype index(QPoint point) const;
     const Cell &at(QPoint point) const;
@@ -245,6 +277,7 @@ struct World {
     bool contains(QPoint point) const;
     QString terrainName(Terrain terrain) const;
     QColor terrainColor(Terrain terrain) const;
+    bool hasGroundCover(const GroundCoverLayer &layer, QPoint point) const;
 };
 
 struct DimensionKey {
@@ -334,6 +367,7 @@ private:
     void erode(QPoint point);
     void raisePyramid(QPoint point, bool rotated);
     void changeCell(QPoint point, const Cell &next, QRect &dirty);
+    void changeGroundCover(const QString &id, QPoint point, bool painted, QRect &dirty);
     World &worldFor(DimensionKey key);
 
     World world_;
@@ -342,6 +376,7 @@ private:
     QUndoStack history_;
     Brush brush_;
     std::unordered_map<qsizetype, Cell> original_;
+    QMap<QString, QBitArray> originalGroundCover_;
     QPointF lastStamp_;
     QRect strokeBounds_;
     float flattenHeight_ = 64;

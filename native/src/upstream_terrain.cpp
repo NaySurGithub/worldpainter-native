@@ -235,6 +235,12 @@ public:
         return cell;
     }
 
+    bool groundCover(const GroundCoverLayer &layer, QPoint point) const {
+        constexpr float scale = 16;
+        const auto covered = [&](QPoint column) { return world_.hasGroundCover(layer, column) ? 1 : 0; };
+        return bicubic(point.x() / scale, point.y() / scale, covered) >= 0.5;
+    }
+
 private:
     const Cell *cellAt(QPoint point) const {
         if (!world_.bounds.contains(point)) { return nullptr; }
@@ -272,6 +278,29 @@ World flattenMasterTerrain(const World &detail, const World &master) {
             const QPoint point(x, z);
             if (detail.contains(point)) { flattened.at(point) = detail.at(point); }
             else if (masterArea.contains(point)) { flattened.at(point) = sampler.sample(point); }
+        }
+    }
+    for (auto it = master.groundCover.cbegin(); it != master.groundCover.cend(); ++it) {
+        if (!flattened.groundCover.contains(it.key())) {
+            flattened.groundCover.insert(it.key(), GroundCoverLayer{.settings = it->settings});
+        }
+    }
+    for (auto it = flattened.groundCover.begin(); it != flattened.groundCover.end(); ++it) {
+        const auto detailLayer = detail.groundCover.constFind(it.key());
+        const auto masterLayer = master.groundCover.constFind(it.key());
+        it->painted.clear();
+        if ((detailLayer == detail.groundCover.cend() || detailLayer->painted.isEmpty()) &&
+            (masterLayer == master.groundCover.cend() || masterLayer->painted.isEmpty())) { continue; }
+        for (int z = flattened.bounds.top(); z <= flattened.bounds.bottom(); ++z) {
+            for (int x = flattened.bounds.left(); x <= flattened.bounds.right(); ++x) {
+                const QPoint point(x, z);
+                const bool painted = detail.contains(point)
+                    ? detailLayer != detail.groundCover.cend() && detail.hasGroundCover(*detailLayer, point)
+                    : masterLayer != master.groundCover.cend() && masterArea.contains(point) && sampler.groundCover(*masterLayer, point);
+                if (!painted) { continue; }
+                if (it->painted.isEmpty()) { it->painted.resize(flattened.cells.size()); }
+                it->painted.setBit(flattened.index(point));
+            }
         }
     }
     return flattened;

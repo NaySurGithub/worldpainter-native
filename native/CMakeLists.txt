@@ -49,6 +49,9 @@ if(BUILD_TESTING)
     target_link_libraries(worldpainter_checks PRIVATE worldpainter_core)
     add_test(NAME custom_terrain_parity COMMAND worldpainter_checks --check-custom-terrain
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/custom-terrain.world")
+    add_test(NAME ground_cover_parity COMMAND worldpainter_checks --check-ground-cover
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/ground-cover.world"
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/ground-cover-1.12.world")
     add_executable(export_parity tests/export_parity.cpp)
     target_link_libraries(export_parity PRIVATE worldpainter_core)
     add_test(NAME export_parity COMMAND export_parity)

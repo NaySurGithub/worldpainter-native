@@ -7,6 +7,7 @@
 
 #include <QApplication>
 #include <QAction>
+#include <QComboBox>
 #include <QDialog>
 #include <QDialogButtonBox>
 #include <QDragEnterEvent>
@@ -29,6 +30,7 @@ private slots:
     void dropProject();
     void authorCustomTerrain();
     void dropTerrainPresets();
+    void paintGroundCover();
 };
 
 void DesktopChecks::paintUndoAndOpenMcp() {
@@ -209,6 +211,33 @@ void DesktopChecks::dropTerrainPresets() {
     document->history().undo();
     QCOMPARE(document->world().customTerrain.size(), 1);
     QCOMPARE(document->world().terrainName(Terrain::CustomFirst), QStringLiteral("Timber"));
+}
+void DesktopChecks::paintGroundCover() {
+    using namespace wp;
+    Editor editor;
+    editor.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&editor));
+    auto *canvas = editor.findChild<Canvas *>();
+    auto *document = editor.findChild<Document *>();
+    auto *layers = editor.findChild<QComboBox *>("PaintLayers");
+    QVERIFY(canvas && document && layers);
+    auto world = generate("Ground Cover", {0, 0, 64, 64}, 9, 62, Landscape::Flat);
+    world.groundCover.insert("test-cover", GroundCoverLayer{.settings = {.name = "Gravel surface",
+        .material = {.name = "Gravel", .rows = {{legacyTerrainMaterial(13, 0)}}}}});
+    document->replace(std::move(world));
+    canvas->fitWorld();
+    canvas->setFocus();
+    QTest::keyClick(canvas, Qt::Key_L);
+    QCOMPARE(canvas->brush().tool, Tool::Layer);
+    const int custom = layers->findText("Gravel surface");
+    QVERIFY(custom >= 0);
+    layers->setCurrentIndex(custom);
+    QCOMPARE(canvas->brush().groundCover, QStringLiteral("test-cover"));
+    canvas->brush().strength = 100;
+    QTest::mouseClick(canvas, Qt::LeftButton, Qt::NoModifier, canvas->rect().center());
+    QVERIFY(document->world().groundCover.constFind("test-cover")->painted.count(true) > 0);
+    document->history().undo();
+    QVERIFY(document->world().groundCover.constFind("test-cover")->painted.isEmpty());
 }
 } // namespace
 

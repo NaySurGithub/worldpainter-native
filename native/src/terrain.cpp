@@ -286,6 +286,21 @@ QColor World::terrainColor(Terrain terrain) const {
     return custom->rows.isEmpty() ? color(terrain) : QColor::fromRgb(terrainMaterialInfo(custom->rows.front().material).color);
 }
 
+bool World::hasGroundCover(const GroundCoverLayer &layer, QPoint point) const {
+    return !layer.painted.isEmpty() && bounds.contains(point) && layer.painted.testBit(index(point));
+}
+
+bool groundCoverOrder(const GroundCoverSettings &a, const GroundCoverSettings &b) {
+    if (a.exportIndex || b.exportIndex) {
+        return a.exportIndex && (!b.exportIndex || *a.exportIndex < *b.exportIndex);
+    }
+    if (a.priority != b.priority) { return a.priority < b.priority; }
+    if (std::abs(a.thickness) != std::abs(b.thickness)) { return std::abs(a.thickness) > std::abs(b.thickness); }
+    if (a.palette.isNull() != b.palette.isNull()) { return !a.palette.isNull(); }
+    if (a.palette != b.palette) { return a.palette < b.palette; }
+    return a.name < b.name;
+}
+
 World generate(QString name, QRect bounds, qint64 seed, int seaLevel, Landscape landscape) {
     validateBounds(bounds);
     require(seaLevel >= MinY && seaLevel <= MaxY, "Water level is outside the build height limits.");
@@ -366,8 +381,10 @@ QString dimensionName(DimensionKey key) {
 
 class StrokeCommand : public QUndoCommand {
 public:
-    StrokeCommand(Document &document, QRect bounds, std::unordered_map<qsizetype, Cell> original, QString label)
-        : QUndoCommand(label), document_(document), bounds_(bounds), alternate_(std::move(original)), dimension_(document.active_) {}
+    StrokeCommand(Document &document, QRect bounds, std::unordered_map<qsizetype, Cell> original, QString label,
+                  QMap<QString, QBitArray> groundCover = {})
+        : QUndoCommand(label), document_(document), bounds_(bounds), alternate_(std::move(original)),
+          groundCover_(std::move(groundCover)), dimension_(document.active_) {}
     void undo() override { swap(); }
     void redo() override {
         if (std::exchange(first_, false)) { return; }
@@ -375,13 +392,20 @@ public:
     }
 private:
     void swap() {
-        auto *cells = document_.worldFor(dimension_).cells.data();
-        for (auto &[index, cell] : alternate_) { std::swap(cell, cells[index]); }
+        auto &world = document_.worldFor(dimension_);
+        if (!alternate_.empty()) {
+            auto *cells = world.cells.data();
+            for (auto &[index, cell] : alternate_) { std::swap(cell, cells[index]); }
+        }
+        for (auto it = groundCover_.begin(); it != groundCover_.end(); ++it) {
+            it.value().swap(world.groundCover[it.key()].painted);
+        }
         if (document_.active_ == dimension_) { emit document_.changed(bounds_); }
     }
     Document &document_;
     QRect bounds_;
     std::unordered_map<qsizetype, Cell> alternate_;
+    QMap<QString, QBitArray> groundCover_;
     DimensionKey dimension_;
     bool first_ = true;
 };
@@ -627,13 +651,13 @@ void Document::tickStroke() {
 
 void Document::endStroke() {
     if (!std::exchange(stroking_, false)) { return; }
-    if (!original_.empty()) {
-        std::erase_if(original_, [this](const auto &entry) { return world_.cells[entry.first] == entry.second; });
-        if (!original_.empty()) {
-            history_.push(new StrokeCommand(*this, strokeBounds_, std::move(original_), name(brush_.tool)));
-        }
-        original_.clear();
+    std::erase_if(original_, [this](const auto &entry) { return world_.cells[entry.first] == entry.second; });
+    if (!original_.empty() || !originalGroundCover_.isEmpty()) {
+        history_.push(new StrokeCommand(*this, strokeBounds_, std::move(original_), name(brush_.tool),
+                                       std::move(originalGroundCover_)));
     }
+    original_.clear();
+    originalGroundCover_.clear();
 }
 
 void Document::setSpawn(QPoint point) {
@@ -670,6 +694,17 @@ void Document::resizeWorld(QRect bounds) {
     const QRect overlap = bounds.intersected(world_.bounds);
     for (int z = overlap.top(); z <= overlap.bottom(); ++z) {
         for (int x = overlap.left(); x <= overlap.right(); ++x) { next.at({x, z}) = world_.at({x, z}); }
+    }
+    for (auto it = next.groundCover.begin(); it != next.groundCover.end(); ++it) {
+        const auto &original = world_.groundCover.constFind(it.key()).value();
+        it->painted.clear();
+        if (original.painted.isEmpty() || overlap.isEmpty()) { continue; }
+        it->painted.resize(next.cells.size());
+        for (int z = overlap.top(); z <= overlap.bottom(); ++z) {
+            for (int x = overlap.left(); x <= overlap.right(); ++x) {
+                if (world_.hasGroundCover(original, {x, z})) { it->painted.setBit(next.index({x, z})); }
+            }
+        }
     }
     if (next.contains(world_.spawn)) { next.spawn = world_.spawn; }
     history_.push(new ResizeCommand(*this, std::move(next)));
@@ -804,6 +839,7 @@ void Document::copySelection(QPoint destination, const SelectionCopy &options) {
     const auto area = bounds.intersected(world_.bounds.translated(-offset));
     if (area.isEmpty()) { return; }
     const auto source = world_.cells;
+    const auto sourceGroundCover = options.layers ? world_.groundCover : QMap<QString, GroundCoverLayer>{};
     QRect dirty;
     const auto copyIntensity = [&](quint8 sourceValue, quint8 &target) {
         if (options.replaceLayers || sourceValue) { target = sourceValue; }
@@ -831,6 +867,10 @@ void Document::copySelection(QPoint destination, const SelectionCopy &options) {
                 copyIntensity(from.cavernLevel, next.cavernLevel);
                 copyIntensity(from.chasmLevel, next.chasmLevel);
                 copyIntensity(from.caveLevel, next.caveLevel);
+                for (auto it = sourceGroundCover.cbegin(); it != sourceGroundCover.cend(); ++it) {
+                    const bool painted = world_.hasGroundCover(it.value(), {x, z});
+                    if (options.replaceLayers || painted) { changeGroundCover(it.key(), point, painted, dirty); }
+                }
             }
             if (options.biomes) {
                 next.biome = from.biome;
@@ -839,11 +879,21 @@ void Document::copySelection(QPoint destination, const SelectionCopy &options) {
             changeCell(point, next, dirty);
         }
     }
-    if (!original_.empty()) {
-        history_.push(new StrokeCommand(*this, dirty, std::move(original_), "Copy selection"));
+    if (!original_.empty() || !originalGroundCover_.isEmpty()) {
+        history_.push(new StrokeCommand(*this, dirty, std::move(original_), "Copy selection", std::move(originalGroundCover_)));
         original_.clear();
+        originalGroundCover_.clear();
         emit changed(dirty);
     }
+}
+
+void Document::changeGroundCover(const QString &id, QPoint point, bool painted, QRect &dirty) {
+    auto layer = world_.groundCover.find(id);
+    if (layer == world_.groundCover.end() || world_.hasGroundCover(layer.value(), point) == painted) { return; }
+    if (!originalGroundCover_.contains(id)) { originalGroundCover_.insert(id, layer->painted); }
+    if (layer->painted.isEmpty()) { layer->painted.resize(world_.cells.size()); }
+    layer->painted.setBit(world_.index(point), painted);
+    dirty |= QRect(point, QSize(1, 1));
 }
 
 void Document::changeCell(QPoint point, const Cell &next, QRect &dirty) {
@@ -1001,8 +1051,9 @@ void Document::applyStamp(QPointF point) {
     }
     const int radius = brush_.radius;
     const bool timed = usesTimedBrush(brush_.tool);
-    const auto intensity = brush_.tool == Tool::Layer ? intensityField(brush_.layer) : nullptr;
-    const bool chunkLayer = brush_.tool == Tool::Layer && brush_.layer == Layer::ReadOnly;
+    const bool builtInLayer = brush_.tool == Tool::Layer && brush_.groundCover.isEmpty();
+    const auto intensity = builtInLayer ? intensityField(brush_.layer) : nullptr;
+    const bool chunkLayer = builtInLayer && brush_.layer == Layer::ReadOnly;
     if (timed || intensity || chunkLayer) { point = point.toPoint(); }
     const QRect area = QRect(point.toPoint() - QPoint(radius, radius), QSize(radius * 2 + 1, radius * 2 + 1))
         .intersected(world_.bounds);
@@ -1082,6 +1133,12 @@ void Document::applyStamp(QPointF point) {
                 case Tool::Paint:
                 case Tool::Biome:
                 case Tool::Layer: {
+                    if (brush_.tool == Tool::Layer && !brush_.groundCover.isEmpty()) {
+                        if (amount >= 0.99f || locationHash(x, z, world_.seed) / 4294967296.0 < amount * 1.55f) {
+                            changeGroundCover(brush_.groundCover, {x, z}, !inverted_, dirty);
+                        }
+                        break;
+                    }
                     if (intensity) {
                         if (inverted_ && pressure_ > 0) {
                             const float scaled = (pressure_ * weight) * 14;
@@ -1249,7 +1306,7 @@ static void writeWorld(const World &world, QIODevice &file) {
     // Store bounded byte lengths so file input never allocates through QDataStream's container deserializers.
     const quint8 anchors = world.surfaceSettings ?
         quint8(world.surfaceSettings->topLayersFollowTerrain) | (quint8(world.surfaceSettings->subsurfaceLayersFollowTerrain) << 1) : 0;
-    const quint16 version = !world.customTerrain.isEmpty() || anchors ? 18 : world.tileFactory ? 17 : 16;
+    const quint16 version = !world.groundCover.isEmpty() ? 19 : !world.customTerrain.isEmpty() || anchors ? 18 : world.tileFactory ? 17 : 16;
     stream << version << world.seed << qint16(world.seaLevel) << world.bounds << world.spawn << quint16(title.size());
     require(stream.writeRawData(title.constData(), title.size()) == title.size(), file.errorString());
     stream << quint8(world.surfaceSettings.has_value());
@@ -1319,6 +1376,12 @@ static void writeWorld(const World &world, QIODevice &file) {
         stream << anchors << quint32(materials.size());
         require(stream.writeRawData(materials.constData(), materials.size()) == materials.size(), file.errorString());
     }
+    if (version >= 19) {
+        const auto layers = encodeGroundCover(world.groundCover, world.cells.size());
+        require(layers.size() <= MaxLegacyProjectBytes, "The Ground Cover layers are too large.");
+        stream << quint32(layers.size());
+        require(stream.writeRawData(layers.constData(), layers.size()) == layers.size(), file.errorString());
+    }
     require(file.write(payload) == payload.size() && stream.status() == QDataStream::Ok, file.errorString());
 }
 
@@ -1331,7 +1394,7 @@ static World readWorld(QIODevice &file, qint64 length) {
     quint16 version, titleSize;
     qint16 sea;
     stream >> version >> world.seed >> sea >> world.bounds >> world.spawn >> titleSize;
-    require(stream.status() == QDataStream::Ok && version >= 1 && version <= 18, "Unsupported Native project format.");
+    require(stream.status() == QDataStream::Ok && version >= 1 && version <= 19, "Unsupported Native project format.");
     validateBounds(world.bounds);
     require(sea >= MinY && sea <= MaxY && titleSize <= 4096 && world.bounds.contains(world.spawn),
             "Invalid project metadata.");
@@ -1517,6 +1580,15 @@ static World readWorld(QIODevice &file, qint64 length) {
         }
     }
     const auto count = qsizetype(world.bounds.width()) * world.bounds.height();
+    if (version >= 19) {
+        quint32 length;
+        stream >> length;
+        require(stream.status() == QDataStream::Ok && length <= MaxLegacyProjectBytes && length < end - file.pos(),
+                "Invalid Ground Cover layer metadata.");
+        const auto layers = file.read(length);
+        require(layers.size() == length, "Incomplete Ground Cover layer metadata.");
+        world.groundCover = decodeGroundCover(layers, count);
+    }
     const int cellBytes = version == 1 ? FirstCellBytes : version == 2 ? SecondCellBytes : version < 5 ? ResourceCellBytes : CellBytes;
     const auto remaining = end - file.pos();
     require(remaining > 0 && remaining <= count * cellBytes + count / 500 + 1024,

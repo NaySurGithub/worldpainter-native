@@ -94,6 +94,15 @@ void Canvas::rebuild(QRect area) {
     if (raster_.isNull()) { return; }
     const auto &world = document_.world();
     area = area.intersected(world.bounds);
+    std::vector<const GroundCoverLayer *> covers;
+    if (layersVisible_ && view_ != View::Elevation && view_ != View::Biomes) {
+        for (const auto &layer : world.groundCover) {
+            if (!layer.settings.hidden && !layer.painted.isEmpty()) { covers.push_back(&layer); }
+        }
+        std::stable_sort(covers.begin(), covers.end(), [](const auto *a, const auto *b) {
+            return groundCoverOrder(a->settings, b->settings);
+        });
+    }
     const auto surface = [&](int x, int z, float fallback) {
         return world.contains({x, z}) ? world.at({x, z}).height : fallback;
     };
@@ -142,6 +151,13 @@ void Canvas::rebuild(QRect area) {
                     const float band = std::floor(cell.height / 12);
                     if (std::floor(east / 12) != band || std::floor(south / 12) != band) {
                         pixel = shade(pixel, 0.80f);
+                    }
+                }
+            }
+            if (cell.present && !hasLayer(cell, Layer::Void)) {
+                for (const auto *layer : covers) {
+                    if (world.hasGroundCover(*layer, {x, z})) {
+                        pixel = blend(pixel, QColor::fromRgb(layer->settings.color), layer->settings.opacity);
                     }
                 }
             }

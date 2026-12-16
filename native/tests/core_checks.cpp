@@ -240,6 +240,50 @@ void exportCustomTerrain(const QString &source, const QString &destination, wp::
         .starterChest = true, .clockMillis = 1700000000000LL});
 }
 
+void exportGroundCover(const QString &source, const QString &destination, wp::ExportSettings::Edition edition, const QString &copy = {}) {
+    using namespace wp;
+    const auto imported = readLegacyWorld(source);
+    const auto &world = imported.world;
+    const auto layer = std::find_if(world.groundCover.cbegin(), world.groundCover.cend(), [](const auto &candidate) {
+        return candidate.settings.name == "Buried bands";
+    });
+    require(layer != world.groundCover.cend(), "Imported project is missing the buried Ground Cover layer");
+    const bool isEdited = world.hasGroundCover(*layer, {-112, 40});
+    require(world.groundCover.size() == 4 && layer->settings.thickness == -8 &&
+            layer->settings.color == qRgb(255, 200, 0) && layer->settings.exportIndex == 2 &&
+            layer->settings.edge == GroundCoverSettings::Edge::Linear && layer->settings.anchor == GroundCoverSettings::Anchor::Terrain &&
+            world.hasGroundCover(*layer, {12, 12}) != isEdited, "Imported Ground Cover retains its settings and placement");
+    QTemporaryDir directory;
+    require(directory.isValid(), "Could not create a Ground Cover test directory");
+    const auto workspace = QDir(directory.path()).filePath("ground-cover.wpnative");
+    writeWorkspace(imported.project(), workspace);
+    const auto saved = readWorkspace(workspace);
+    require(saved.dimensions.constFind(Overworld)->groundCover == world.groundCover, "Native workspace retained Ground Cover");
+    if (!copy.isEmpty()) {
+        Document document;
+        document.replace(saved);
+        const Brush brush{.tool = Tool::Layer, .shape = BrushShape::Square, .radius = 1, .strength = 100,
+                          .layer = Layer::ReadOnly, .groundCover = layer.key()};
+        const auto covered = [&](QPoint point) {
+            return document.world().hasGroundCover(*document.world().groundCover.constFind(layer.key()), point);
+        };
+        document.applyBrush(brush, {-112, 40});
+        document.applyBrush(brush, {12, 12}, true);
+        require(covered({-112, 40}) && !covered({12, 12}), "Ground Cover brush paints and erases");
+        document.history().undo();
+        document.history().undo();
+        require(!covered({-112, 40}) && covered({12, 12}), "Ground Cover brush undo restores both masks");
+        document.history().redo();
+        document.history().redo();
+        const auto edited = document.project();
+        writeLegacyCopy(edited.legacySource, edited, copy);
+        require(readLegacyWorld(copy).world.groundCover == document.world().groundCover, "Java project copy retained both Ground Cover edits");
+    }
+    exportAnvil(saved, destination, {.mode = ExportSettings::Mode::Survival, .allowCommands = false,
+        .edition = edition, .layout = ExportSettings::Layout::WorldPainter, .subsurface = ExportSettings::Subsurface::Project,
+        .starterChest = true, .clockMillis = 1700000000000LL});
+}
+
 void checkCustomMaterialAuthoring(const QString &original, const QString &edited) {
     using namespace wp;
     const auto slot = [](int offset) { return Terrain(int(Terrain::CustomFirst) + offset); };
@@ -363,6 +407,39 @@ int main(int argc, char **argv) {
         if (arguments.size() == 5 && arguments[1] == "--export-custom-terrain") {
             exportCustomTerrain(arguments[2], arguments[3],
                 arguments[4] == "1.12" ? ExportSettings::Edition::Java112 : ExportSettings::Edition::Java12111);
+            return 0;
+        }
+        if (arguments.size() >= 5 && arguments[1] == "--export-ground-cover") {
+            exportGroundCover(arguments[2], arguments[3],
+                arguments[4] == "1.12" ? ExportSettings::Edition::Java112 : ExportSettings::Edition::Java12111, arguments.value(5));
+            return 0;
+        }
+        if (arguments.size() == 4 && arguments[1] == "--check-ground-cover") {
+            QTemporaryDir directory;
+            require(directory.isValid(), "Could not create a Ground Cover parity directory");
+            const auto modern = directory.filePath("modern");
+            const auto legacy = directory.filePath("legacy");
+            const auto edited = directory.filePath("edited.world");
+            exportGroundCover(arguments[2], modern, ExportSettings::Edition::Java12111, edited);
+            exportGroundCover(arguments[3], legacy, ExportSettings::Edition::Java112);
+            const auto matches = [](const QString &path, QByteArrayView digest) {
+                QFile created(path);
+                return created.open(QIODevice::ReadOnly) && QCryptographicHash::hash(created.readAll(), QCryptographicHash::Sha256).toHex() == digest;
+            };
+            require(matches(edited, "6b797a7be7b087ede9d0a28b48c9c5d51e6ba579b62ef568fb2f7e01f0e2b6c9"),
+                    "Ground Cover project edit differs from the Java reference");
+            for (const auto &[file, modernHash, legacyHash] : {
+                    std::tuple{"level.dat", "4d7fa5c62b0ad396e66230c43ef62f8085e29767fff6255e05275165ee6592d1",
+                               "343ee9de0e1fed0932476dc1893ee53b73eac278456f438b600282208c831f70"},
+                    {"session.lock", "121bd109d766c8df8316f3924cbb3023e02ae3d4e0fdd3174dd7736eba53ac0f",
+                                     "121bd109d766c8df8316f3924cbb3023e02ae3d4e0fdd3174dd7736eba53ac0f"},
+                    {"region/r.-1.0.mca", "39622dc1f4e1e6dc630e7135511434bf8e587d22bdff42ab93377d78b8e54c6b",
+                                          "97c27e41e22fb4d47a05788de3f7194253b932ed122e6fa41528b87dbefdbd09"},
+                    {"region/r.0.0.mca", "c9219a812d31b21ac28de9794e8f4b9bc9eed929f55ab9da627d9b2a5b1457e6",
+                                         "61dc282c2a6ab83c974d63cb0b58e3d8182baa69b8fd0333def37ae1563c80d0"}}) {
+                require(matches(QDir(modern).filePath(file), modernHash) && matches(QDir(legacy).filePath(file), legacyHash),
+                        "Ground Cover Minecraft export differs from the Java reference");
+            }
             return 0;
         }
         if (arguments.size() == 3 && arguments[1] == "--check-custom-terrain") {

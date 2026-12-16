@@ -1,4 +1,5 @@
 #include "custom_terrain.h"
+#include "nbt.h"
 
 #include <QFile>
 #include <QJsonArray>
@@ -97,25 +98,64 @@ bool validCustomTerrain(const CustomTerrain &terrain) {
     return total > 0 || terrain.mode == CustomTerrain::Mode::Simple;
 }
 
+static QJsonObject terrainJson(const CustomTerrain &value) {
+    check(validCustomTerrain(value));
+    QJsonArray rows;
+    for (const auto &row : value.rows) {
+        rows.append(QJsonObject{{"material", materialJson(row.material)}, {"occurrence", row.occurrence}, {"scale", row.scale}});
+    }
+    QJsonObject entry{{"name", value.name}, {"mode", int(value.mode)}, {"scale", value.scale},
+                      {"repeat", value.repeat}, {"xSlope", value.xSlope}, {"zSlope", value.zSlope}, {"rows", rows}};
+    if (value.biome) { entry["biome"] = int(*value.biome); }
+    if (value.javaBiomeId) { entry["javaBiomeId"] = *value.javaBiomeId; }
+    if (value.color) { entry["color"] = QString::number(*value.color, 16); }
+    if (!value.identity.isNull()) { entry["id"] = value.identity.toString(QUuid::WithoutBraces); }
+    if (value.variation) {
+        entry["variation"] = QJsonObject{{"range", value.variation->range}, {"roughness", value.variation->roughness},
+                                          {"scale", value.variation->scale}, {"seed", QString::number(value.variation->seed)}};
+    }
+    return entry;
+}
+
+static CustomTerrain terrainFromJson(const QJsonObject &entry) {
+    const int mode = entry["mode"].toInt(-1);
+    check(mode >= 0 && mode <= int(CustomTerrain::Mode::Layered) && entry["rows"].isArray());
+    CustomTerrain material{.name = entry["name"].toString(), .mode = CustomTerrain::Mode(mode),
+        .scale = float(entry["scale"].toDouble()), .repeat = entry["repeat"].toBool(),
+        .xSlope = entry["xSlope"].toDouble(), .zSlope = entry["zSlope"].toDouble()};
+    for (const auto row : entry["rows"].toArray()) {
+        const auto value = row.toObject();
+        material.rows.append({materialFromJson(value["material"].toObject()), value["occurrence"].toInt(), float(value["scale"].toDouble())});
+    }
+    if (entry.contains("biome")) {
+        const int biome = entry["biome"].toInt(-1);
+        check(biome >= 0 && biome < int(Biome::Count));
+        material.biome = Biome(biome);
+    }
+    if (entry.contains("javaBiomeId")) { material.javaBiomeId = entry["javaBiomeId"].toInt(-1); }
+    if (entry.contains("color")) {
+        bool valid = false;
+        material.color = entry["color"].toString().toUInt(&valid, 16);
+        check(valid);
+    }
+    if (entry.contains("id")) {
+        material.identity = QUuid::fromString(entry["id"].toString());
+        check(!material.identity.isNull());
+    }
+    if (const auto variation = entry["variation"].toObject(); !variation.isEmpty()) {
+        material.variation = CustomTerrain::Variation{variation["range"].toInt(), variation["roughness"].toInt(),
+            float(variation["scale"].toDouble()), variation["seed"].toString().toLongLong()};
+    }
+    check(validCustomTerrain(material));
+    return material;
+}
+
 QByteArray encodeCustomTerrain(const QMap<Terrain, CustomTerrain> &terrain) {
     QJsonArray materials;
     for (auto it = terrain.cbegin(); it != terrain.cend(); ++it) {
-        const auto &value = it.value();
-        check(isCustomTerrain(it.key()) && validCustomTerrain(value));
-        QJsonArray rows;
-        for (const auto &row : value.rows) {
-            rows.append(QJsonObject{{"material", materialJson(row.material)}, {"occurrence", row.occurrence}, {"scale", row.scale}});
-        }
-        QJsonObject entry{{"slot", int(it.key())}, {"name", value.name}, {"mode", int(value.mode)}, {"scale", value.scale},
-                          {"repeat", value.repeat}, {"xSlope", value.xSlope}, {"zSlope", value.zSlope}, {"rows", rows}};
-        if (value.biome) { entry["biome"] = int(*value.biome); }
-        if (value.javaBiomeId) { entry["javaBiomeId"] = *value.javaBiomeId; }
-        if (value.color) { entry["color"] = QString::number(*value.color, 16); }
-        if (!value.identity.isNull()) { entry["id"] = value.identity.toString(QUuid::WithoutBraces); }
-        if (value.variation) {
-            entry["variation"] = QJsonObject{{"range", value.variation->range}, {"roughness", value.variation->roughness},
-                                              {"scale", value.variation->scale}, {"seed", QString::number(value.variation->seed)}};
-        }
+        check(isCustomTerrain(it.key()));
+        auto entry = terrainJson(it.value());
+        entry["slot"] = int(it.key());
         materials.append(entry);
     }
     return QJsonDocument(materials).toJson(QJsonDocument::Compact);
@@ -127,39 +167,87 @@ QMap<Terrain, CustomTerrain> decodeCustomTerrain(QByteArrayView bytes) {
     QMap<Terrain, CustomTerrain> materials;
     for (const auto object : document.array()) {
         const auto entry = object.toObject();
-        const int slot = entry["slot"].toInt(-1), mode = entry["mode"].toInt(-1);
-        check(slot >= int(Terrain::CustomFirst) && slot < int(Terrain::Count) && !materials.contains(Terrain(slot)) &&
-              mode >= 0 && mode <= int(CustomTerrain::Mode::Layered) && entry["rows"].isArray());
-        CustomTerrain material{.name = entry["name"].toString(), .mode = CustomTerrain::Mode(mode),
-            .scale = float(entry["scale"].toDouble()), .repeat = entry["repeat"].toBool(),
-            .xSlope = entry["xSlope"].toDouble(), .zSlope = entry["zSlope"].toDouble()};
-        for (const auto row : entry["rows"].toArray()) {
-            const auto value = row.toObject();
-            material.rows.append({materialFromJson(value["material"].toObject()), value["occurrence"].toInt(), float(value["scale"].toDouble())});
-        }
-        if (entry.contains("biome")) {
-            const int biome = entry["biome"].toInt(-1);
-            check(biome >= 0 && biome < int(Biome::Count));
-            material.biome = Biome(biome);
-        }
-        if (entry.contains("javaBiomeId")) { material.javaBiomeId = entry["javaBiomeId"].toInt(-1); }
-        if (entry.contains("color")) {
-            bool valid = false;
-            material.color = entry["color"].toString().toUInt(&valid, 16);
-            check(valid);
-        }
-        if (entry.contains("id")) {
-            material.identity = QUuid::fromString(entry["id"].toString());
-            check(!material.identity.isNull());
-        }
-        if (const auto variation = entry["variation"].toObject(); !variation.isEmpty()) {
-            material.variation = CustomTerrain::Variation{variation["range"].toInt(), variation["roughness"].toInt(),
-                float(variation["scale"].toDouble()), variation["seed"].toString().toLongLong()};
-        }
-        check(validCustomTerrain(material));
-        materials.insert(Terrain(slot), std::move(material));
+        const int slot = entry["slot"].toInt(-1);
+        check(slot >= int(Terrain::CustomFirst) && slot < int(Terrain::Count) && !materials.contains(Terrain(slot)));
+        materials.insert(Terrain(slot), terrainFromJson(entry));
     }
     return materials;
+}
+
+bool validGroundCover(const GroundCoverSettings &layer) {
+    if (layer.name.size() > 4096 || layer.palette.size() > 4096 || layer.thickness == 0 ||
+        layer.thickness < -4096 || layer.thickness > 4096 || layer.edgeWidth < 1 || layer.edgeWidth > 4096 ||
+        layer.edge > GroundCoverSettings::Edge::Rounded || layer.anchor > GroundCoverSettings::Anchor::Top ||
+        !std::isfinite(layer.opacity) || layer.opacity < 0 || layer.opacity > 1 || !validCustomTerrain(layer.material)) { return false; }
+    const auto &variation = layer.variation;
+    return !variation || (variation->range >= 0 && variation->range <= 4096 && variation->roughness >= 0 &&
+        variation->roughness <= 9 && std::isfinite(variation->scale) && variation->scale > 0);
+}
+
+QByteArray encodeGroundCover(const QMap<QString, GroundCoverLayer> &layers, qsizetype columns) {
+    QJsonArray array;
+    for (auto it = layers.cbegin(); it != layers.cend(); ++it) {
+        const auto &settings = it->settings;
+        check(!it.key().isEmpty() && it.key().size() <= 4096 && validGroundCover(settings) &&
+              (it->painted.isEmpty() || it->painted.size() == columns));
+        QJsonObject entry{{"id", it.key()}, {"name", settings.name}, {"priority", settings.priority},
+            {"color", QString::number(settings.color, 16)}, {"opacity", double(settings.opacity)},
+            {"hidden", settings.hidden}, {"export", settings.exportLayer}, {"thickness", settings.thickness},
+            {"width", settings.edgeWidth}, {"edge", int(settings.edge)}, {"anchor", int(settings.anchor)},
+            {"smooth", settings.smooth}, {"material", terrainJson(settings.material)}};
+        if (!settings.palette.isNull()) { entry["palette"] = settings.palette; }
+        if (settings.exportIndex) { entry["index"] = *settings.exportIndex; }
+        if (settings.variation) {
+            entry["variation"] = QJsonObject{{"range", settings.variation->range}, {"roughness", settings.variation->roughness},
+                {"scale", settings.variation->scale}, {"seed", QString::number(settings.variation->seed)}};
+        }
+        if (!it->painted.isEmpty()) {
+            entry["painted"] = QString::fromLatin1(nbt::zip(QByteArrayView(it->painted.bits(), (columns + 7) / 8), false).toBase64());
+        }
+        array.append(entry);
+    }
+    return QJsonDocument(array).toJson(QJsonDocument::Compact);
+}
+
+QMap<QString, GroundCoverLayer> decodeGroundCover(QByteArrayView bytes, qsizetype columns) {
+    const auto document = QJsonDocument::fromJson(bytes.toByteArray());
+    check(document.isArray() && document.array().size() <= 1024);
+    QMap<QString, GroundCoverLayer> layers;
+    for (const auto object : document.array()) {
+        const auto entry = object.toObject();
+        const auto id = entry["id"].toString();
+        const auto edge = entry["edge"].toInt(-1), anchor = entry["anchor"].toInt(-1);
+        check(!id.isEmpty() && id.size() <= 4096 && !layers.contains(id) && edge >= 0 && edge < 4 && anchor >= 0 && anchor < 3);
+        GroundCoverLayer layer;
+        auto &settings = layer.settings;
+        settings.name = entry["name"].toString();
+        settings.palette = entry["palette"].toString();
+        settings.material = terrainFromJson(entry["material"].toObject());
+        if (entry.contains("index")) { settings.exportIndex = entry["index"].toInt(); }
+        settings.priority = entry["priority"].toInt(30);
+        settings.color = entry["color"].toString().toUInt(nullptr, 16);
+        settings.opacity = float(entry["opacity"].toDouble(1));
+        settings.hidden = entry["hidden"].toBool();
+        settings.exportLayer = entry["export"].toBool(true);
+        settings.thickness = entry["thickness"].toInt();
+        settings.edgeWidth = entry["width"].toInt();
+        settings.edge = GroundCoverSettings::Edge(edge);
+        settings.anchor = GroundCoverSettings::Anchor(anchor);
+        settings.smooth = entry["smooth"].toBool();
+        if (const auto variation = entry["variation"].toObject(); !variation.isEmpty()) {
+            settings.variation = CustomTerrain::Variation{variation["range"].toInt(), variation["roughness"].toInt(),
+                float(variation["scale"].toDouble()), variation["seed"].toString().toLongLong()};
+        }
+        check(validGroundCover(settings));
+        if (entry.contains("painted")) {
+            const auto compressed = QByteArray::fromBase64(entry["painted"].toString().toLatin1(), QByteArray::AbortOnBase64DecodingErrors);
+            const auto data = nbt::unzip(compressed, (columns + 7) / 8);
+            check(data.size() == (columns + 7) / 8);
+            layer.painted = QBitArray::fromBits(data.constData(), columns);
+        }
+        layers.insert(id, std::move(layer));
+    }
+    return layers;
 }
 
 TerrainMaterial legacyTerrainMaterial(int blockType, int data) {
@@ -197,7 +285,7 @@ TerrainMaterialInfo terrainMaterialInfo(const TerrainMaterial &material) {
             const auto fields = csvFields(lines[i]);
             if (fields.size() < 18) { continue; }
             auto &rows = result[QString::fromUtf8(fields[0])];
-            rows.append({QString::fromUtf8(fields[1]), {fields[3].toInt(), fields[13].toInt(), fields[7] == "true",
+            rows.append({QString::fromUtf8(fields[1]), {fields[3].toInt(), fields[13].toInt(), fields[6] == "true", fields[7] == "true",
                 fields[15] == "true", fields[0].endsWith("_leaves"), fields[16].toUInt(nullptr, 16)}});
         }
         return result;

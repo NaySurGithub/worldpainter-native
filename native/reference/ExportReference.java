@@ -1,11 +1,16 @@
+import java.awt.Color;
 import java.awt.Point;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.FileInputStream;
+import java.io.ObjectOutputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.Date;
+import java.util.Map;
 import java.util.UUID;
 import java.util.Set;
+import java.util.List;
 import java.util.zip.GZIPInputStream;
 import java.util.zip.GZIPOutputStream;
 import java.nio.ByteBuffer;
@@ -32,6 +37,7 @@ import org.pepsoft.worldpainter.layers.Caves;
 import org.pepsoft.worldpainter.layers.Chasms;
 import org.pepsoft.worldpainter.layers.Frost;
 import org.pepsoft.worldpainter.layers.ReadOnly;
+import org.pepsoft.worldpainter.layers.groundcover.GroundCoverLayer;
 import org.pepsoft.worldpainter.layers.exporters.AbstractCavesExporter.CaveDecorationSettings;
 import org.pepsoft.worldpainter.layers.exporters.CavernsExporter.CavernsSettings;
 import org.pepsoft.worldpainter.layers.exporters.CavesExporter.CavesSettings;
@@ -119,11 +125,23 @@ public final class ExportReference {
             case "controlledEndlessWater15" -> DefaultPlugin.JAVA_ANVIL_1_15;
             case "controlledEndlessVoid12" -> DefaultPlugin.JAVA_ANVIL;
             case "controlledEndlessVoidRegion" -> DefaultPlugin.JAVA_MCREGION;
-            case "controlledStoneMix12", "controlledCustom12" -> DefaultPlugin.JAVA_ANVIL;
+            case "controlledStoneMix12", "controlledCustom12", "controlledGroundCover12" -> DefaultPlugin.JAVA_ANVIL;
             default -> DefaultPlugin.JAVA_ANVIL_1_21_11;
         };
         Configuration.setInstance(new Configuration());
         WPPluginManager.initialise(UUID.fromString("315a64a1-1458-4b13-8a01-f4d95eae057c"), WPContext.INSTANCE);
+        if (args[0].equals("ground-cover-copy")) {
+            final var io = new WorldIO();
+            io.load(new FileInputStream(args[1]));
+            final var world = io.getWorld();
+            final var surface = world.getDimension(Dimension.Anchor.NORMAL_DETAIL);
+            final var layer = surface.getCustomLayers().stream().filter(entry -> entry.getName().equals("Buried bands")).findFirst().orElseThrow();
+            if (!surface.getBitLayerValueAt(layer, -112, 40) || surface.getBitLayerValueAt(layer, 12, 12)) {
+                throw new IllegalStateException("The Java reader did not find the native Ground Cover edits");
+            }
+            exportGroundCoverCopy(world, new File(args[2]));
+            return;
+        }
         if (args[0].equals("read-world")) {
             final var io = new WorldIO();
             io.load(new FileInputStream(args[1]));
@@ -178,6 +196,54 @@ public final class ExportReference {
         if (args[0].equals("controlledUndergroundBiome")) { surface.setUndergroundBiome(175); }
         final var tile = factory.createTile(0, 0);
         surface.addTile(tile);
+        if (args[0].startsWith("controlledGroundCover")) {
+            final var west = factory.createTile(-1, 0);
+            surface.addTile(west);
+            final var bands = new MixedMaterial("Bands", new MixedMaterial.Row[]{
+                    new MixedMaterial.Row(Material.get("minecraft:sandstone"), 2, 1),
+                    new MixedMaterial.Row(Material.get("minecraft:bricks"), 3, 1)}, -1, null,
+                    null, 0, 0, true);
+            final var buried = new GroundCoverLayer("Buried bands", bands, Color.ORANGE);
+            buried.setThickness(-8);
+            buried.setLayerAnchor(GroundCoverLayer.LayerAnchor.TERRAIN);
+            buried.setEdgeShape(GroundCoverLayer.EdgeShape.LINEAR);
+            buried.setEdgeWidth(6);
+            buried.setExportIndex(2);
+            final var raised = new GroundCoverLayer("Raised bands", bands, Color.RED);
+            raised.setThickness(7);
+            raised.setLayerAnchor(GroundCoverLayer.LayerAnchor.TOP_OF_LAYER);
+            raised.setEdgeShape(GroundCoverLayer.EdgeShape.SMOOTH);
+            raised.setEdgeWidth(5);
+            raised.setExportIndex(1);
+            final var snow = new GroundCoverLayer("Snowdrift", new MixedMaterial("Snow", new MixedMaterial.Row(Material.SNOW_EIGHT_LAYERS,
+                    1, 1), -1, null), Color.WHITE);
+            snow.setThickness(4);
+            snow.setEdgeShape(GroundCoverLayer.EdgeShape.ROUNDED);
+            snow.setEdgeWidth(8);
+            final var variation = new NoiseSettings();
+            variation.setRange(3);
+            variation.setRoughness(2);
+            variation.setScale(0.85f);
+            snow.setNoiseSettings(variation);
+            snow.setOpacity(0.45f);
+            final var disabled = new GroundCoverLayer("Disabled cover", bands, Color.BLUE);
+            disabled.setThickness(6);
+            disabled.setExport(false);
+            surface.setCustomLayers(List.of(buried, raised, snow, disabled));
+            for (int z = 0; z < 104; z++) {
+                for (int x = -24; x < 111; x++) {
+                    final var target = x < 0 ? west : tile;
+                    final int local = x & 127;
+                    target.setHeight(local, z, 57 + Math.floorMod(x * 3 + z, 12) * 0.125f);
+                    if (x >= 4 && x < 58 && z >= 4 && z < 51) { target.setBitLayerValue(buried, local, z, true); }
+                    if (x >= -20 && x < 43 && z >= 19 && z < 71 && ((x + 19) * (x + 19) + (z - 40) * (z - 40) > 64)) {
+                        target.setBitLayerValue(raised, local, z, true);
+                    }
+                    if (x >= 44 && x < 102 && z >= 31 && z < 97) { target.setBitLayerValue(snow, local, z, true); }
+                    if (x >= 108 && x < 111 && z >= 7 && z < 31) { target.setBitLayerValue(disabled, local, z, true); }
+                }
+            }
+        }
         if (args[0].startsWith("controlledCustom")) {
             final var variation = new NoiseSettings();
             variation.setRange(3);
@@ -366,7 +432,12 @@ public final class ExportReference {
         }
         final boolean selected = args[0].equals("controlledSelection");
         if (selected) { surface.addTile(factory.createTile(1, 0)); }
-        new WorldIO(world).save(new FileOutputStream(new File(folder, world.getName() + ".world")));
+        final var project = new File(folder, world.getName() + ".world");
+        if (args[0].startsWith("controlledGroundCover") && args.length == 3) {
+            writeGroundCoverProjects(world, project, new File(args[2]));
+            return;
+        }
+        new WorldIO(world).save(new FileOutputStream(project));
         if (args[0].equals("dimensions")) { return; }
         final var skip = new java.util.HashSet<>(Set.of(WorldExportSettings.Step.CAVES,
                 WorldExportSettings.Step.LIGHTING, WorldExportSettings.Step.LEAVES));
@@ -382,5 +453,38 @@ public final class ExportReference {
                 : controlled ? new WorldExportSettings(null, null, skip) : WorldExportSettings.EXPORT_EVERYTHING;
         new JavaWorldExporter(world, flags).export(folder, world.getName(), null, null);
         if (controlled) { normalizeClock(folder.toPath().resolve(world.getName())); }
+    }
+
+    private static void exportGroundCoverCopy(World2 world, File folder) throws Exception {
+        Files.createDirectories(folder.toPath());
+        final var skip = Set.of(WorldExportSettings.Step.CAVES, WorldExportSettings.Step.LIGHTING,
+                WorldExportSettings.Step.LEAVES, WorldExportSettings.Step.RESOURCES);
+        new JavaWorldExporter(world, new WorldExportSettings(null, null, skip)).export(folder, world.getName(), null, null);
+        normalizeClock(folder.toPath().resolve(world.getName()));
+    }
+
+    @SuppressWarnings("unchecked")
+    private static void writeGroundCoverProjects(World2 world, File source, File edited) throws Exception {
+        final var method = WorldIO.class.getDeclaredMethod("getMetadata");
+        method.setAccessible(true);
+        final var metadata = (Map<String, Object>) method.invoke(new WorldIO(world));
+        metadata.put(World2.METADATA_KEY_TIMESTAMP, new Date(FIXED_TIME));
+        writeProject(world, source, metadata);
+        final var surface = world.getDimension(Dimension.Anchor.NORMAL_DETAIL);
+        final var layer = surface.getCustomLayers().stream().filter(entry -> entry.getName().equals("Buried bands")).findFirst().orElseThrow();
+        for (int dz = -1; dz <= 1; dz++) {
+            for (int dx = -1; dx <= 1; dx++) {
+                surface.setBitLayerValueAt(layer, -112 + dx, 40 + dz, true);
+                surface.setBitLayerValueAt(layer, 12 + dx, 12 + dz, false);
+            }
+        }
+        writeProject(world, edited, metadata);
+    }
+
+    private static void writeProject(World2 world, File file, Map<String, Object> metadata) throws Exception {
+        try (var out = new ObjectOutputStream(new GZIPOutputStream(new FileOutputStream(file)))) {
+            out.writeObject(metadata);
+            out.writeObject(world);
+        }
     }
 }
