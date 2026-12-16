@@ -41,7 +41,7 @@ import org.pepsoft.worldpainter.plugins.WPPluginManager;
  * Benchmark harness for Java WorldPainter 2.27.1.
  *   build <tiles> <out.world>                  a tiles×tiles (128-block tiles) hills map with mixed terrain, water,
  *                                              caverns, caves, resources, a Plants layer and a Custom Objects layer
- *   export <world> <outDir> <full|parity>      load + export to Minecraft 1.21.11; prints load and export seconds
+ *   export <world> <outDir> <full|fullparity|parity>      load + export to Minecraft 1.21.11; prints load and export seconds
  *   opensave <world> <out.world>               load + save; prints load and save seconds
  */
 public final class BenchReference {
@@ -53,7 +53,7 @@ public final class BenchReference {
         WPPluginManager.initialise(UUID.fromString("315a64a1-1458-4b13-8a01-f4d95eae057c"), WPContext.INSTANCE);
         switch (args[0]) {
             case "build" -> build(Integer.parseInt(args[1]), args[2]);
-            case "export" -> export(args[1], args[2], args[3].equals("parity"));
+            case "export" -> export(args[1], args[2], args[3]);
             case "opensave" -> openSave(args[1], args[2]);
             default -> throw new IllegalArgumentException(args[0]);
         }
@@ -74,7 +74,8 @@ public final class BenchReference {
         System.out.printf(java.util.Locale.ROOT, "load %.3f save %.3f%n", (loaded - start) / 1e9, (saved - loaded) / 1e9);
     }
 
-    private static void export(String source, String folder, boolean parity) throws Exception {
+    private static void export(String source, String folder, String mode) throws Exception {
+        final boolean parity = mode.equals("parity"), fixed = parity || mode.equals("fullparity");
         final long start = System.nanoTime();
         final var world = load(source);
         final long loaded = System.nanoTime();
@@ -91,7 +92,7 @@ public final class BenchReference {
         new JavaWorldExporter(world, new WorldExportSettings(null, null, skip)).export(output, world.getName(), null, null);
         final long exported = System.nanoTime();
         System.out.printf(java.util.Locale.ROOT, "load %.3f export %.3f%n", (loaded - start) / 1e9, (exported - loaded) / 1e9);
-        if (parity) { normalizeClock(output.toPath().resolve(world.getName())); }
+        if (fixed) { normalizeClock(output.toPath().resolve(world.getName())); }
     }
 
     private static void build(int tiles, String path) throws Exception {

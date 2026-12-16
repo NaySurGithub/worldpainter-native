@@ -467,7 +467,7 @@ private:
                 .subsurface = subsurface,
                 .includeResources = boolean(arguments, "resources"), .includeCaverns = boolean(arguments, "caves"),
                 .includeCaveDecorations = boolean(arguments, "caveDecorations", true),
-                .includeLighting = boolean(arguments, "lighting"), .scheduleFluids = boolean(arguments, "fluidTicks")});
+                .includeLighting = boolean(arguments, "lighting"), .calculateLeafDistances = true, .scheduleFluids = boolean(arguments, "fluidTicks")});
             return {{"path", exportTarget_}};
         }
         throw std::invalid_argument("Unknown or unavailable tool.");

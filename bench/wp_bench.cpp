@@ -1,7 +1,8 @@
 // Headless benchmark driver for the native port. See bench/README.md.
-//   wp_bench export <project.world> <outDir> <full|parity>   load + export to Minecraft 1.21.11
+//   wp_bench export <project.world> <outDir> <full|fullparity|parity>   load + export to Minecraft 1.21.11
 //   wp_bench opensave <project.world> <out.world> <out.wpnative>   load, save a Java copy and a native workspace
 //   wp_bench verify <project.world> <digests>   parity export, then check every file against "sha256  path" lines
+//   wp_bench verify-full <project.world> <digests>   the same with caves, resources, lighting and leaf distances
 #include "anvil.h"
 #include "legacy_world.h"
 #include "terrain.h"
@@ -27,14 +28,15 @@ int main(int argc, char **argv) {
             const ExportSettings options{.mode = ExportSettings::Mode::Survival, .allowCommands = false,
                 .edition = ExportSettings::Edition::Java12111, .layout = ExportSettings::Layout::WorldPainter,
                 .subsurface = ExportSettings::Subsurface::Project, .includeResources = !parity, .includeCaverns = !parity,
-                .includeLighting = !parity, .scheduleFluids = true, .clockMillis = 1700000000000LL, .plantSeed = imported.world.seed};
+                .includeLighting = !parity, .calculateLeafDistances = !parity, .scheduleFluids = true, .clockMillis = 1700000000000LL, .plantSeed = imported.world.seed};
             exportAnvil(imported.project(), destination, options);
         };
-        if (arguments.size() == 4 && arguments[1] == "verify") {
+        if ((arguments.size() == 4 && arguments[1] == "verify") || (arguments.size() == 4 && arguments[1] == "verify-full")) {
+            const bool full = arguments[1] == "verify-full";
             QTemporaryDir directory;
             if (!directory.isValid()) { throw std::runtime_error("Could not create a verification directory."); }
             const auto output = directory.filePath("export");
-            parityExport(readLegacyWorld(arguments[2]), output, true);
+            parityExport(readLegacyWorld(arguments[2]), output, !full);
             QFile list(arguments[3]);
             if (!list.open(QIODevice::ReadOnly)) { throw std::runtime_error("Could not read the digest list."); }
             int failures = 0, files = 0;
@@ -74,7 +76,7 @@ int main(int argc, char **argv) {
             std::printf("load %.3f save %.3f wpnative %.3f\n", load, saveJava, timer.nsecsElapsed() / 1e9);
             return 0;
         }
-        std::fprintf(stderr, "usage: wp_bench export <world> <outDir> <full|parity> | opensave <world> <out.world> <out.wpnative>\n");
+        std::fprintf(stderr, "usage: wp_bench export <world> <outDir> <full|fullparity|parity> | opensave <world> <out.world> <out.wpnative>\n");
         return 2;
     } catch (const std::exception &error) {
         std::fprintf(stderr, "%s\n", error.what());

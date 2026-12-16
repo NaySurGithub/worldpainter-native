@@ -1344,6 +1344,10 @@ struct RenderedChunk {
     // reread: written by a fixup, so its compounds have the key order of Java's NBT reader.
     bool reread = false;
     std::vector<int> diskSections;
+    // The light as last written, for fixups that recalculate it (MC118AnvilChunk semantics, see FixupLight).
+    ChunkLight light;
+    int highestSkySection = std::numeric_limits<int>::min();
+    std::vector<int> lightSections;
     std::size_t diskBlockEntities = 0;
     // Set by a parallel terrain fill: the blocks still waiting for a Stone Mix draw (column << 16 | index from the bottom).
     bool filled = false;
@@ -1778,6 +1782,91 @@ Block blockAt(RenderCache &chunks, int x, int z, int y) {
     return block ? *block : Block::Air;
 }
 
+// WorldPainter's leaf distance pass: every leaf block gets the distance to the nearest log through other leaves, capped
+// at 7, over the region and its ring of neighbouring chunks (the chunks Java's per-region world holds).
+void calculateLeafDistances(RenderCache &chunks, QRect area, BlockCatalog &catalog) {
+    enum : quint8 { Known = 1, Leaf = 2, Sustains = 4 };
+    std::vector<quint8> traits;
+    std::vector<std::array<Block, 8>> withDistance;
+    const auto traitsOf = [&](Block block) {
+        const auto index = std::size_t(block);
+        if (index >= traits.size()) { traits.resize(index + 1); }
+        auto &entry = traits[index];
+        if (!entry) {
+            entry = Known;
+            if (block >= Block::Count) {
+                const auto &material = catalog.material(block);
+                const auto name = QStringView(material.id).mid(material.id.indexOf(':') + 1);
+                if (name.endsWith(u"_leaves")) { entry |= Leaf; }
+                if (name.endsWith(u"_log") || name.endsWith(u"_wood") || name == u"crimson_hyphae" || name == u"crimson_stem" ||
+                    name == u"warped_hyphae" || name == u"warped_stem") { entry |= Sustains; }
+            } else if (block == Block::OakLog) {
+                entry |= Sustains;
+            }
+        }
+        return entry;
+    };
+    struct Position { int x, z, y; };
+    std::vector<Position> queue;
+    std::unordered_map<qint64, quint8> distance;
+    const auto key = [](int x, int z, int y) { return (qint64(x + 0x100000) << 42) | (qint64(z + 0x100000) << 21) | qint64(y + 0x1000); };
+    for (int cx = area.left(); cx <= area.right(); ++cx) {
+        for (int cz = area.top(); cz <= area.bottom(); ++cz) {
+            const auto found = chunks.find({cx, cz});
+            if (found == chunks.end()) { continue; }
+            auto &chunk = found->second;
+            for (int section = 0; section < int(chunk.blocks.size()); ++section) {
+                const auto &blocks = chunk.blocks[section];
+                for (int i = 0; i < int(blocks.size()); ++i) {
+                    if (!(traitsOf(blocks[i]) & Leaf)) { continue; }
+                    const int x = cx * ChunkSize + (i & 15), z = cz * ChunkSize + ((i >> 4) & 15);
+                    const int y = (chunk.firstSection + section) * ChunkSize + (i >> 8);
+                    distance.emplace(key(x, z, y), 7);
+                    queue.push_back({x, z, y});
+                }
+            }
+        }
+    }
+    if (queue.empty()) { return; }
+    const auto inArea = [&](int x, int z) {
+        return area.contains(floorDiv(x, ChunkSize), floorDiv(z, ChunkSize));
+    };
+    constexpr std::array<std::array<int, 3>, 6> steps{{{0, 1, 0}, {-1, 0, 0}, {0, 0, -1}, {1, 0, 0}, {0, 0, 1}, {0, -1, 0}}};
+    std::vector<Position> frontier;
+    for (const auto &leaf : queue) {
+        for (const auto &[dx, dz, dy] : steps) {
+            const int x = leaf.x + dx, z = leaf.z + dz;
+            if (inArea(x, z) && (traitsOf(blockAt(chunks, x, z, leaf.y + dy)) & Sustains)) {
+                distance[key(leaf.x, leaf.z, leaf.y)] = 1;
+                frontier.push_back(leaf);
+                break;
+            }
+        }
+    }
+    for (quint8 level = 1; level < 7 && !frontier.empty(); ++level) {
+        std::vector<Position> next;
+        for (const auto &leaf : frontier) {
+            for (const auto &[dx, dz, dy] : steps) {
+                const auto found = distance.find(key(leaf.x + dx, leaf.z + dz, leaf.y + dy));
+                if (found == distance.end() || found->second <= level + 1) { continue; }
+                found->second = level + 1;
+                next.push_back({leaf.x + dx, leaf.z + dz, leaf.y + dy});
+            }
+        }
+        frontier = std::move(next);
+    }
+    for (const auto &leaf : queue) {
+        auto *block = blockForEditing(chunks, leaf.x, leaf.z, leaf.y);
+        const int value = distance[key(leaf.x, leaf.z, leaf.y)];
+        if (*block < Block::Count) { continue; }
+        auto material = catalog.material(*block);
+        const auto text = QString::number(value);
+        if (material.properties.value("distance") == text) { continue; }
+        material.properties.insert("distance", text);
+        *block = catalog.add(material);
+    }
+}
+
 // The exporter's region cache as seen by the shared object renderer (x and y horizontal, z up).
 class CacheObjectWorld : public ObjectWorld {
 public:
@@ -2073,6 +2162,9 @@ public:
         ticks.push_back(ordered({{"p", integer(0)}, {"t", integer(random.nextInt(30) + 1)}, {"x", integer(x)}, {"y", integer(z)},
                                  {"i", string(identity)}, {"z", integer(y)}}));
     }
+    // MinecraftWorld.getChunk and getChunkForEditing for code that works on whole chunks.
+    RenderedChunk *loadChunk(int x, int z) { return chunk(x, z) ? &retained_.at({x, z}) : nullptr; }
+    RenderedChunk *editChunk(int x, int z) { return editing(x, z) ? &retained_.at({x, z}) : nullptr; }
     void close() {
         for (const auto &[point, value] : dirty_.ordered()) { save_(point); }
         dirty_ = JavaPointMap<bool>(CacheSize);
@@ -2140,6 +2232,359 @@ private:
 };
 
 // Pass 2 of Java1_15PostProcessor over a fixup's volume: uncontained water and lava are marked for update.
+
+// The light and leaf distances of chunks that WorldPainter read back from disk (MC118AnvilChunk): a missing section or
+// light array reads as dark below the highest section with sky light and fully lit above it.
+class FixupLight {
+    static bool inRange(const RenderedChunk &chunk, int level) {
+        return level - chunk.firstSection >= 0 && level - chunk.firstSection < int(chunk.light.sections.size());
+    }
+    static bool present(const RenderedChunk &chunk, int level) {
+        return inRange(chunk, level) &&
+               (std::find(chunk.diskSections.cbegin(), chunk.diskSections.cend(), level) != chunk.diskSections.cend() ||
+                std::find(chunk.lightSections.cbegin(), chunk.lightSections.cend(), level) != chunk.lightSections.cend());
+    }
+    // MC118AnvilChunk creates an empty section when light is set where none was read.
+    static void create(RenderedChunk &chunk, int level) {
+        if (!present(chunk, level) && inRange(chunk, level)) { chunk.lightSections.push_back(level); }
+    }
+    static QByteArray *section(RenderedChunk &chunk, int level, bool sky) {
+        if (!present(chunk, level)) { return nullptr; }
+        auto &light = chunk.light.sections[std::size_t(level - chunk.firstSection)];
+        auto *array = sky ? &light.sky : &light.block;
+        return array->isEmpty() ? nullptr : array;
+    }
+    static const QByteArray *section(const RenderedChunk &chunk, int level, bool sky) {
+        return section(const_cast<RenderedChunk &>(chunk), level, sky);
+    }
+
+public:
+    static quint8 sky(const RenderedChunk &chunk, int x, int y, int z) {
+        const int level = floorDiv(y, ChunkSize);
+        const auto *array = section(chunk, level, true);
+        if (!array) { return level > chunk.highestSkySection ? 15 : 0; }
+        return nibble(*array, index(x, y, z));
+    }
+    static quint8 block(const RenderedChunk &chunk, int x, int y, int z) {
+        const auto *array = section(chunk, floorDiv(y, ChunkSize), false);
+        return array ? nibble(*array, index(x, y, z)) : 0;
+    }
+    static void setSky(RenderedChunk &chunk, int x, int y, int z, quint8 value) {
+        const int level = floorDiv(y, ChunkSize);
+        const quint8 fallback = level > chunk.highestSkySection ? 15 : 0;
+        auto *array = section(chunk, level, true);
+        if (!array) {
+            if (value == fallback || !inRange(chunk, level)) { return; }
+            create(chunk, level);
+            auto &light = chunk.light.sections[level - chunk.firstSection];
+            light.sky = QByteArray(2048, fallback ? '\xff' : '\0');
+            if (level > chunk.highestSkySection) { chunk.highestSkySection = level; }
+            array = &light.sky;
+        }
+        put(*array, index(x, y, z), value);
+    }
+    static void setBlock(RenderedChunk &chunk, int x, int y, int z, quint8 value) {
+        const int level = floorDiv(y, ChunkSize);
+        auto *array = section(chunk, level, false);
+        if (!array) {
+            if (value == 0 || !inRange(chunk, level)) { return; }
+            create(chunk, level);
+            auto &light = chunk.light.sections[level - chunk.firstSection];
+            light.block = QByteArray(2048, '\0');
+            array = &light.block;
+        }
+        put(*array, index(x, y, z), value);
+    }
+
+private:
+    static int index(int x, int y, int z) { return ((y & 15) * ChunkSize + (z & 15)) * ChunkSize + (x & 15); }
+    static quint8 nibble(const QByteArray &values, int at) { return (quint8(values[at >> 1]) >> ((at & 1) * 4)) & 15; }
+    static void put(QByteArray &values, int at, quint8 value) {
+        auto &packed = values.data()[at >> 1];
+        const int shift = (at & 1) * 4;
+        packed = char((quint8(packed) & ~(15 << shift)) | ((value & 15) << shift));
+    }
+};
+
+// WPObjectFixup.recalculateBlockProperties: WorldPainter's BlockPropertiesCalculator over a box around a fixup, with its
+// box first pass, its propagation passes until nothing changes and its final pass.
+class FixupBlockProperties {
+public:
+    FixupBlockProperties(FixupWorld &world, BlockCatalog &catalog, int minHeight, int maxHeight, bool light, bool leaves, int waterOpacity)
+        : world_(world), catalog_(catalog), minHeight_(minHeight), maxHeight_(maxHeight), light_(light), leaves_(leaves),
+          waterOpacity_(waterOpacity) {}
+
+    // Box in Minecraft coordinates, upper bounds exclusive.
+    void run(int x1, int x2, int y1, int y2, int z1, int z2) {
+        if (x2 <= x1 || y2 <= y1 || z2 <= z1) { return; }
+        dx1_ = x1; dx2_ = x2; dy1_ = y1; dy2_ = y2; dz1_ = z1; dz2_ = z2;
+        const int oy1 = y1, oy2 = y2;
+        cx1_ = x1 >> 4; cz1_ = z1 >> 4; cx2_ = (x2 - 1) >> 4; cz2_ = (z2 - 1) >> 4;
+        const int width = cx2_ - cx1_ + 1, depth = cz2_ - cz1_ + 1;
+        maxHeights_.assign(std::size_t(width * depth), std::numeric_limits<int>::min());
+        for (int cz = cz1_; cz <= cz2_; ++cz) {
+            for (int cx = cx1_; cx <= cx2_; ++cx) {
+                const auto *chunk = world_.loadChunk(cx, cz);
+                const int highest = chunk ? std::min(highestNonAir(*chunk) + 15, maxHeight_ - 1) : std::numeric_limits<int>::min();
+                for (int dz = -1; dz <= 1; ++dz) {
+                    for (int dx = -1; dx <= 1; ++dx) {
+                        const int mx = cx + dx - cx1_, mz = cz + dz - cz1_;
+                        if (mx >= 0 && mz >= 0 && mz < depth && mx < width) {
+                            auto &value = maxHeights_[std::size_t(mz * width + mx)];
+                            value = std::max(value, highest);
+                        }
+                    }
+                }
+            }
+        }
+        firstPass();
+        while (secondPass()) {}
+        finalise(oy1, oy2);
+    }
+
+private:
+    struct Traits { bool known = false; int opacity = 0; int light = 0; bool receives = false; bool leaf = false; bool sustains = false;
+                    bool water = false; bool waterNamed = false; bool empty = false; bool air = false; };
+
+    const Traits &traits(Block block) {
+        const auto index = std::size_t(block);
+        if (index >= traits_.size()) { traits_.resize(index + 1); }
+        auto &entry = traits_[index];
+        if (!entry.known) {
+            entry.known = true;
+            entry.opacity = opacity(block, catalog_);
+            entry.light = block >= Block::Count ? catalog_.info(block).light :
+                block == Block::Lava ? 15 : isLichen(block) ? 7 : block == Block::BrownMushroom ? 1 : 0;
+            entry.receives = block >= Block::Count && catalog_.info(block).receivesLight;
+            entry.water = catalog_.containsWater(block);
+            entry.empty = catalog_.empty(block);
+            if (block >= Block::Count) {
+                const auto &material = catalog_.material(block);
+                const auto name = QStringView(material.id).mid(material.id.indexOf(':') + 1);
+                entry.leaf = name.endsWith(u"_leaves");
+                entry.sustains = name.endsWith(u"_log") || name.endsWith(u"_wood") || name == u"crimson_hyphae" ||
+                                 name == u"crimson_stem" || name == u"warped_hyphae" || name == u"warped_stem";
+                entry.waterNamed = material.id == u"minecraft:water";
+                entry.air = material.id == u"minecraft:air" && material.properties.isEmpty();
+            } else {
+                entry.sustains = block == Block::OakLog;
+                entry.waterNamed = block == Block::Water;
+                entry.air = block == Block::Air;
+            }
+        }
+        return entry;
+    }
+    int opacityOf(Block block) { const auto &t = traits(block); return t.water ? waterOpacity_ : t.opacity; }
+    static Block &at(RenderedChunk &chunk, int x, int y, int z) {
+        return chunk.blocks[std::size_t(floorDiv(y, ChunkSize) - chunk.firstSection)][(y & 15) * ChunkColumns + (z & 15) * ChunkSize + (x & 15)];
+    }
+    static bool holds(const RenderedChunk &chunk, int y) {
+        const int section = floorDiv(y, ChunkSize) - chunk.firstSection;
+        return section >= 0 && section < int(chunk.blocks.size());
+    }
+    Block material(RenderedChunk &chunk, int x, int y, int z) { return holds(chunk, y) ? at(chunk, x, y, z) : Block::Air; }
+    int highestNonAir(const RenderedChunk &chunk) {
+        for (int section = int(chunk.blocks.size()) - 1; section >= 0; --section) {
+            const auto &states = chunk.blocks[std::size_t(section)];
+            for (int i = int(states.size()) - 1; i >= 0; --i) {
+                if (!traits(states[std::size_t(i)]).air) { return (chunk.firstSection + section) * ChunkSize + i / ChunkColumns; }
+            }
+        }
+        return std::numeric_limits<int>::min();
+    }
+    RenderedChunk *neighbor(int x, int z) { return world_.loadChunk(floorDiv(x, ChunkSize), floorDiv(z, ChunkSize)); }
+    int skyAt(RenderedChunk &chunk, int cx, int cz, int x, int y, int z) {
+        if (y < minHeight_) { return 0; }
+        if (y >= maxHeight_) { return 15; }
+        if (floorDiv(x, ChunkSize) == cx && floorDiv(z, ChunkSize) == cz) { return FixupLight::sky(chunk, x, y, z); }
+        const auto *other = neighbor(x, z);
+        return other ? FixupLight::sky(*other, x, y, z) : 0;
+    }
+    int blockAt(RenderedChunk &chunk, int cx, int cz, int x, int y, int z) {
+        if (y < minHeight_ || y >= maxHeight_) { return 0; }
+        if (floorDiv(x, ChunkSize) == cx && floorDiv(z, ChunkSize) == cz) { return FixupLight::block(chunk, x, y, z); }
+        const auto *other = neighbor(x, z);
+        return other ? FixupLight::block(*other, x, y, z) : 0;
+    }
+    Block materialAt(RenderedChunk &chunk, int cx, int cz, int x, int y, int z) {
+        if (floorDiv(x, ChunkSize) == cx && floorDiv(z, ChunkSize) == cz) { return material(chunk, x, y, z); }
+        auto *other = neighbor(x, z);
+        return other ? material(*other, x, y, z) : Block::Air;
+    }
+    std::optional<int> distanceOf(Block block) {
+        if (block < Block::Count) { return std::nullopt; }
+        const auto &properties = catalog_.material(block).properties;
+        const auto found = properties.constFind("distance");
+        if (found == properties.cend()) { return std::nullopt; }
+        return found->toInt();
+    }
+    Block withDistance(Block block, std::optional<int> distance) {
+        auto material = catalog_.material(block);
+        if (distance) { material.properties.insert("distance", QString::number(*distance)); }
+        else { material.properties.remove("distance"); }
+        return catalog_.add(material);
+    }
+    int leafDistanceTo(RenderedChunk &chunk, int cx, int cz, int x, int y, int z) {
+        if (y < minHeight_ || y >= maxHeight_) { return 7; }
+        const auto block = materialAt(chunk, cx, cz, x, y, z);
+        const auto &t = traits(block);
+        if (t.sustains) { return 1; }
+        if (t.leaf) { if (const auto distance = distanceOf(block)) { return *distance + 1; } }
+        return 7;
+    }
+    int calculateDistance(RenderedChunk &chunk, int cx, int cz, int x, int y, int z) {
+        int distance = leafDistanceTo(chunk, cx, cz, x, y, z + 1);
+        if (distance == 1) { return distance; }
+        distance = std::min(distance, leafDistanceTo(chunk, cx, cz, x - 1, y, z));
+        if (distance == 1) { return distance; }
+        distance = std::min(distance, leafDistanceTo(chunk, cx, cz, x, y - 1, z));
+        if (distance == 1) { return distance; }
+        distance = std::min(distance, leafDistanceTo(chunk, cx, cz, x + 1, y, z));
+        if (distance == 1) { return distance; }
+        distance = std::min(distance, leafDistanceTo(chunk, cx, cz, x, y + 1, z));
+        if (distance == 1) { return distance; }
+        return std::min(distance, leafDistanceTo(chunk, cx, cz, x, y, z - 1));
+    }
+    int calculateSky(RenderedChunk &chunk, int cx, int cz, int x, int y, int z, Block block) {
+        int level = skyAt(chunk, cx, cz, x, y + 1, z);
+        if (level == 15 && waterOpacity_ == 1 && traits(block).waterNamed &&
+            (y >= maxHeight_ - 1 || traits(materialAt(chunk, cx, cz, x, y + 1, z)).empty)) { return 15; }
+        int highest = level;
+        for (const auto &[dx, dy, dz] : {std::array{-1, 0, 0}, std::array{1, 0, 0}, std::array{0, 0, -1}, std::array{0, 0, 1}, std::array{0, -1, 0}}) {
+            if (highest >= 15) { break; }
+            highest = std::max(highest, skyAt(chunk, cx, cz, x + dx, y + dy, z + dz));
+        }
+        return std::max(highest - std::max(opacityOf(block), 1), 0);
+    }
+    int calculateBlockLight(RenderedChunk &chunk, int cx, int cz, int x, int y, int z) {
+        const auto block = material(chunk, x, y, z);
+        int highest = blockAt(chunk, cx, cz, x, y + 1, z);
+        for (const auto &[dx, dy, dz] : {std::array{-1, 0, 0}, std::array{1, 0, 0}, std::array{0, 0, -1}, std::array{0, 0, 1}, std::array{0, -1, 0}}) {
+            if (highest >= 15) { break; }
+            highest = std::max(highest, blockAt(chunk, cx, cz, x + dx, y + dy, z + dz));
+        }
+        return std::max(highest - std::max(opacityOf(block), 1), 0);
+    }
+    int maxHeightFor(int cx, int cz) const { return maxHeights_[std::size_t((cz - cz1_) * (cx2_ - cx1_ + 1) + cx - cx1_)]; }
+
+    void firstPass() {
+        for (int cx = cx1_; cx <= cx2_; ++cx) {
+            for (int cz = cz1_; cz <= cz2_; ++cz) {
+                auto *chunk = world_.loadChunk(cx, cz);
+                if (!chunk) { continue; }
+                const int maxY = std::clamp(highestNonAir(*chunk), minHeight_ - 1, dy2_);
+                for (int xi = 0; xi < 16; ++xi) {
+                    for (int zi = 0; zi < 16; ++zi) {
+                        const int x = cx * 16 + xi, z = cz * 16 + zi;
+                        int above = maxY >= maxHeight_ - 1 ? 15 : [&] {
+                            const auto *at = neighbor(x, z);
+                            return at ? int(FixupLight::sky(*at, x, maxY + 1, z)) : 0;
+                        }();
+                        for (int y = maxY; y >= dy1_; --y) {
+                            Block block = material(*chunk, x, y, z);
+                            if (leaves_ && traits(block).leaf && distanceOf(block) && holds(*chunk, y)) {
+                                block = at(*chunk, x, y, z) = withDistance(block, std::nullopt);
+                            }
+                            if (light_) {
+                                const auto &t = traits(block);
+                                int sky = 0;
+                                if (t.opacity != 15) {
+                                    const int transparency = opacityOf(block);
+                                    sky = transparency == 0 && above == 15 ? 15 : std::max(above - std::max(transparency, 1), 0);
+                                }
+                                above = sky;
+                                if (sky != FixupLight::sky(*chunk, x, y, z)) { FixupLight::setSky(*chunk, x, y, z, quint8(sky)); }
+                                if (t.light != FixupLight::block(*chunk, x, y, z)) { FixupLight::setBlock(*chunk, x, y, z, quint8(t.light)); }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    bool secondPass() {
+        int lowest = std::numeric_limits<int>::max(), highest = std::numeric_limits<int>::min();
+        bool changed = false;
+        for (int cx = cx1_; cx <= cx2_; ++cx) {
+            for (int cz = cz1_; cz <= cz2_; ++cz) {
+                auto *chunk = world_.loadChunk(cx, cz);
+                if (!chunk) { continue; }
+                const int maxY = std::min(dy2_ - 1, maxHeightFor(cx, cz));
+                for (int xi = 0; xi < 16; ++xi) {
+                    for (int zi = 0; zi < 16; ++zi) {
+                        const int x = cx * 16 + xi, z = cz * 16 + zi;
+                        for (int y = maxY; y >= dy1_; --y) {
+                            bool changedBlock = false;
+                            Block block = material(*chunk, x, y, z);
+                            const auto &t = traits(block);
+                            if (leaves_ && t.leaf) {
+                                const int current = distanceOf(block).value_or(8);
+                                const int distance = std::min(current, calculateDistance(*chunk, cx, cz, x, y, z));
+                                if (distance != current) {
+                                    block = withDistance(block, distance);
+                                    if (holds(*chunk, y)) { at(*chunk, x, y, z) = block; }
+                                    changedBlock = true;
+                                }
+                            }
+                            if (light_) {
+                                const int currentSky = FixupLight::sky(*chunk, x, y, z);
+                                const int newSky = t.opacity == 15 ? 0 : currentSky < 15 ? calculateSky(*chunk, cx, cz, x, y, z, block) : 15;
+                                if (newSky != currentSky) { FixupLight::setSky(*chunk, x, y, z, quint8(newSky)); changedBlock = true; }
+                                const int currentBlock = FixupLight::block(*chunk, x, y, z);
+                                const int newBlock = t.opacity == 15 ? (t.light > 0 ? currentBlock : 0)
+                                                                     : std::max(currentBlock, calculateBlockLight(*chunk, cx, cz, x, y, z));
+                                if (newBlock != currentBlock) { FixupLight::setBlock(*chunk, x, y, z, quint8(newBlock)); changedBlock = true; }
+                            }
+                            if (changedBlock) {
+                                changed = true;
+                                lowest = std::min(lowest, y - 1);
+                                highest = std::max(highest, y + 1);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if (changed) {
+            dy1_ = std::max(lowest, minHeight_);
+            dy2_ = std::min(highest + 1, maxHeight_);
+        }
+        return changed;
+    }
+
+    void finalise(int y1, int y2) {
+        if (!light_) { return; }
+        for (int cx = cx1_; cx <= cx2_; ++cx) {
+            for (int cz = cz1_; cz <= cz2_; ++cz) {
+                auto *chunk = world_.editChunk(cx, cz);
+                if (!chunk) { continue; }
+                const int maxY = std::min(y2 - 1, maxHeightFor(cx, cz));
+                for (int xi = 0; xi < 16; ++xi) {
+                    for (int zi = 0; zi < 16; ++zi) {
+                        const int x = cx * 16 + xi, z = cz * 16 + zi;
+                        for (int y = maxY; y >= y1; --y) {
+                            if (!traits(material(*chunk, x, y, z)).receives) { continue; }
+                            const int above = y < maxHeight_ - 1 ? FixupLight::sky(*chunk, x, y + 1, z) : 15;
+                            FixupLight::setSky(*chunk, x, y, z, quint8(above == 15 ? 15 : std::max(above - 1, 0)));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    FixupWorld &world_;
+    BlockCatalog &catalog_;
+    const int minHeight_, maxHeight_;
+    const bool light_, leaves_;
+    const int waterOpacity_;
+    int dx1_ = 0, dx2_ = 0, dy1_ = 0, dy2_ = 0, dz1_ = 0, dz2_ = 0;
+    int cx1_ = 0, cz1_ = 0, cx2_ = 0, cz2_ = 0;
+    std::vector<int> maxHeights_;
+    std::vector<Traits> traits_;
+};
+
 void markFluidUpdates(FixupWorld &world, int x1, int x2, int y1, int y2, int minZ, int maxZ, JavaRandom &random) {
     const int worldMin = world.minHeight(), worldMax = world.maxHeight() - 1;
     const auto anyWater = [](const ObjectBlock &block) { return block.containsWater || block.named(u"minecraft:water"); };
@@ -2716,9 +3161,29 @@ template <class Visit> void visitTunnelBall(TunnelPoint point, float radius, Vis
 using TunnelCuts = std::set<std::array<int, 3>>;
 
 void excavateTunnel(RenderCache &chunks, const World &world, const SurfacePattern &pattern, QRect area, QRect exported,
-                    const CaveLayerSettings &settings, int floor, TunnelPoint point, float radius, TunnelCuts *cuts) {
+                    const CaveLayerSettings &settings, int floor, TunnelPoint point, float radius, TunnelCuts *cuts,
+                    const BlockCatalog &catalog, std::vector<quint8> &traits) {
     if (point.x + radius < exported.left() || point.x - radius > exported.right() + 1 ||
         point.z + radius < exported.top() || point.z - radius > exported.bottom() + 1) { return; }
+    // Per block type, looked up once: Java's Material.solid, hard stone, thin soil, and air, water, lava or leaves.
+    enum : quint8 { Known = 1, Solid = 2, Hard = 4, Soil = 8, Open = 16 };
+    const auto traitsOf = [&](Block block) {
+        const auto index = std::size_t(block);
+        if (index >= traits.size()) { traits.resize(index + 1); }
+        auto &entry = traits[index];
+        if (!entry) {
+            const auto name = block < Block::Count ? id(blocks[int(block)]) : catalog.material(block).id;
+            const auto &info = catalog.info(block);
+            static const QStringList thinSoil{"minecraft:grass_block", "minecraft:dirt", "minecraft:podzol", "minecraft:farmland",
+                "minecraft:grass_path", "minecraft:dirt_path", "minecraft:sand", "minecraft:red_sand", "minecraft:gravel"};
+            entry = Known | (info.veryInsubstantial ? 0 : Solid) |
+                (name == "minecraft:granite" || name == "minecraft:diorite" || name == "minecraft:andesite" ? Hard : 0) |
+                (thinSoil.contains(name) ? Soil : 0) |
+                (name == "minecraft:air" || name == "minecraft:water" || name == "minecraft:lava" || info.leaf ? Open : 0);
+        }
+        return entry;
+    };
+    const auto solid = [&](Block block) { return (traitsOf(block) & Solid) != 0; };
     visitTunnelBall(point, radius, [&](int x, int z, int y, float distance) {
         const QPoint column(x, z);
         if (y < floor || !area.contains(column) || !world.contains(column)) { return; }
@@ -2727,6 +3192,10 @@ void excavateTunnel(RenderCache &chunks, const World &world, const SurfacePatter
         if (y > ceiling) { return; }
         auto *block = blockForEditing(chunks, x, z, y);
         if (!block) { return; }
+        // With decorations on, WorldPainter remembers excavated blocks and skips them entirely the next time.
+        if (cuts && cuts->contains({y, z, x})) { return; }
+        // Near the edge of the sphere, granite, diorite and andesite are harder than stone and stay.
+        if (radius - distance <= 1 && (traitsOf(*block) & Hard)) { return; }
         const auto cut = [&](Block &at, int xx, int zz, int yy) {
             at = yy > settings.waterLevel ? Block::Air : settings.floodWithLava ? Block::Lava : Block::Water;
             if (cuts) { cuts->insert({yy, zz, xx}); }
@@ -2735,13 +3204,19 @@ void excavateTunnel(RenderCache &chunks, const World &world, const SurfacePatter
         if (radius - distance > 2) { return; }
         const auto checkFloating = [&](int xx, int zz, int yy) {
             auto *candidate = blockForEditing(chunks, xx, zz, yy);
-            if (!candidate || *candidate == Block::Air || *candidate == Block::Lava || *candidate == Block::Water ||
-                *candidate == Block::OakLeaves || yy <= floor || yy > ceiling || solidForFluids(blockAt(chunks, xx, zz, yy - 1)) ||
-                solidForFluids(blockAt(chunks, xx, zz, yy + 1))) { return; }
-            const bool thinSoil = *candidate == Block::Grass || *candidate == Block::Dirt || *candidate == Block::Sand || *candidate == Block::Gravel;
-            if (thinSoil || (!solidForFluids(blockAt(chunks, xx - 1, zz, yy)) && !solidForFluids(blockAt(chunks, xx, zz - 1, yy)) &&
-                             !solidForFluids(blockAt(chunks, xx + 1, zz, yy)) && !solidForFluids(blockAt(chunks, xx, zz + 1, yy)))) {
-                cut(*candidate, xx, zz, yy);
+            if (!candidate) { return; }
+            const auto kind = traitsOf(*candidate);
+            const bool between = yy > floor && yy <= ceiling;
+            if (kind & Soil) {
+                if (between && !solid(blockAt(chunks, xx, zz, yy - 1)) && !solid(blockAt(chunks, xx, zz, yy + 1))) {
+                    cut(*candidate, xx, zz, yy);
+                }
+            } else if (!(kind & Open)) {
+                if (!solid(blockAt(chunks, xx - 1, zz, yy)) && !solid(blockAt(chunks, xx, zz - 1, yy)) &&
+                    !solid(blockAt(chunks, xx + 1, zz, yy)) && !solid(blockAt(chunks, xx, zz + 1, yy)) &&
+                    between && !solid(blockAt(chunks, xx, zz, yy - 1)) && !solid(blockAt(chunks, xx, zz, yy + 1))) {
+                    cut(*candidate, xx, zz, yy);
+                }
             }
         };
         checkFloating(x - 1, z, y);
@@ -2754,7 +3229,8 @@ void excavateTunnel(RenderCache &chunks, const World &world, const SurfacePatter
 }
 
 void carveTunnels(RenderCache &chunks, const World &world, const SurfacePattern &pattern, QRect exported, int minimumY, int maximumY,
-                  const CaveLayerSettings &settings, TunnelCuts *cuts) {
+                  const CaveLayerSettings &settings, TunnelCuts *cuts, const BlockCatalog &catalog) {
+    std::vector<quint8> traits;
     const auto area = exported.adjusted(-16, -16, 16, 16);
     const auto spawnArea = exported.adjusted(-132, -132, 132, 132).intersected(world.bounds);
     if (spawnArea.isEmpty()) { return; }
@@ -2785,7 +3261,7 @@ void carveTunnels(RenderCache &chunks, const World &world, const SurfacePattern 
                         for (float distance = 0; distance < steps;) {
                             const QPoint block(int(point.x), int(point.z));
                             if (settings.minimumIntensity == 0 && (!world.contains(block) || world.at(block).caveLevel == 0)) { break; }
-                            excavateTunnel(chunks, world, pattern, area, exported, settings, floor, point, radius, cuts);
+                            excavateTunnel(chunks, world, pattern, area, exported, settings, floor, point, radius, cuts, catalog, traits);
                             distance += direction.length();
                             point.add(direction);
                             auto change = tunnelDirection(directionRandom);
@@ -2804,12 +3280,23 @@ void carveTunnels(RenderCache &chunks, const World &world, const SurfacePattern 
 
 void scheduleFluidUpdates(RenderCache &chunks, const QRect &target, JavaRandom &random, const BlockCatalog &catalog) {
     // Catalogue blocks follow Java's Material rules: plants that hold water count as water, and a block is solid unless
-    // it is very insubstantial.
+    // it is very insubstantial. Any block named water or lava counts, whatever its level.
+    const auto named = [&](Block block, QStringView name) { return block >= Block::Count && catalog.material(block).id == name; };
     const auto anyWater = [&](Block block) {
         if (block < Block::Count) { return containsWater(block); }
-        return catalog.containsWater(block) || catalog.material(block).id == u"minecraft:water";
+        return catalog.containsWater(block) || named(block, u"minecraft:water");
     };
+    const auto lava = [&](Block block) { return block == Block::Lava || named(block, u"minecraft:lava"); };
     const auto solid = [&](Block block) { return block < Block::Count ? solidForFluids(block) : !catalog.info(block).veryInsubstantial; };
+    // MC118AnvilChunk.addFluidTick: the tick names flowing water and lava (a non-zero level) separately.
+    const auto tickId = [&](Block block) -> QString {
+        if (block < Block::Count) { return id(block == Block::Lava ? "lava" : "water"); }
+        if (catalog.containsWater(block)) { return id("water"); }
+        const auto &material = catalog.material(block);
+        if (material.id == u"minecraft:water") { return id("flowing_water"); }
+        if (material.id == u"minecraft:lava") { return id(material.properties.value("level", "0") == "0" ? "lava" : "flowing_lava"); }
+        return material.id;
+    };
     std::vector<FluidUpdate> updates;
     for (const auto &[coordinate, chunk] : chunks) {
         const auto [cx, cz] = coordinate;
@@ -2817,20 +3304,20 @@ void scheduleFluidUpdates(RenderCache &chunks, const QRect &target, JavaRandom &
         for (int section = 0; section < int(chunk.blocks.size()); ++section) {
             const auto &states = chunk.blocks[section];
             for (int i = section == 0 ? ChunkColumns : 0; i < int(states.size()); ++i) {
-                const auto fluid = states[i] >= Block::Count ? (catalog.containsWater(states[i]) ? Block::Water : states[i])
-                                 : waterlogged(states[i]) ? Block::Water : states[i];
-                if (fluid != Block::Lava && fluid != Block::Water) { continue; }
+                const auto block = states[i];
+                const bool water = anyWater(block);
+                if (!water && !lava(block)) { continue; }
                 const int x = cx * ChunkSize + i % ChunkSize, z = cz * ChunkSize + i / ChunkSize % ChunkSize;
                 const int y = (chunk.firstSection + section) * ChunkSize + i / ChunkColumns;
                 const auto below = blockAt(chunks, x, z, y - 1);
-                const auto matchesFluid = [&](Block block) { return fluid == Block::Water ? anyWater(block) : block == fluid; };
+                const auto matchesFluid = [&](Block other) { return water ? anyWater(other) : lava(other); };
                 if (matchesFluid(below)) { continue; }
                 const auto contains = [&](int neighborX, int neighborZ) {
                     const auto neighbor = blockAt(chunks, neighborX, neighborZ, y);
                     return matchesFluid(neighbor) || solid(neighbor);
                 };
                 if (!solid(below) || !contains(x, z - 1) || !contains(x + 1, z) || !contains(x, z + 1) || !contains(x - 1, z)) {
-                    updates.push_back({x, z, y, fluid});
+                    updates.push_back({x, z, y, block});
                 }
             }
         }
@@ -2839,7 +3326,7 @@ void scheduleFluidUpdates(RenderCache &chunks, const QRect &target, JavaRandom &
     for (const auto update : updates) {
         auto &chunk = chunks.at({floorDiv(update.x, ChunkSize), floorDiv(update.z, ChunkSize)});
         chunk.fluidTicks.push_back(ordered({{"p", integer(0)}, {"t", integer(random.nextInt(30) + 1)},
-            {"x", integer(update.x)}, {"y", integer(update.y)}, {"i", string(id(update.material == Block::Lava ? "lava" : "water"))},
+            {"x", integer(update.x)}, {"y", integer(update.y)}, {"i", string(tickId(update.material))},
             {"z", integer(update.z)}}));
     }
 }
@@ -3352,6 +3839,15 @@ QByteArray chunkData(RenderedChunk &chunk, int chunkX, int chunkZ, qint64 now, c
                 auto blocksTag = palette<Block, int(Block::Count)>(states, 4, Type::Compound, true,
                     [&](Block block) { return catalog.state(block, referenceFormat); });
                 sections.push_back(ordered({{"block_states", std::move(blocksTag)}, {"Y", byte(section)}}));
+                // Light that a fixup set in the new section (MC118AnvilChunk.Section.toNBT).
+                if (light && !light->sky.isEmpty()) {
+                    sections.back().fields["SkyLight"] = byteArray(light->sky);
+                    sections.back().keyOrder.insert(1, "SkyLight");
+                }
+                if (light && !light->block.isEmpty()) {
+                    sections.back().fields["BlockLight"] = byteArray(light->block);
+                    sections.back().keyOrder.insert(sections.back().keyOrder.size() - 1, "BlockLight");
+                }
                 if (writtenSections) { writtenSections->push_back(section); }
             }
             postProcessing.push_back(list(Type::Short));
@@ -4254,6 +4750,8 @@ static void exportDimension(const World &world, const World *ceiling, const QDir
     const bool legacyFlow = settings.scheduleFluids && (settings.edition == Edition::Java112 || settings.edition == Edition::McRegion);
     // Java post processes every export, so every region is rendered into a cache first.
     const bool cacheRegion = true;
+    // Java computes leaf distances (the LEAVES step) for 1.15 and later.
+    const bool leafDistances = settings.calculateLeafDistances && settings.edition <= Edition::Java115;
     // Objects that cross a region border are placed by WorldPainter's fixups after the surrounding regions have been
     // written. The exporter keeps the chunks those objects can reach: a band along each region edge as wide as the
     // largest object, plus the blocks the post-processing reads around it.
@@ -4284,13 +4782,17 @@ static void exportDimension(const World &world, const World *ceiling, const QDir
             auto &chunk = retained.at({position.x(), position.y()});
             chunk.reread = true;
             std::vector<int> sections;
-            const auto data = chunkData(chunk, position.x(), position.y(), now, settings, catalog, {}, &sections);
+            const auto data = chunkData(chunk, position.x(), position.y(), now, settings, catalog, chunk.light, &sections);
             chunk.diskSections = std::move(sections);
             chunk.diskBlockEntities = chunk.blockEntities.size();
             auto &file = files[regionFile(position.x(), position.y())];
             if (!file) { file = std::make_unique<JavaRegionFile>(regionFile(position.x(), position.y())); }
             file->write(position.x(), position.y(), data, quint32(now / 1000));
         });
+        std::optional<FixupBlockProperties> fixupProperties;
+        if ((settings.includeLighting || leafDistances) && settings.edition <= Edition::Java118) {
+            fixupProperties.emplace(target, catalog, fixupMinHeight, fixupMaxHeight, settings.includeLighting, leafDistances, 1);
+        }
         for (const auto &[region, fixups] : batches) {
             for (const auto &fixup : *fixups) {
                 if (!applyObjectFixup(world, fixup, target, pattern.bottomless())) { continue; }
@@ -4299,6 +4801,12 @@ static void exportDimension(const World &world, const World *ceiling, const QDir
                 postProcessObjects(target, x1, x2, y1, y2, minZ, maxZ);
                 removeUnsupportedPlants(target, x1, x2, y1, y2, minZ, maxZ);
                 if (fluids && !legacyFlow) { markFluidUpdates(target, x1, x2, y1, y2, minZ, maxZ, fluidRandom); }
+                if (fixupProperties) {
+                    // Java's box: one block around the object, from four blocks below it, in Minecraft coordinates.
+                    const int boxMinZ = minZ, boxMaxZ = maxZ + 1;
+                    fixupProperties->run(fixup.x1() - 1, fixup.x2() + 1, std::clamp(boxMinZ - 4, fixupMinHeight, fixupMaxHeight - 1), boxMaxZ,
+                                         fixup.y1() - 1, fixup.y2() + 1);
+                }
             }
         }
         target.close();
@@ -4416,6 +4924,7 @@ static void exportDimension(const World &world, const World *ceiling, const QDir
                 const auto lighting = regionLighting ? regionLighting->forChunk(x, z)
                     : LightVolume(QRect(x - 1, z - 1, 3, 3), int(center.blocks.size()), settings.edition, catalog, lookup).forChunk(x, z);
                 job.bytes[i] = chunkData(center, x, z, now, settings, catalog, lighting, &job.sections[i]);
+                if (objectFixups) { center.light = lighting; }
             } else {
                 job.bytes[i] = chunkData(center, x, z, now, settings, catalog, {}, &job.sections[i]);
             }
@@ -4440,6 +4949,17 @@ static void exportDimension(const World &world, const World *ceiling, const QDir
                 const int localX = x - job.rx * RegionSize, localZ = z - job.rz * RegionSize;
                 if (localX < fixupBand || localX >= RegionSize - fixupBand || localZ < fixupBand || localZ >= RegionSize - fixupBand) {
                     center.diskSections = std::move(job.sections[index]);
+                    // Sections that were not written have no light when Java reads the chunk back.
+                    for (int at = 0; at < int(center.light.sections.size()); ++at) {
+                        if (std::find(center.diskSections.cbegin(), center.diskSections.cend(), center.firstSection + at) ==
+                            center.diskSections.cend()) { center.light.sections[std::size_t(at)] = {}; }
+                    }
+                    for (const int section : center.diskSections) {
+                        const int at = section - center.firstSection;
+                        if (at >= 0 && at < int(center.light.sections.size()) && !center.light.sections[std::size_t(at)].sky.isEmpty()) {
+                            center.highestSkySection = std::max(center.highestSkySection, section);
+                        }
+                    }
                     center.diskBlockEntities = center.blockEntities.size();
                     retained[{x, z}] = center;
                 }
@@ -4454,7 +4974,30 @@ static void exportDimension(const World &world, const World *ceiling, const QDir
             performReadyFixups();
         }
     };
-    const std::vector<std::pair<int, int>> regionOrder(regions.cbegin(), regions.cend());
+    // AbstractWorldExporter's region order: the first two rows column by column, then row by row. A single row keeps
+    // the iteration order of Java's HashSet of points.
+    std::vector<std::pair<int, int>> regionOrder;
+    if (!regions.empty()) {
+        int lowX = std::numeric_limits<int>::max(), highX = std::numeric_limits<int>::min();
+        for (const auto &[z, x] : regions) { lowX = std::min(lowX, x); highX = std::max(highX, x); }
+        const int lowZ = regions.cbegin()->first, highZ = regions.crbegin()->first;
+        if (lowZ == highZ) {
+            JavaPointMap<bool> set;
+            for (const auto &[z, x] : regions) { set[QPoint(x, z)] = true; }
+            for (const auto &[point, value] : set.ordered()) { regionOrder.emplace_back(point.y(), point.x()); }
+        } else {
+            for (int x = lowX; x <= highX; ++x) {
+                for (int z = lowZ; z <= lowZ + 1; ++z) {
+                    if (regions.contains({z, x})) { regionOrder.emplace_back(z, x); }
+                }
+            }
+            for (int z = lowZ + 2; z <= highZ; ++z) {
+                for (int x = lowX; x <= highX; ++x) {
+                    if (regions.contains({z, x})) { regionOrder.emplace_back(z, x); }
+                }
+            }
+        }
+    }
 
     std::unique_ptr<RegionJob> previous;
     std::future<RenderCache> nextFill;
@@ -4503,7 +5046,7 @@ static void exportDimension(const World &world, const World *ceiling, const QDir
         const auto area = core.adjusted(-16, -16, 16, 16);
         phase("caves");
         TunnelCuts cuts;
-        if (tunnels) { carveTunnels(cache, world, pattern, core, minY, maxY, caves, decorateTunnels ? &cuts : nullptr); }
+        if (tunnels) { carveTunnels(cache, world, pattern, core, minY, maxY, caves, decorateTunnels ? &cuts : nullptr, catalog); }
         if (decorateCaverns) { decorateCaveLayer(cache, world, pattern, area, Layer::Caverns, caverns, settings.edition, minY, maxY, dripstoneBlocks, lushBlocks, plantVariants); }
         if (decorateChasms) { decorateCaveLayer(cache, world, pattern, area, Layer::Chasms, chasms, settings.edition, minY, maxY, dripstoneBlocks, lushBlocks, plantVariants); }
         if (decorateTunnels) {
@@ -4547,6 +5090,7 @@ static void exportDimension(const World &world, const World *ceiling, const QDir
         if (lush) { validateCavePlants(cache, core, *lush, catalog); }
         if (legacyFlow) { flowLegacyFluids(cache, QRect(QPoint(minX, minZ), QPoint(maxX, maxZ)), catalog); }
         if (fluids) { scheduleFluidUpdates(cache, QRect(QPoint(minX, minZ), QPoint(maxX, maxZ)), fluidRandom, catalog); }
+        if (leafDistances) { calculateLeafDistances(cache, QRect(QPoint(rx * 32 - 1, rz * 32 - 1), QPoint(rx * 32 + 32, rz * 32 + 32)), catalog); }
         phase("encode-start");
         const int inner = xMajor ? maxZ - minZ + 1 : maxX - minX + 1;
         const int outer = xMajor ? maxX - minX + 1 : maxZ - minZ + 1;

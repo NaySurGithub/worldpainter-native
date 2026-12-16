@@ -44,6 +44,8 @@ if(BUILD_TESTING)
     # The 512 x 512 benchmark map (terrain mix, plants, custom objects crossing the map edge) against Java's export.
     add_test(NAME bench_parity COMMAND wp_bench verify "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/bench-512.world"
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/bench-512.sha256")
+    add_test(NAME bench_parity_full COMMAND wp_bench verify-full "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/bench-512.world"
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/bench-512-full.sha256")
     find_package(Qt6 6.5 REQUIRED COMPONENTS Test)
     add_executable(desktop_checks tests/desktop_checks.cpp)
     target_link_libraries(desktop_checks PRIVATE worldpainter_desktop Qt6::Test)

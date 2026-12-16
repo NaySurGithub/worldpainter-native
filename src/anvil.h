@@ -22,6 +22,8 @@ struct ExportSettings {
     bool includeCaverns = false;
     bool includeCaveDecorations = true;
     bool includeLighting = false;
+    // WorldPainter's leaf distance step (1.15 and later). Java's exports do this by default.
+    bool calculateLeafDistances = false;
     bool scheduleFluids = false;
     std::optional<QRect> selectedOverworldTiles;
     std::optional<qint64> clockMillis;

@@ -2151,7 +2151,7 @@ void Editor::exportMinecraftArea(std::optional<QRect> selectedTiles) {
                                  .subsurface = ExportSettings::Subsurface(subsurface->currentIndex()),
                                  .starterChest = starter->isChecked(), .includeResources = resources->isChecked(),
                                  .includeCaverns = caverns->isChecked(), .includeCaveDecorations = decorations->isChecked(),
-                                 .includeLighting = lighting->isChecked(),
+                                 .includeLighting = lighting->isChecked(), .calculateLeafDistances = true,
                                  .scheduleFluids = fluids->isEnabled() && fluids->isChecked(), .selectedOverworldTiles = selectedTiles};
     const auto project = document_.project();
     runTask("Exporting Minecraft regions", [project, path, options](const Progress &progress) {
