@@ -858,7 +858,9 @@ void Editor::exportMinecraft() {
     auto *layout = form(dialog, "Export Minecraft Java Edition");
     auto *title = new QLineEdit(safeFolderName(document_.world().name), &dialog);
     auto *edition = new QComboBox(&dialog);
-    edition->addItems({"Java Edition 1.21.11", "Java Edition 26.1"});
+    edition->addItems({"Java Edition 1.21.11", "Java Edition 26.1", "Java Edition 1.20.5–1.21.10", "Java Edition 1.19–1.20.4",
+                       "Java Edition 1.18", "Java Edition 1.17", "Java Edition 1.15–1.16",
+                       "Java Edition 1.2–1.12", "McRegion (through Minecraft 1.1)"});
     auto *mode = new QComboBox(&dialog);
     mode->addItems({"Survival", "Creative", "Adventure"});
     mode->setCurrentIndex(1);
@@ -873,6 +875,9 @@ void Editor::exportMinecraft() {
     subsurface->addItems({"Stone and deepslate", "Stone"});
     connect(compatible, &QCheckBox::toggled, &dialog, [=](bool enabled) {
         if (enabled) { subsurface->setCurrentIndex(1); }
+    });
+    connect(edition, &QComboBox::currentIndexChanged, &dialog, [=](int version) {
+        compatible->setEnabled(version < int(ExportSettings::Edition::Java1205));
     });
     commands->setChecked(true);
     layout->addRow("New folder name", title);
@@ -889,7 +894,7 @@ void Editor::exportMinecraft() {
     const auto path = QDir(folder).filePath(safeFolderName(title->text()));
     const ExportSettings options{.mode = ExportSettings::Mode(mode->currentIndex()), .structures = structures->isChecked(),
                                  .allowCommands = commands->isChecked(), .edition = ExportSettings::Edition(edition->currentIndex()),
-                                 .layout = compatible->isChecked() ? ExportSettings::Layout::WorldPainter
+                                 .layout = (compatible->isEnabled() && compatible->isChecked()) ? ExportSettings::Layout::WorldPainter
                                                                    : ExportSettings::Layout::ModernAnvil,
                                  .subsurface = ExportSettings::Subsurface(subsurface->currentIndex()),
                                  .starterChest = starter->isChecked(), .includeResources = resources->isChecked(),

@@ -41,6 +41,34 @@ int main(int argc, char **argv) {
                 {"level.dat", "4d7fa5c62b0ad396e66230c43ef62f8085e29767fff6255e05275165ee6592d1"},
                 {"session.lock", "121bd109d766c8df8316f3924cbb3023e02ae3d4e0fdd3174dd7736eba53ac0f"},
                 {"region/r.0.0.mca", "b2e7e49839f4aa4b3e22794cef9155ae64eb087cd37640a5b444ffffbb9694db"}}, Pass::Chasms},
+            {"1.20.5", ExportSettings::Edition::Java1205, {
+                {"level.dat", "fa8c19c4552d546f86a434b1a30d171261314e5238d379cbd0ebfeec9af08fca"},
+                {"session.lock", "121bd109d766c8df8316f3924cbb3023e02ae3d4e0fdd3174dd7736eba53ac0f"},
+                {"region/r.0.0.mca", "5d4c8381171d0f833f007bc6a6ecb662afd3a5199e982daae6f34dd7d78085e4"}}},
+            {"1.19", ExportSettings::Edition::Java119, {
+                {"level.dat", "a0200c5976cca855ecd0559e8039a7d8095b073fb9c4a76546475e12c323e911"},
+                {"session.lock", "121bd109d766c8df8316f3924cbb3023e02ae3d4e0fdd3174dd7736eba53ac0f"},
+                {"region/r.0.0.mca", "5d4c8381171d0f833f007bc6a6ecb662afd3a5199e982daae6f34dd7d78085e4"}}},
+            {"1.18", ExportSettings::Edition::Java118, {
+                {"level.dat", "eaeeaf1dbd8e5be5200b9915870d17942d4e2caa9564063b968356891385ceef"},
+                {"session.lock", "121bd109d766c8df8316f3924cbb3023e02ae3d4e0fdd3174dd7736eba53ac0f"},
+                {"region/r.0.0.mca", "5d4c8381171d0f833f007bc6a6ecb662afd3a5199e982daae6f34dd7d78085e4"}}},
+            {"1.17", ExportSettings::Edition::Java117, {
+                {"level.dat", "ddc24eca50512c7cfb463d218dd0cd80dbdb979efe4d682002a2eb4811cd9ab6"},
+                {"session.lock", "121bd109d766c8df8316f3924cbb3023e02ae3d4e0fdd3174dd7736eba53ac0f"},
+                {"region/r.0.0.mca", "a62337f64aee35efc0e138d3a7b1f59d47986a207d804876df8a849044ae6c14"}}},
+            {"1.15", ExportSettings::Edition::Java115, {
+                {"level.dat", "ffcf99182bcc0a829eaef5347394035af8389deccb1e20f5d62e44a90f535e39"},
+                {"session.lock", "121bd109d766c8df8316f3924cbb3023e02ae3d4e0fdd3174dd7736eba53ac0f"},
+                {"region/r.0.0.mca", "a62337f64aee35efc0e138d3a7b1f59d47986a207d804876df8a849044ae6c14"}}},
+            {"1.12", ExportSettings::Edition::Java112, {
+                {"level.dat", "343ee9de0e1fed0932476dc1893ee53b73eac278456f438b600282208c831f70"},
+                {"session.lock", "121bd109d766c8df8316f3924cbb3023e02ae3d4e0fdd3174dd7736eba53ac0f"},
+                {"region/r.0.0.mca", "54652cecda7d1fa40228b2aa931de54d83a340558e50f86c8607897ce19637d8"}}},
+            {"McRegion", ExportSettings::Edition::McRegion, {
+                {"level.dat", "689b2f90c0ee77982183a05b40b3aa6fbcab1bbc7e90f83392bde6dc24da8054"},
+                {"session.lock", "121bd109d766c8df8316f3924cbb3023e02ae3d4e0fdd3174dd7736eba53ac0f"},
+                {"region/r.0.0.mcr", "0c84071a25e596cc22ee535a05159400fec7c319bc20eb8d0cc53ff81f10bc99"}}},
         };
         int failures = 0;
         int argument = 1;
@@ -98,7 +126,7 @@ int main(int argc, char **argv) {
             }
             ++argument;
         }
-        if (!failures) { std::cout << "All five controlled Minecraft exports match the Java reference.\n"; }
+        if (!failures) { std::cout << "All twelve controlled Minecraft exports match the Java reference.\n"; }
         return failures ? 1 : 0;
     } catch (const std::exception &error) {
         std::cerr << error.what() << '\n';

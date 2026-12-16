@@ -11,6 +11,7 @@ import java.util.zip.GZIPOutputStream;
 import java.nio.ByteBuffer;
 import java.io.RandomAccessFile;
 import org.pepsoft.minecraft.JavaLevel;
+import org.pepsoft.minecraft.RegionFile;
 import org.pepsoft.worldpainter.Configuration;
 import org.pepsoft.worldpainter.DefaultPlugin;
 import org.pepsoft.worldpainter.Dimension;
@@ -36,25 +37,49 @@ import org.pepsoft.worldpainter.themes.SimpleTheme;
 public final class ExportReference {
     private static final long FIXED_TIME = 1700000000000L;
 
+    private static void fixTimestamp(byte[] nbt, String tag) {
+        final byte[] name = tag.getBytes(java.nio.charset.StandardCharsets.US_ASCII);
+        final byte[] marker = ByteBuffer.allocate(3 + name.length).put((byte) 4).putShort((short) name.length).put(name).array();
+        for (int i = 0; i <= nbt.length - marker.length - 8; i++) {
+            if (java.util.Arrays.equals(nbt, i, i + marker.length, marker, 0, marker.length)) {
+                ByteBuffer.wrap(nbt).putLong(i + marker.length, FIXED_TIME);
+                return;
+            }
+        }
+        throw new IllegalStateException(tag + " was not written");
+    }
+
     private static void normalizeClock(Path world) throws Exception {
         final Path path = world.resolve("level.dat");
         final byte[] level;
         try (var in = new GZIPInputStream(Files.newInputStream(path))) { level = in.readAllBytes(); }
-        final byte[] marker = {4, 0, 10, 'L', 'a', 's', 't', 'P', 'l', 'a', 'y', 'e', 'd'};
-        int found = -1;
-        for (int i = 0; i <= level.length - marker.length - 8; i++) {
-            if (java.util.Arrays.equals(level, i, i + marker.length, marker, 0, marker.length)) {
-                found = i + marker.length;
-                break;
-            }
-        }
-        if (found < 0) { throw new IllegalStateException("LastPlayed was not written"); }
-        ByteBuffer.wrap(level).putLong(found, FIXED_TIME);
+        fixTimestamp(level, "LastPlayed");
         try (var out = new GZIPOutputStream(Files.newOutputStream(path))) { out.write(level); }
         Files.write(world.resolve("session.lock"), ByteBuffer.allocate(8).putLong(FIXED_TIME).array());
         final Path modern = world.resolve("dimensions/minecraft/overworld/region/r.0.0.mca");
         final Path anvil = world.resolve("region/r.0.0.mca");
         final Path region = Files.isRegularFile(modern) ? modern : Files.isRegularFile(anvil) ? anvil : world.resolve("region/r.0.0.mcr");
+        if (region.toString().endsWith(".mcr")) {
+            final Path normalized = region.resolveSibling("r.0.0.normalized.mcr");
+            final var chunks = new RegionFile(region.toFile(), true);
+            final var rewritten = new RegionFile(normalized.toFile());
+            try {
+                for (int x = 0; x < 32; x++) {
+                    for (int z = 0; z < 32; z++) {
+                        final byte[] data;
+                        try (var in = chunks.getChunkDataInputStream(x, z)) {
+                            if (in == null) { continue; }
+                            data = in.readAllBytes();
+                        }
+                        fixTimestamp(data, "LastUpdate");
+                        try (var out = rewritten.getChunkDataOutputStream(x, z)) { out.write(data); }
+                    }
+                }
+            } finally {
+                try { chunks.close(); } finally { rewritten.close(); }
+            }
+            Files.move(normalized, region, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+        }
         try (var file = new RandomAccessFile(region.toFile(), "rw")) {
             for (int slot = 0; slot < 1024; slot++) {
                 file.seek(4L * slot);
@@ -72,6 +97,9 @@ public final class ExportReference {
             case "controlled12" -> DefaultPlugin.JAVA_ANVIL;
             case "controlled15" -> DefaultPlugin.JAVA_ANVIL_1_15;
             case "controlled17" -> DefaultPlugin.JAVA_ANVIL_1_17;
+            case "controlled18" -> DefaultPlugin.JAVA_ANVIL_1_18;
+            case "controlled19" -> DefaultPlugin.JAVA_ANVIL_1_19;
+            case "controlled205" -> DefaultPlugin.JAVA_ANVIL_1_20_5;
             default -> DefaultPlugin.JAVA_ANVIL_1_21_11;
         };
         Configuration.setInstance(new Configuration());
