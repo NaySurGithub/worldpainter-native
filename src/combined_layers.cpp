@@ -134,6 +134,11 @@ public:
                 world_.setPocketIntensity(pockets.value(), origin_ + QPoint(x, z), value);
             });
         }
+        if (world_.objectLayers.contains(id)) {
+            return paintNumber(component.factor, 15, [&](int x, int z, int value) {
+                world_.setNibbleIntensity(id, origin_ + QPoint(x, z), value);
+            });
+        }
         const auto combined = world_.combinedLayers.find(id);
         if (combined != world_.combinedLayers.end()) {
             return paintNumber(component.factor, 15, [&](int x, int z, int value) {
@@ -262,6 +267,9 @@ QList<std::pair<QString, CombinedLayer::Component>> combinedLayerComponents(cons
         result.append({it->name, {it.key(), 1, Size::Bit}});
     }
     for (auto it = world.undergroundPockets.cbegin(); it != world.undergroundPockets.cend(); ++it) {
+        result.append({it->name, {it.key()}});
+    }
+    for (auto it = world.objectLayers.cbegin(); it != world.objectLayers.cend(); ++it) {
         result.append({it->name, {it.key()}});
     }
     for (auto it = world.combinedLayers.cbegin(); it != world.combinedLayers.cend(); ++it) {

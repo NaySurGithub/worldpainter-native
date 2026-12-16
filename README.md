@@ -57,7 +57,7 @@ The host can then inspect the map, paint with brushes, use undo and redo, save t
 
 This is a work in progress. These features are not ported yet:
 
-- custom object layers (Bo2, Bo3, schematics)
+- creating and editing Custom Objects layers is saved in `.wpnative`; Java `.world` copies keep only the paint of Custom Objects layers that came from Java
 - random flowers and tall grass on the Grass terrain at export
 - Java scripts and plugins
 

@@ -1,4 +1,5 @@
 #include "editor.h"
+#include "custom_objects_dialog.h"
 #include "combined_layers.h"
 #include "custom_terrain.h"
 #include "custom_terrain_dialog.h"
@@ -478,7 +479,8 @@ QWidget *Editor::buildInspector() {
             switch (CustomLayerTarget::Type(layers_->itemData(i, Qt::UserRole + 1).toInt())) {
                 case CustomLayerTarget::Type::GroundCover:
                 case CustomLayerTarget::Type::Plants: brush.groundCover = item.toString(); break;
-                case CustomLayerTarget::Type::UndergroundPockets: brush.undergroundPockets = item.toString(); break;
+                case CustomLayerTarget::Type::UndergroundPockets:
+                case CustomLayerTarget::Type::Objects: brush.undergroundPockets = item.toString(); break;
                 case CustomLayerTarget::Type::Combined: brush.combinedLayer = item.toString(); break;
             }
         } else {
@@ -506,6 +508,10 @@ QWidget *Editor::buildInspector() {
     plants->setObjectName("PlantsButton");
     connect(plants, &QPushButton::clicked, this, &Editor::managePlants);
     layerLayout->addWidget(plants);
+    auto *objects = new QPushButton("Custom Objects…", layerPanel);
+    objects->setObjectName("CustomObjectsButton");
+    connect(objects, &QPushButton::clicked, this, &Editor::manageObjectLayers);
+    layerLayout->addWidget(objects);
     auto *pockets = new QPushButton("Underground Pockets…", layerPanel);
     connect(pockets, &QPushButton::clicked, this, &Editor::manageUndergroundPockets);
     layerLayout->addWidget(pockets);
@@ -642,6 +648,7 @@ void Editor::buildMenus() {
     edit->addAction("Terrain layers…", this, &Editor::editTerrainLayers);
     edit->addAction("Ground Cover…", this, &Editor::manageGroundCover)->setObjectName("GroundCoverAction");
     edit->addAction("Plants…", this, &Editor::managePlants)->setObjectName("PlantsAction");
+    edit->addAction("Custom Objects…", this, &Editor::manageObjectLayers)->setObjectName("CustomObjectsAction");
     edit->addAction("Underground Pockets…", this, &Editor::manageUndergroundPockets)->setObjectName("UndergroundPocketsAction");
     edit->addAction("Combined Layers…", this, &Editor::manageCombinedLayers)->setObjectName("CombinedLayersAction");
     edit->addAction("Place text…", QKeySequence(QStringLiteral("X")), this, &Editor::placeText)->setObjectName("PlaceTextAction");
@@ -767,6 +774,10 @@ void Editor::updateDocumentLabels() {
             layers_->addItem(swatch(QColor::fromRgb(it->color)), it->name, it.key());
             layers_->setItemData(layers_->count() - 1, int(CustomLayerTarget::Type::Combined), Qt::UserRole + 1);
         }
+        for (auto it = world.objectLayers.cbegin(); it != world.objectLayers.cend(); ++it) {
+            layers_->addItem(swatch(QColor::fromRgb(it->color)), it->name, it.key());
+            layers_->setItemData(layers_->count() - 1, int(CustomLayerTarget::Type::Objects), Qt::UserRole + 1);
+        }
         const auto findCustom = [&](const QString &id, CustomLayerTarget::Type type) {
             if (id.isEmpty()) { return -1; }
             for (int i = 0; i < layers_->count(); ++i) {
@@ -779,6 +790,7 @@ void Editor::updateDocumentLabels() {
         const int custom = std::max({findCustom(brush.groundCover, CustomLayerTarget::Type::GroundCover),
             findCustom(brush.groundCover, CustomLayerTarget::Type::Plants),
             findCustom(brush.undergroundPockets, CustomLayerTarget::Type::UndergroundPockets),
+            findCustom(brush.undergroundPockets, CustomLayerTarget::Type::Objects),
             findCustom(brush.combinedLayer, CustomLayerTarget::Type::Combined)});
         if (custom < 0) { brush.groundCover.clear(); brush.undergroundPockets.clear(); brush.combinedLayer.clear(); }
         layers_->setCurrentIndex(custom >= 0 ? custom : layers_->findData(int(brush.layer)));
@@ -1013,6 +1025,64 @@ std::optional<PlantLayer> editPlantLayer(QWidget *parent, PlantLayer layer) {
 }
 
 } // namespace
+
+void Editor::manageObjectLayers() {
+    const auto &layers = document_.world().objectLayers;
+    QDialog picker(this);
+    picker.setObjectName("CustomObjectsPicker");
+    auto *layout = form(picker, "Custom Objects");
+    auto *choices = new QComboBox(&picker);
+    choices->addItem("New Custom Objects layer", QString());
+    for (auto it = layers.cbegin(); it != layers.cend(); ++it) {
+        choices->addItem(swatch(QColor::fromRgb(it->color)), it->name, it.key());
+    }
+    choices->setCurrentIndex(std::max(0, choices->findData(canvas_->brush().undergroundPockets)));
+    layout->addRow("Layer", choices);
+    auto *buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &picker);
+    auto *edit = buttons->button(QDialogButtonBox::Ok);
+    auto *remove = buttons->addButton("Remove", QDialogButtonBox::ActionRole);
+    auto *import = buttons->addButton("Import…", QDialogButtonBox::ActionRole);
+    auto *exportPreset = buttons->addButton("Export…", QDialogButtonBox::ActionRole);
+    enum { Remove = 2, Import, Export };
+    const auto refresh = [&] {
+        const bool existing = choices->currentIndex() > 0;
+        edit->setText(existing ? "Edit" : "Create");
+        remove->setEnabled(existing);
+        exportPreset->setEnabled(existing && !layers.value(choices->currentData().toString()).java.isEmpty());
+    };
+    connect(choices, &QComboBox::currentIndexChanged, &picker, refresh);
+    connect(buttons, &QDialogButtonBox::accepted, &picker, &QDialog::accept);
+    connect(buttons, &QDialogButtonBox::rejected, &picker, &QDialog::reject);
+    connect(remove, &QPushButton::clicked, &picker, [&] { picker.done(Remove); });
+    connect(import, &QPushButton::clicked, &picker, [&] { picker.done(Import); });
+    connect(exportPreset, &QPushButton::clicked, &picker, [&] { picker.done(Export); });
+    layout->addRow(buttons);
+    refresh();
+    const int result = picker.exec();
+    if (result == QDialog::Rejected) { return; }
+    auto id = choices->currentData().toString();
+    if (result == Import) { importLayerPresets(); return; }
+    if (result == Export) { exportLayerPreset(id, PresetKind::Objects); return; }
+    if (result == Remove) {
+        try { document_.setObjectLayer(id, std::nullopt); }
+        catch (const std::exception &error) { showError(QString::fromUtf8(error.what())); }
+        return;
+    }
+    CustomObjectLayer settings;
+    if (id.isEmpty()) {
+        settings.name = "Custom objects";
+        settings.description = "Custom objects";
+    } else {
+        settings = layers.value(id);
+    }
+    if (auto edited = editCustomObjectLayer(this, std::move(settings))) {
+        if (id.isEmpty()) { id = edited->name + "." + QUuid::createUuid().toString(QUuid::Id128).left(16); }
+        try { document_.setObjectLayer(id, std::move(edited)); }
+        catch (const std::exception &error) { showError(QString::fromUtf8(error.what())); return; }
+        layers_->setCurrentIndex(layers_->findData(id));
+        selectTool(Tool::Layer);
+    }
+}
 
 void Editor::managePlants() {
     const auto &layers = document_.world().plantLayers;
@@ -1472,11 +1542,11 @@ bool Editor::importLayerPresets(QStringList paths) {
 void Editor::exportLayerPreset(const QString &id, PresetKind kind) {
     const auto &world = document_.world();
     const bool pockets = kind == PresetKind::UndergroundPockets;
-    const bool exists = kind == PresetKind::Plants ? world.plantLayers.contains(id)
+    const bool exists = kind == PresetKind::Objects ? world.objectLayers.contains(id) : kind == PresetKind::Plants ? world.plantLayers.contains(id)
                       : kind == PresetKind::Combined ? world.combinedLayers.contains(id)
                       : pockets ? world.undergroundPockets.contains(id) : world.groundCover.contains(id);
     if (!exists) { return; }
-    const auto layerName = kind == PresetKind::Plants ? world.plantLayers.value(id).name
+    const auto layerName = kind == PresetKind::Objects ? world.objectLayers.value(id).name : kind == PresetKind::Plants ? world.plantLayers.value(id).name
                          : kind == PresetKind::Combined ? world.combinedLayers.value(id).name
                          : pockets ? world.undergroundPockets.value(id).name : world.groundCover.value(id).settings.name;
     const auto folder = layerPresetDirectory_.isEmpty()
@@ -1499,7 +1569,9 @@ void Editor::exportLayerPreset(const QString &id, PresetKind kind) {
         return material;
     };
     try {
-        if (kind == PresetKind::Plants) {
+        if (kind == PresetKind::Objects) {
+            writeJavaObjectLayerPreset(world.objectLayers.value(id), path);
+        } else if (kind == PresetKind::Plants) {
             writeJavaPlantLayerPreset(id, world.plantLayers.value(id), path);
         } else if (kind == PresetKind::Combined) {
             writeJavaCombinedLayerPreset(id, world, path);
@@ -2449,6 +2521,10 @@ void Editor::manageBrushFilters() {
     for (auto it = world.undergroundPockets.cbegin(); it != world.undergroundPockets.cend(); ++it) {
         targets.append(CustomLayerTarget{CustomLayerTarget::Type::UndergroundPockets, it.key()});
         names.append(QStringLiteral("Underground Pockets · %1").arg(it->name));
+    }
+    for (auto it = world.objectLayers.cbegin(); it != world.objectLayers.cend(); ++it) {
+        targets.append(CustomLayerTarget{CustomLayerTarget::Type::Objects, it.key()});
+        names.append(QStringLiteral("Custom Objects · %1").arg(it->name));
     }
     for (auto it = world.combinedLayers.cbegin(); it != world.combinedLayers.cend(); ++it) {
         targets.append(CustomLayerTarget{CustomLayerTarget::Type::Combined, it.key()});

@@ -63,6 +63,7 @@ private slots:
     void streamableHttp();
     void nativeServer();
     void nativeCustomLayers();
+    void nativeObjectLayers();
     void editCombinedLayerInJavaProject();
     void paintPlantsInJavaProject();
 };
@@ -249,6 +250,41 @@ void McpChecks::nativeServer() {
     QCOMPARE(errors.size(), 0);
     client.disconnectServer();
     QTest::qWait(100);
+}
+
+void McpChecks::nativeObjectLayers() {
+    using namespace wp;
+    const auto paths = QCoreApplication::arguments();
+    QVERIFY(paths.size() >= 2);
+    const auto fixturePath = QFINDTESTDATA("fixtures/objects-1.21.11.world");
+    QVERIFY(!fixturePath.isEmpty());
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    const auto project = directory.filePath("Objects.wpnative");
+    const auto imported = readLegacyWorld(fixturePath);
+    writeWorkspace(imported.project(), project);
+    McpClient client;
+    QSignalSpy tools(&client, &McpClient::toolsChanged);
+    QSignalSpy results(&client, &McpClient::toolResult);
+    client.connectLocal(paths.at(1), {"--mcp", "--project", project});
+    QTRY_VERIFY_WITH_TIMEOUT(tools.size() >= 2, 4000);
+    const auto content = [&] { return results.last().first().toJsonObject().value("structuredContent").toObject(); };
+    client.callTool("world_info", {});
+    QTRY_COMPARE_WITH_TIMEOUT(results.size(), 1, 4000);
+    bool listed = false;
+    for (const auto layer : content().value("customLayers").toArray()) {
+        if (layer.toObject().value("id").toString() == "Reference objects forest") {
+            listed = layer.toObject().value("type").toString() == "Custom Objects" && layer.toObject().value("objects").toArray().size() == 3;
+        }
+    }
+    QVERIFY(listed);
+    client.callTool("terrain_stamp", {{"x", 90}, {"z", 40}, {"tool", "layer"}, {"layerId", "Reference objects forest"},
+                                      {"shape", "Constant square"}, {"radius", 1}, {"strength", 100}});
+    QTRY_COMPARE_WITH_TIMEOUT(results.size(), 2, 4000);
+    QVERIFY(content().value("changed").toBool());
+    client.callTool("project_save", {});
+    QTRY_COMPARE_WITH_TIMEOUT(results.size(), 3, 4000);
+    QCOMPARE(readWorkspace(project).dimensions.constFind(Overworld)->nibbleIntensity("Reference objects forest", {90, 40}), quint8(15));
 }
 
 void McpChecks::nativeCustomLayers() {

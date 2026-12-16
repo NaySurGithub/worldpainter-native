@@ -117,6 +117,21 @@ QJsonArray customLayers(const World &world, std::optional<QPoint> point = std::n
         if (point) { layer["value"] = world.pocketIntensity(it.value(), *point); }
         layers.append(layer);
     }
+    for (auto it = world.objectLayers.cbegin(); it != world.objectLayers.cend(); ++it) {
+        QJsonObject layer{{"id", it.key()}, {"name", it->name}, {"type", "Custom Objects"}};
+        if (point) {
+            layer["value"] = world.objectIntensity(it.value(), *point);
+        } else {
+            QJsonArray objects;
+            for (const auto &object : it->objects) {
+                objects.append(QJsonObject{{"name", object.name}, {"frequency", object.attributes.frequency},
+                                           {"size", QJsonArray{object.size.x, object.size.y, object.size.z}}});
+            }
+            layer["objects"] = objects;
+            layer["density"] = it->density;
+        }
+        layers.append(layer);
+    }
     for (auto it = world.combinedLayers.cbegin(); it != world.combinedLayers.cend(); ++it) {
         QJsonObject layer{{"id", it.key()}, {"name", it->name}, {"type", "Combined Layer"}, {"paintable", true},
                           {"export", it->exportLayer}};
@@ -140,10 +155,10 @@ QJsonArray customLayers(const World &world, std::optional<QPoint> point = std::n
 CustomLayerTarget customLayerTarget(const World &world, const QJsonValue &value) {
     const auto id = value.toString();
     const bool cover = world.groundCover.contains(id), pockets = world.undergroundPockets.contains(id), combined = world.combinedLayers.contains(id);
-    const bool plants = world.plantLayers.contains(id);
-    if (int(cover) + int(pockets) + int(combined) + int(plants) != 1) { throw std::invalid_argument("Choose a unique custom layer ID from world_info."); }
+    const bool plants = world.plantLayers.contains(id), objects = world.objectLayers.contains(id);
+    if (int(cover) + int(pockets) + int(combined) + int(plants) + int(objects) != 1) { throw std::invalid_argument("Choose a unique custom layer ID from world_info."); }
     using Type = CustomLayerTarget::Type;
-    return {cover ? Type::GroundCover : pockets ? Type::UndergroundPockets : plants ? Type::Plants : Type::Combined, id};
+    return {cover ? Type::GroundCover : pockets ? Type::UndergroundPockets : plants ? Type::Plants : objects ? Type::Objects : Type::Combined, id};
 }
 
 void chooseBrushLayer(const World &world, Brush &brush, const QString &name, const QJsonValue &layerId) {
@@ -152,7 +167,9 @@ void chooseBrushLayer(const World &world, Brush &brush, const QString &name, con
         if (layer.type == CustomLayerTarget::Type::GroundCover || layer.type == CustomLayerTarget::Type::Plants) {
             brush.groundCover = std::move(layer.id);
         }
-        else if (layer.type == CustomLayerTarget::Type::UndergroundPockets) { brush.undergroundPockets = std::move(layer.id); }
+        else if (layer.type == CustomLayerTarget::Type::UndergroundPockets || layer.type == CustomLayerTarget::Type::Objects) {
+            brush.undergroundPockets = std::move(layer.id);
+        }
         else { brush.combinedLayer = std::move(layer.id); }
         return;
     }
@@ -175,6 +192,9 @@ void chooseBrushLayer(const World &world, Brush &brush, const QString &name, con
     }
     for (auto it = world.combinedLayers.cbegin(); it != world.combinedLayers.cend(); ++it) {
         if (name.compare(it->name, Qt::CaseInsensitive) == 0) { brush.combinedLayer = it.key(); ++matches; }
+    }
+    for (auto it = world.objectLayers.cbegin(); it != world.objectLayers.cend(); ++it) {
+        if (name.compare(it->name, Qt::CaseInsensitive) == 0) { brush.undergroundPockets = it.key(); ++matches; }
     }
     if (matches == 0) { throw std::invalid_argument("Choose a known layer name for the layer brush."); }
     if (matches > 1) { throw std::invalid_argument("Several custom layers have that name. Supply a layerId from world_info."); }
