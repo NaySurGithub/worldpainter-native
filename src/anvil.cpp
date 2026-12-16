@@ -810,7 +810,16 @@ public:
     const auto &groundCover() const { return groundCover_; }
     const auto &undergroundPockets() const { return undergroundPockets_; }
     const BlockCatalog &catalog() const { return catalog_; }
+    // Rendering chunks in parallel postpones the shared random draw for heights -4 to -1 (Terrain.STONE_MIX's RANDOM);
+    // the block is computed again, with the draw, when the chunks are finished in Java's order.
+    static inline thread_local bool deferStoneDraws = false;
+    static inline thread_local bool stoneDrawDeferred = false;
+
     Block stoneMix(QPoint point, int y) const {
+        if (deferStoneDraws && y < 0 && y >= -4) {
+            stoneDrawDeferred = true;
+            return Block::Stone;
+        }
         const bool deep = !(y >= 0 || (y >= -4 && y >= -stoneRandom_.nextInt(5)));
         const float x = point.x() / 16.411f, z = point.y() / 16.411f, height = y / 16.411f;
         static const float threshold = perlinThreshold(45);
@@ -1287,6 +1296,9 @@ struct RenderedChunk {
     bool reread = false;
     std::vector<int> diskSections;
     std::size_t diskBlockEntities = 0;
+    // Set by a parallel terrain fill: the blocks still waiting for a Stone Mix draw (column << 16 | index from the bottom).
+    bool filled = false;
+    std::vector<quint32> deferredStone;
 };
 
 void applyAnnotations(RenderedChunk &chunk, const World &world, QPoint origin, const std::array<Block, 16> &wool,
@@ -2792,8 +2804,11 @@ struct SurfaceObjectContext {
     qint64 seed;
 };
 
+// fillOnly renders just the terrain columns and may run on any thread; the chunk is then finished by calling
+// renderChunk again with it as prefilled, in Java's chunk order.
 RenderedChunk renderChunk(const World &world, int chunkX, int chunkZ, const ExportSettings &settings, DimensionKey key,
-                          const SurfacePattern &pattern, const SurfaceObjectContext *surfaceObjects = nullptr) {
+                          const SurfacePattern &pattern, const SurfaceObjectContext *surfaceObjects = nullptr,
+                          bool fillOnly = false, RenderedChunk *prefilled = nullptr) {
     const bool oldHeight = usesOldBuildHeight(settings.edition);
     const int minimumY = key == Overworld && !oldHeight ? MinY : 0;
     RenderedChunk chunk{.firstSection = minimumY / ChunkSize};
@@ -2840,27 +2855,44 @@ RenderedChunk renderChunk(const World &world, int chunkX, int chunkZ, const Expo
         chunk.undergroundTop = lowest / 4 * 4;
     }
 
-    chunk.blocks.resize(lastSection - firstSection + 1);
     auto &terrainSections = chunk.blocks;
-    for (int x = 0; x < ChunkSize; ++x) {
-        for (int z = 0; z < ChunkSize; ++z) {
-            const int column = z * ChunkSize + x;
-            const auto &cell = columns[column];
-            if (!cell.present || hasLayer(cell, Layer::Void)) { continue; }
-            const auto point = origin + QPoint(x, z);
-            const int height = ground[column];
-            const int subsurface = height - topDepth[column];
-            const int top = std::min(maximumY, std::max(height + 1, int(cell.water)));
-            for (int y = minimumY; y <= top; ++y) {
-                auto base = columnBlock(cell, height, y, minimumY, pattern.bottomless());
-                if (base != Block::Bedrock) {
-                    if (y <= subsurface) { base = pattern.subsurface(settings, point, y, height); }
-                    else if (y <= height) { base = pattern.topMaterial(cell, point, y, height, base); }
+    const auto fillBlock = [&](int column, int y) {
+        const auto &cell = columns[column];
+        const auto point = origin + QPoint(column % ChunkSize, column / ChunkSize);
+        const int height = ground[column];
+        const int subsurface = height - topDepth[column];
+        auto base = columnBlock(cell, height, y, minimumY, pattern.bottomless());
+        if (base != Block::Bedrock) {
+            if (y <= subsurface) { base = pattern.subsurface(settings, point, y, height); }
+            else if (y <= height) { base = pattern.topMaterial(cell, point, y, height, base); }
+        }
+        const int index = y - minimumY;
+        terrainSections[index / ChunkSize][(index % ChunkSize) * ColumnCount + column] = separateResources
+            ? base : pattern.resources(cell, base, point, y, subsurface);
+    };
+    if (prefilled && prefilled->filled) {
+        terrainSections = std::move(prefilled->blocks);
+        for (const auto entry : prefilled->deferredStone) { fillBlock(int(entry >> 16), int(entry & 0xffff) + minimumY); }
+    } else {
+        chunk.blocks.resize(lastSection - firstSection + 1);
+        SurfacePattern::deferStoneDraws = fillOnly;
+        for (int x = 0; x < ChunkSize; ++x) {
+            for (int z = 0; z < ChunkSize; ++z) {
+                const int column = z * ChunkSize + x;
+                const auto &cell = columns[column];
+                if (!cell.present || hasLayer(cell, Layer::Void)) { continue; }
+                const int top = std::min(maximumY, std::max(ground[column] + 1, int(cell.water)));
+                for (int y = minimumY; y <= top; ++y) {
+                    SurfacePattern::stoneDrawDeferred = false;
+                    fillBlock(column, y);
+                    if (SurfacePattern::stoneDrawDeferred) { chunk.deferredStone.push_back(quint32(column) << 16 | quint32(y - minimumY)); }
                 }
-                const int index = y - minimumY;
-                terrainSections[index / ChunkSize][(index % ChunkSize) * ColumnCount + column] = separateResources
-                    ? base : pattern.resources(cell, base, point, y, subsurface);
             }
+        }
+        SurfacePattern::deferStoneDraws = false;
+        if (fillOnly) {
+            chunk.filled = true;
+            return chunk;
         }
     }
     if (surfaceObjects) {
@@ -4037,9 +4069,9 @@ static void exportDimension(const World &world, const World *ceiling, const QDir
     if (surfacePlants) { surfaceObjects.emplace(dimensionSeed, nameBasedFormat); }
     std::optional<SurfaceObjectContext> surfaceContext;
     if (surfaceObjects) { surfaceContext.emplace(SurfaceObjectContext{*surfaceObjects, catalog, plantsRandom, dimensionSeed}); }
-    const auto renderTerrain = [&](int x, int z) {
+    const auto renderTerrain = [&](int x, int z, RenderedChunk *prefilled = nullptr) {
         if (selection && !selection->contains(x * ChunkSize, z * ChunkSize)) { return RenderedChunk{}; }
-        auto surface = renderChunk(world, x, z, settings, key, pattern, surfaceContext ? &*surfaceContext : nullptr);
+        auto surface = renderChunk(world, x, z, settings, key, pattern, surfaceContext ? &*surfaceContext : nullptr, false, prefilled);
         if (surface.blocks.empty() && extension) {
             const QPoint position(x * ChunkSize, z * ChunkSize);
             const bool inside = worldTile(x, z);
@@ -4210,6 +4242,12 @@ static void exportDimension(const World &world, const World *ceiling, const QDir
             it = done ? retained.erase(it) : std::next(it);
         }
     };
+    // Custom terrain in noise mode draws from one random generator in chunk order while filling the columns.
+    const bool parallelFill = std::none_of(world.customTerrain.cbegin(), world.customTerrain.cend(), [](const CustomTerrain &terrain) {
+        return terrain.mode == CustomTerrain::Mode::Noise;
+    }) && !(ceiling && std::any_of(ceiling->customTerrain.cbegin(), ceiling->customTerrain.cend(), [](const CustomTerrain &terrain) {
+        return terrain.mode == CustomTerrain::Mode::Noise;
+    }));
     const bool profiling = qEnvironmentVariableIsSet("WP_PROFILE");
     std::map<QString, qint64> phaseNanos;
     QElapsedTimer phaseTimer;
@@ -4234,15 +4272,34 @@ static void exportDimension(const World &world, const World *ceiling, const QDir
             if (annotations) { applyAnnotations(chunk, world, {x * ChunkSize, z * ChunkSize}, annotationWool, catalog); }
         };
         RenderCache cache;
+        RenderCache prefilled;
         const auto render = [&](int x, int z) -> RenderedChunk & {
             auto [it, added] = cache.try_emplace({x, z});
             if (added) {
-                it->second = renderTerrain(x, z);
+                const auto filled = prefilled.find({x, z});
+                it->second = renderTerrain(x, z, filled == prefilled.end() ? nullptr : &filled->second);
+                if (filled != prefilled.end()) { prefilled.erase(filled); }
                 if (!cacheRegion) { addFeatures(it->second, x, z); }
             }
             return it->second;
         };
         phase("render");
+        if (cacheRegion && parallelFill) {
+            // The terrain columns of every chunk are filled on all cores; finishing them below stays in Java's order.
+            std::vector<std::pair<int, int>> fill;
+            for (int x = minX - 1; x <= maxX + 1; ++x) {
+                for (int z = minZ - 1; z <= maxZ + 1; ++z) {
+                    if (!selection || selection->contains(x * ChunkSize, z * ChunkSize)) { fill.emplace_back(x, z); }
+                }
+            }
+            std::vector<RenderedChunk> filled(fill.size());
+            parallelFor(int(fill.size()), [&](int i) {
+                filled[i] = renderChunk(world, fill[i].first, fill[i].second, settings, key, pattern, nullptr, true);
+            });
+            for (std::size_t i = 0; i < fill.size(); ++i) {
+                if (filled[i].filled) { prefilled.emplace(fill[i], std::move(filled[i])); }
+            }
+        }
         if (cacheRegion) {
             // Java's first pass creates chunks column by column (X outer); surface kelp draws from the shared plant random.
             for (int x = minX - 1; x <= maxX + 1; ++x) {
