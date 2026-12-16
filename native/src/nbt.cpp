@@ -187,6 +187,7 @@ private:
 } // namespace
 
 QString javaString(QByteArrayView bytes) { return fromModifiedUtf8(bytes); }
+QByteArray javaBytes(QStringView text) { return modifiedUtf8(text); }
 
 const Tag &Tag::get(const QString &key) const {
     static const Tag empty;

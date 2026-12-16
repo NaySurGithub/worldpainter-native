@@ -1,8 +1,11 @@
 #include "anvil.h"
+#include "java_project.h"
+#include "java_serialization.h"
 #include "legacy_world.h"
 #include "nbt.h"
 
 #include <QCoreApplication>
+#include <QCryptographicHash>
 #include <QDir>
 #include <QFile>
 #include <QTemporaryDir>
@@ -14,6 +17,85 @@ namespace {
 void require(bool condition, const char *description) {
     if (!condition) { throw std::runtime_error(description); }
 }
+
+wp::Project flatJavaProject() {
+    using namespace wp;
+    World world{.name = "Created in C++ 🌍", .seed = 123, .seaLevel = 62, .bounds = {0, 0, 128, 128}, .spawn = {64, 64}};
+    world.cells.fill(Cell{.height = 58, .water = 62, .terrain = Terrain::Stone}, 128 * 128);
+    world.surfaceSettings = SurfaceSettings{.terrainSeed = 123, .coverSteepTerrain = true, .subsurface = Terrain::Stone};
+    world.flatFactoryHeight = 58;
+    world.showOverlays = false;
+    return Project{{{Overworld, world}}};
+}
+
+wp::Project complexJavaProject() {
+    using namespace wp;
+    auto project = flatJavaProject();
+    auto &surface = project.dimensions[Overworld];
+    surface.name = "Painted Java project 🌲";
+    surface.bounds = QRect(-128, 0, 256, 128);
+    surface.cells.fill(Cell{.height = 65, .water = 62, .terrain = Terrain::Stone}, 256 * 128);
+    surface.spawn = {-64, 64};
+    surface.showOverlays = true;
+    surface.overlays = {{"reference-map.png", {-94, 18}, 0.75f, 0.25f, true}};
+    surface.edges = {DimensionEdges::Border::Water, 3, 60, DimensionEdges::Boundary::Bedrock, DimensionEdges::Boundary::Barrier};
+    surface.surfaceSettings->subsurface = Terrain::Deepslate;
+    surface.surfaceSettings->undergroundBiome = Biome::LushCaves;
+    surface.surfaceSettings->resourceMinimum = 2;
+    surface.surfaceSettings->deposits = {{"minecraft:iron_ore", -61, 93, 7, -489L}};
+    surface.cavernSettings = CaveLayerSettings{.minimumY = -48, .maximumY = 44, .minimumIntensity = 3,
+        .mushrooms = CaveLayerSettings::ElevationRange{-24, -16}, .lichen = CaveLayerSettings::ElevationRange{}};
+    surface.frostSettings = FrostSettings{.mode = FrostSettings::Mode::SmoothEverywhere, .everywhere = false, .underTrees = true};
+    auto &changed = surface.at({-68, 51});
+    changed = Cell{.height = 58.25, .water = 70, .terrain = Terrain::Terracotta, .biome = Biome::Badlands,
+        .layers = quint8(quint16(Layer::Lava) | quint16(Layer::Frost) | quint16(Layer::Trees)), .resourceLevel = 13,
+        .cavernLevel = 5, .chasmLevel = 7, .caveLevel = 9, .biomeExplicit = true, .selected = true};
+    for (int z = 32; z < 48; ++z) {
+        for (int x = 48; x < 64; ++x) { surface.at({x, z}).readOnly = true; }
+    }
+    for (int z = 112; z < 128; ++z) {
+        for (int x = 112; x < 128; ++x) {
+            surface.at({x, z}).present = false;
+            surface.at({x, z}).hasHiddenHeightSample = true;
+        }
+    }
+    surface.at({-118, 9}).present = false;
+    surface.at({-118, 9}).hasHiddenHeightSample = true;
+    auto nether = generate(surface.name, QRect(0, 0, 128, 128), 703, 32, Landscape::Flat);
+    nether.surfaceSettings = defaultSurfaceSettings(nether.seed, Nether);
+    nether.flatFactoryHeight = 38;
+    nether.cells.fill(Cell{.height = 38, .water = 32, .terrain = Terrain::Netherrack, .biome = Biome::NetherWastes}, 128 * 128);
+    project.dimensions.insert(Nether, std::move(nether));
+    auto ceiling = project.dimensions.value(Overworld);
+    ceiling.bounds = QRect(-128, 0, 128, 128);
+    ceiling.spawn = {-64, 64};
+    ceiling.cells.fill(Cell{.height = -48, .terrain = Terrain::Stone}, 128 * 128);
+    ceiling.ceilingHeight = 257;
+    ceiling.overlays.clear();
+    project.dimensions.insert(DimensionKey{.inverted = true}, std::move(ceiling));
+    return project;
+}
+
+void checkComplexJavaProject(const QString &path) {
+    using namespace wp;
+    const auto project = complexJavaProject();
+    writeJavaProject(project, path, 1700000000000LL);
+    const auto reopened = readLegacyWorld(path).project();
+    const auto &initial = project.dimensions.value(Overworld);
+    const auto &surface = reopened.dimensions.value(Overworld);
+    require(reopened.dimensions.size() == 3 && surface.name == initial.name && surface.bounds == initial.bounds &&
+        surface.spawn == initial.spawn && surface.overlays == initial.overlays,
+        "New Java project retains name, bounds, spawn, overlays and dimensions");
+    require(surface.at({-68, 51}) == initial.at({-68, 51}) && surface.at({48, 32}).readOnly &&
+        !surface.contains({-118, 9}) && !surface.contains({112, 112}) && surface.contains({-117, 9}),
+        "New Java project retains edited terrain, biome, layer and sparse-column data");
+    require(surface.surfaceSettings == initial.surfaceSettings && surface.frostSettings == initial.frostSettings &&
+        surface.cavernSettings == initial.cavernSettings && surface.edges == initial.edges,
+        "New Java project retains dimension export and cave settings");
+    require(reopened.dimensions.value(Nether).at({55, 60}).terrain == Terrain::Netherrack &&
+        reopened.dimensions.value(DimensionKey{.inverted = true}).ceilingHeight == 257,
+        "New Java project retains Nether materials and inverted dimension settings");
+}
 }
 
 int main(int argc, char **argv) {
@@ -21,6 +103,20 @@ int main(int argc, char **argv) {
     try {
         using namespace wp;
         const auto arguments = app.arguments();
+        if (arguments.size() == 3 && arguments[1] == "--create-complex-world") {
+            checkComplexJavaProject(arguments[2]);
+            return 0;
+        }
+        if (arguments.size() >= 3 && arguments[1] == "--create-reference-world") {
+            writeJavaProject(flatJavaProject(), arguments[2], 1700000000000LL);
+            if (arguments.size() == 4) {
+                QFile created(arguments[2]), reference(arguments[3]);
+                require(created.open(QIODevice::ReadOnly) && reference.open(QIODevice::ReadOnly),
+                        "Could not read the generated and Java reference projects");
+                require(created.readAll() == reference.readAll(), "Native Java project bytes differ from the reference");
+            }
+            return 0;
+        }
         if (arguments.size() == 4 && arguments[1] == "--export-reference-ceiling") {
             const auto imported = readLegacyWorld(arguments[2]).project();
             const DimensionKey roof{.inverted = true};
@@ -218,6 +314,17 @@ int main(int argc, char **argv) {
                 const auto loaded = readLegacyWorld(QDir(QString::fromLocal8Bit(argv[1])).filePath(fixture));
                 require(!loaded.world.cells.isEmpty() && loaded.world.bounds.width() >= 128,
                         "Java WorldPainter fixture import");
+                const auto encoded = nbt::unzip(loaded.sourceBytes, 512 * 1024 * 1024);
+                const auto rewritten = java::write(java::read(encoded));
+                if (rewritten != encoded) {
+                    const auto difference = std::mismatch(encoded.cbegin(), encoded.cend(), rewritten.cbegin(), rewritten.cend());
+                    const auto position = difference.first - encoded.cbegin();
+                    std::cerr << fixture << " differs at byte " << position << " (" << encoded.size() << " versus "
+                              << rewritten.size() << " bytes)\n";
+                    std::cerr << "Java " << encoded.mid(std::max<qsizetype>(0, position - 48), 96).toHex(' ').constData()
+                              << "\nC++ " << rewritten.mid(std::max<qsizetype>(0, position - 48), 96).toHex(' ').constData() << '\n';
+                    throw std::runtime_error("Java object stream round trip");
+                }
                 Document imported;
                 imported.replace(loaded.project());
                 const auto nativePath = dir.filePath("imported.wpnative");
@@ -246,6 +353,13 @@ int main(int argc, char **argv) {
                 }
             }
         }
+        checkComplexJavaProject(dir.filePath("new-project.world"));
+        QFile exactProject(dir.filePath("flat-reference.world"));
+        writeJavaProject(flatJavaProject(), exactProject.fileName(), 1700000000000LL);
+        require(exactProject.open(QIODevice::ReadOnly) &&
+                QCryptographicHash::hash(exactProject.readAll(), QCryptographicHash::Sha256).toHex() ==
+                    "daabca86048a96ededc70fab371292295c468cd7bc20f1ef7bb37f3502481a18",
+                "New flat Java project matches the complete Java reference file");
         if (argc > 2) { exportAnvil(world, QString::fromLocal8Bit(argv[2])); }
         std::cout << "Terrain editing, file workflows, and Java project imports passed.\n";
     } catch (const std::exception &error) {

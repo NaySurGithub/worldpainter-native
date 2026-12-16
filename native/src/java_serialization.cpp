@@ -2,7 +2,10 @@
 #include "nbt.h"
 
 #include <QtEndian>
+#include <algorithm>
+#include <limits>
 #include <stdexcept>
+#include <unordered_map>
 
 namespace wp::java {
 namespace {
@@ -34,6 +37,7 @@ public:
             if (quint8(rest_.front()) == Reset) {
                 take(1);
                 handles_.clear();
+                stream_.resets.push_back(stream_.roots.size());
             } else {
                 stream_.roots.push_back(object(0));
             }
@@ -57,8 +61,7 @@ private:
     QString text() { return text(scalar<quint16>()); }
     Object &allocate(Object::Kind kind) {
         if (stream_.objects.size() >= 500000) { fail("object limit"); }
-        auto &object = *stream_.objects.emplace_back(std::make_unique<Object>());
-        object.kind = kind;
+        auto &object = stream_.create(kind);
         handles_.push_back(&object);
         return object;
     }
@@ -77,9 +80,20 @@ private:
             if (rest_.isEmpty()) { fail("incomplete object annotations"); }
             switch (quint8(rest_.front())) {
                 case End: take(1); return;
-                case Block: take(1); take(scalar<quint8>()); break;
-                case LongBlock: take(1); take(scalar<qint32>()); break;
-                default: owner.children.push_back(object(depth + 1)); break;
+                case Block:
+                    take(1);
+                    owner.annotations.push_back({.block = take(scalar<quint8>()).toByteArray()});
+                    break;
+                case LongBlock:
+                    take(1);
+                    owner.annotations.push_back({.block = take(scalar<qint32>()).toByteArray(), .longBlock = true});
+                    break;
+                default: {
+                    const auto *child = object(depth + 1);
+                    owner.children.push_back(child);
+                    owner.annotations.push_back({.object = child});
+                    break;
+                }
             }
         }
     }
@@ -103,10 +117,26 @@ private:
         }
         if (type->flags & Serializable) {
             for (const auto &field : type->definitions) {
-                if (field.type == 'L' || field.type == '[') { owner.fields[field.name] = object(depth + 1); }
-                else {
-                    owner.scalarOffsets[field.name] = stream_.bytes.size() - rest_.size();
-                    owner.scalars[field.name] = primitive(field.type);
+                bool shadowed = false;
+                for (auto *derived = owner.descriptor; derived && derived != type; derived = derived->descriptor) {
+                    if (std::any_of(derived->definitions.cbegin(), derived->definitions.cend(),
+                                    [&](const Object::Field &other) { return other.name == field.name; })) {
+                        shadowed = true;
+                        break;
+                    }
+                }
+                if (field.type == 'L' || field.type == '[') {
+                    const auto *value = object(depth + 1);
+                    if (shadowed) { owner.shadowFields[&field] = value; }
+                    else { owner.fields[field.name] = value; }
+                } else {
+                    const auto offset = stream_.bytes.size() - rest_.size();
+                    const auto value = primitive(field.type);
+                    if (shadowed) { owner.shadowScalars[&field] = value; }
+                    else {
+                        owner.scalarOffsets[field.name] = offset;
+                        owner.scalars[field.name] = value;
+                    }
                 }
             }
             if (type->flags & WriteMethod) { annotations(owner, depth); }
@@ -121,16 +151,18 @@ private:
             case Reference: return reference();
             case Descriptor: {
                 auto name = text();
-                take(8);
+                const auto version = scalar<quint64>();
                 auto &type = allocate(Object::Kind::Descriptor);
                 type.text = std::move(name);
+                type.serialVersion = version;
                 type.flags = scalar<quint8>();
                 const auto count = scalar<quint16>();
                 if (count > 2048) { fail("class field limit"); }
                 for (int i = 0; i < count; ++i) {
                     const auto kind = scalar<char>();
-                    type.definitions.push_back({kind, text()});
-                    if (kind == 'L' || kind == '[') { object(depth + 1); }
+                    auto name = text();
+                    const auto *signature = kind == 'L' || kind == '[' ? object(depth + 1) : nullptr;
+                    type.definitions.push_back({kind, std::move(name), signature});
                 }
                 annotations(type, depth);
                 type.descriptor = descriptor(depth, true);
@@ -138,9 +170,10 @@ private:
             }
             case Proxy: {
                 auto &type = allocate(Object::Kind::Descriptor);
+                type.proxy = true;
                 const auto count = scalar<qint32>();
                 if (count < 0 || count > 2048) { fail("proxy interface limit"); }
-                for (int i = 0; i < count; ++i) { text(); }
+                for (int i = 0; i < count; ++i) { type.interfaces.push_back(text()); }
                 annotations(type, depth);
                 type.descriptor = descriptor(depth, true);
                 return &type;
@@ -151,6 +184,7 @@ private:
                 const auto count = token == String ? scalar<quint16>() : scalar<qint64>();
                 if (count < 0 || count > 8 * 1024 * 1024) { fail("string limit"); }
                 value.text = text(count);
+                value.longString = token == LongString;
                 return &value;
             }
             case Array: {
@@ -181,6 +215,7 @@ private:
                     const auto *constant = object(depth + 1);
                     if (!constant || constant->kind != Object::Kind::String) { fail("invalid enum constant"); }
                     value.text = constant->text;
+                    value.enumName = constant;
                 } else if (token == Instance) {
                     fields(value, type, depth);
                 }
@@ -193,6 +228,154 @@ private:
     Stream &stream_;
     QByteArrayView rest_;
     std::vector<const Object *> handles_;
+};
+
+class Writer {
+public:
+    QByteArray run(const Stream &stream) {
+        scalar<quint32>(0xaced0005);
+        auto reset = stream.resets.begin();
+        for (std::size_t i = 0; i <= stream.roots.size(); ++i) {
+            while (reset != stream.resets.end() && *reset == i) {
+                scalar<quint8>(Reset);
+                handles_.clear();
+                ++reset;
+            }
+            if (i < stream.roots.size()) { object(stream.roots[i], 0); }
+        }
+        return std::move(bytes_);
+    }
+
+private:
+    template <typename T> void scalar(T value) {
+        char buffer[sizeof(T)];
+        qToBigEndian(value, buffer);
+        bytes_.append(buffer, sizeof(T));
+    }
+
+    void text(QStringView value) {
+        const auto encoded = nbt::javaBytes(value);
+        if (encoded.size() > std::numeric_limits<quint16>::max()) {
+            throw std::runtime_error("A Java serialization name exceeds 65,535 bytes.");
+        }
+        scalar<quint16>(encoded.size());
+        bytes_.append(encoded);
+    }
+
+    void annotations(const Object &owner, int depth) {
+        for (const auto &part : owner.annotations) {
+            if (part.block.isNull()) {
+                object(part.object, depth + 1);
+            } else {
+                if (part.longBlock || part.block.size() > 255) {
+                    scalar<quint8>(LongBlock);
+                    scalar<qint32>(part.block.size());
+                } else {
+                    scalar<quint8>(Block);
+                    scalar<quint8>(part.block.size());
+                }
+                bytes_.append(part.block);
+            }
+        }
+        scalar<quint8>(End);
+    }
+
+    void fields(const Object &owner, const Object *type, int depth) {
+        if (!type) { return; }
+        if (depth > 256) { throw std::runtime_error("Java class hierarchy is too deep."); }
+        fields(owner, type->descriptor, depth + 1);
+        if (type->flags & Externalizable) { annotations(owner, depth); }
+        if (!(type->flags & Serializable)) { return; }
+        for (const auto &field : type->definitions) {
+            const auto shadow = owner.shadowScalars.find(&field);
+            const auto value = shadow == owner.shadowScalars.end() ? owner.number(field.name) : shadow->second;
+            switch (width(field.type)) {
+                case 1: scalar<quint8>(value); break;
+                case 2: scalar<quint16>(value); break;
+                case 4: scalar<quint32>(value); break;
+                case 8: scalar<quint64>(value); break;
+                default: {
+                    const auto shadow = owner.shadowFields.find(&field);
+                    object(shadow == owner.shadowFields.end() ? owner.get(field.name) : shadow->second, depth + 1);
+                    break;
+                }
+            }
+        }
+        if (type->flags & WriteMethod) { annotations(owner, depth); }
+    }
+
+    void registerHandle(const Object *value) {
+        const auto index = handles_.size();
+        handles_.emplace(value, HandleBase + quint32(index));
+    }
+
+    void object(const Object *value, int depth) {
+        if (depth > 256) { throw std::runtime_error("Java object graph is too deep."); }
+        if (!value) { scalar<quint8>(Null); return; }
+        if (const auto handle = handles_.find(value); handle != handles_.end()) {
+            scalar<quint8>(Reference);
+            scalar(handle->second);
+            return;
+        }
+        switch (value->kind) {
+            case Object::Kind::Descriptor:
+                scalar<quint8>(value->proxy ? Proxy : Descriptor);
+                if (value->proxy) {
+                    registerHandle(value);
+                    scalar<qint32>(value->interfaces.size());
+                    for (const auto &interface : value->interfaces) { text(interface); }
+                } else {
+                    text(value->text);
+                    scalar(value->serialVersion);
+                    registerHandle(value);
+                    scalar(value->flags);
+                    scalar<quint16>(value->definitions.size());
+                    for (const auto &field : value->definitions) {
+                        scalar<quint8>(field.type);
+                        text(field.name);
+                        if (field.type == 'L' || field.type == '[') { object(field.signature, depth + 1); }
+                    }
+                }
+                annotations(*value, depth);
+                object(value->descriptor, depth + 1);
+                break;
+            case Object::Kind::String: {
+                const auto encoded = nbt::javaBytes(value->text);
+                const bool longString = value->longString || encoded.size() > std::numeric_limits<quint16>::max();
+                scalar<quint8>(longString ? LongString : String);
+                registerHandle(value);
+                if (longString) { scalar<qint64>(encoded.size()); }
+                else { scalar<quint16>(encoded.size()); }
+                bytes_.append(encoded);
+                break;
+            }
+            case Object::Kind::Array:
+                scalar<quint8>(Array);
+                object(value->descriptor, depth + 1);
+                registerHandle(value);
+                if (const auto elementSize = width(value->descriptor->text[1].toLatin1())) {
+                    const auto data = value->primitiveArray();
+                    scalar<qint32>(data.size() / elementSize);
+                    bytes_.append(data);
+                } else {
+                    scalar<qint32>(value->children.size());
+                    for (auto *child : value->children) { object(child, depth + 1); }
+                }
+                break;
+            case Object::Kind::Class:
+            case Object::Kind::Enum:
+            case Object::Kind::Instance:
+                scalar<quint8>(value->kind == Object::Kind::Class ? Class : value->kind == Object::Kind::Enum ? Enum : Instance);
+                object(value->descriptor, depth + 1);
+                registerHandle(value);
+                if (value->kind == Object::Kind::Enum) { object(value->enumName, depth + 1); }
+                if (value->kind == Object::Kind::Instance) { fields(*value, value->descriptor, depth); }
+                break;
+        }
+    }
+
+    QByteArray bytes_;
+    std::unordered_map<const Object *, quint32> handles_;
 };
 
 } // namespace
@@ -208,10 +391,19 @@ qint64 Object::number(const QString &name, qint64 fallback) const {
 bool Object::is(const QString &className) const {
     return descriptor && descriptor->text == className;
 }
+QByteArrayView Object::primitiveArray() const {
+    return arrayBytes.isNull() ? data : QByteArrayView(arrayBytes);
+}
+Object &Stream::create(Object::Kind kind) {
+    auto &object = *objects.emplace_back(std::make_unique<Object>());
+    object.kind = kind;
+    return object;
+}
 Stream read(QByteArray bytes) {
     Stream stream{.bytes = std::move(bytes)};
     Parser(stream).run();
     return stream;
 }
+QByteArray write(const Stream &stream) { return Writer().run(stream); }
 
 } // namespace wp::java

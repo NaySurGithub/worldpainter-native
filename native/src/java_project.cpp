@@ -1,0 +1,518 @@
+#include "java_project.h"
+#include "java_serialization.h"
+#include "nbt.h"
+
+#include <QDateTime>
+#include <QFile>
+#include <QSaveFile>
+#include <QtEndian>
+#include <algorithm>
+#include <array>
+#include <bit>
+#include <stdexcept>
+
+static void initJavaProjectResource() {
+    Q_INIT_RESOURCE(java_project);
+}
+
+namespace wp {
+namespace {
+using java::Object;
+using Entries = std::vector<std::pair<const Object *, const Object *>>;
+constexpr int TileSize = 128;
+constexpr int TileArea = TileSize * TileSize;
+
+const Object &field(const Object &object, const QString &name) {
+    if (const auto *value = object.get(name)) { return *value; }
+    throw std::runtime_error(QStringLiteral("Missing %1 in the Java project schema.").arg(name).toStdString());
+}
+
+const Object &namedEntry(const Object &map, const QString &name) {
+    for (std::size_t i = 0; i + 1 < map.children.size(); i += 2) {
+        if (map.children[i] && map.children[i]->text == name && map.children[i + 1]) { return *map.children[i + 1]; }
+    }
+    throw std::runtime_error(QStringLiteral("Missing %1 in the Java project schema map.").arg(name).toStdString());
+}
+
+quint32 javaHash(QStringView value) {
+    quint32 hash = 0;
+    for (const auto letter : value) { hash = hash * 31 + letter.unicode(); }
+    return hash;
+}
+
+std::optional<quint32> keyHash(const Object &object) {
+    if (object.kind == Object::Kind::String) { return javaHash(object.text); }
+    if (const auto *id = object.get("id"); id && id->kind == Object::Kind::String) { return javaHash(id->text); }
+    if (object.is("java.awt.Point")) {
+        const auto x = std::bit_cast<quint64>(double(object.number("x")));
+        const auto z = std::bit_cast<quint64>(double(object.number("y")));
+        const auto bits = x ^ (31 * z);
+        return quint32(bits ^ (bits >> 32));
+    }
+    return std::nullopt;
+}
+
+struct TileMask {
+    explicit TileMask(int bitCount) : words(bitCount / 64) {}
+    void set(int bit) { words[bit / 64] |= 1ULL << (bit % 64); used = true; }
+    QByteArray bytes() const {
+        QByteArray result(words.size() * 8, Qt::Uninitialized);
+        for (std::size_t i = 0; i < words.size(); ++i) { qToBigEndian(words[i], result.data() + i * 8); }
+        return result;
+    }
+    std::vector<quint64> words;
+    bool used = false;
+};
+
+class ProjectWriter {
+public:
+    ProjectWriter(QByteArray schema, qint64 time) : schema_(java::read(std::move(schema))), time_(time) {
+        if (schema_.roots.size() != 3 || !schema_.roots[0] || !schema_.roots[1] || !schema_.roots[2]) {
+            throw std::runtime_error("Invalid Java project schema.");
+        }
+        metadata_ = schema_.roots[0];
+        world_ = schema_.roots[1];
+        types_ = schema_.roots[2];
+        dimension_ = field(*world_, "dimensionsByAnchor").children.at(1);
+        tallTile_ = field(*dimension_, "tiles").children.at(1);
+    }
+
+    QByteArray write(const Project &project) {
+        const auto surface = project.dimensions.constFind(Overworld);
+        if (surface == project.dimensions.cend() || !surface->contains(surface->spawn)) {
+            throw std::runtime_error("A Java project needs an Overworld with spawn on an existing terrain column.");
+        }
+        auto &root = clone(*world_);
+        const auto &title = string(surface->name);
+        root.fields["name"] = &title;
+        root.fields["spawnPoint"] = &point(surface->spawn);
+        const auto &dimensionMap = field(*world_, "dimensionsByAnchor");
+        Entries dimensions;
+        JavaRandom identities(qint64(quint64(surface->seed) ^ javaHash(surface->name)));
+        for (auto it = project.dimensions.cbegin(); it != project.dimensions.cend(); ++it) {
+            const auto &dimension = makeDimension(it.key(), it.value(), root, identities);
+            dimensions.emplace_back(dimension.get("anchor"), &dimension);
+        }
+        root.fields["dimensionsByAnchor"] = &hashMap(dimensionMap, std::move(dimensions));
+        root.fields["spawnPointDimension"] = nullptr;
+
+        auto &date = clone(namedEntry(*metadata_, "org.pepsoft.worldpainter.timestamp"));
+        QByteArray timestamp(8, Qt::Uninitialized);
+        qToBigEndian(time_, timestamp.data());
+        date.annotations = {{.block = std::move(timestamp)}};
+        auto &metadata = clone(*metadata_);
+        for (std::size_t i = 1; i < metadata.annotations.size(); i += 2) {
+            if (i + 1 == metadata.annotations.size()) { break; }
+            const auto &key = metadata.annotations[i].object->text;
+            if (key == "name") { metadata.annotations[i + 1].object = &title; }
+            if (key == "org.pepsoft.worldpainter.timestamp") { metadata.annotations[i + 1].object = &date; }
+        }
+        schema_.roots = {&metadata, &root};
+        return java::write(schema_);
+    }
+
+private:
+    Object &clone(const Object &prototype) {
+        auto &value = schema_.create(prototype.kind);
+        value = prototype;
+        return value;
+    }
+
+    const Object &type(const QString &name) const { return namedEntry(*types_, name); }
+
+    const Object &constant(const QString &typeName, const QString &name) const {
+        for (const auto *value : type(typeName).children) {
+            if (value && value->text == name) { return *value; }
+        }
+        throw std::runtime_error(QStringLiteral("Unsupported Java %1 value %2.").arg(typeName, name).toStdString());
+    }
+
+    const Object &layer(const QString &name) const {
+        for (const auto *value : type("layerKeys").children) {
+            if (value->descriptor->text.section('.', -1) == name) { return *value; }
+        }
+        throw std::runtime_error(QStringLiteral("Unsupported Java layer %1.").arg(name).toStdString());
+    }
+
+    Object &string(QString text) {
+        auto &value = schema_.create(Object::Kind::String);
+        value.text = std::move(text);
+        return value;
+    }
+
+    Object &point(QPoint location) {
+        auto &value = clone(field(*world_, "spawnPoint"));
+        value.scalars["x"] = location.x();
+        value.scalars["y"] = location.y();
+        return value;
+    }
+
+    Object &array(const Object &prototype, QByteArray bytes) {
+        auto &value = schema_.create(Object::Kind::Array);
+        value.descriptor = prototype.descriptor;
+        value.arrayBytes = std::move(bytes);
+        return value;
+    }
+
+    Object &hashMap(const Object &prototype, Entries entries) {
+        auto &value = clone(prototype);
+        const auto count = quint32(entries.size());
+        const auto capacity = std::max(16u, std::bit_ceil((count * 4 + 2) / 3));
+        value.scalars["threshold"] = count ? capacity * 3 / 4 : prototype.number("threshold");
+        if (std::all_of(entries.begin(), entries.end(), [](const auto &entry) { return keyHash(*entry.first).has_value(); })) {
+            const auto bucket = [capacity](const Object *key) {
+                const auto hash = keyHash(*key).value();
+                return (hash ^ (hash >> 16)) & (capacity - 1);
+            };
+            std::stable_sort(entries.begin(), entries.end(), [&](const auto &left, const auto &right) {
+                return bucket(left.first) < bucket(right.first);
+            });
+        }
+        QByteArray header(8, Qt::Uninitialized);
+        qToBigEndian(capacity, header.data());
+        qToBigEndian(count, header.data() + 4);
+        value.annotations = {{.block = std::move(header)}};
+        for (const auto &[key, item] : entries) {
+            value.annotations.push_back({.object = key});
+            value.annotations.push_back({.object = item});
+        }
+        return value;
+    }
+
+    Object &list(const Object &prototype, const std::vector<const Object *> &items) {
+        auto &value = clone(prototype);
+        value.scalars["size"] = items.size();
+        QByteArray header(4, Qt::Uninitialized);
+        qToBigEndian<quint32>(items.size(), header.data());
+        value.annotations = {{.block = std::move(header)}};
+        for (const auto *item : items) { value.annotations.push_back({.object = item}); }
+        return value;
+    }
+
+    Object &bitset(const TileMask &mask) {
+        auto &value = clone(type("bitBuffer"));
+        value.fields["bits"] = &array(field(value, "bits"), mask.bytes());
+        return value;
+    }
+
+    Object *tile(const World &world, int tileX, int tileZ, int minimum, int maximum) {
+        const QPoint origin(tileX * TileSize, tileZ * TileSize);
+        const QRect bounds(origin, QSize(TileSize, TileSize));
+        const auto overlap = bounds.intersected(world.bounds);
+        if (overlap.isEmpty()) { return nullptr; }
+        const bool tall = maximum - minimum > 256;
+        const auto &prototype = tall ? *tallTile_ : type("shortTile");
+        const char *heightsField = tall ? "tallHeightMap" : "heightMap";
+        const char *watersField = tall ? "tallWaterLevel" : "waterLevel";
+        QByteArray heights(TileArea * (tall ? 4 : 2), 0);
+        QByteArray waters(TileArea * (tall ? 2 : 1), 0);
+        QByteArray terrain(TileArea, char(JavaTerrainIds[int(Terrain::Stone)]));
+        QByteArray biomes(TileArea, char(255));
+        std::array<QByteArray, 5> intensities;
+        std::array<bool, 5> anyIntensity{};
+        for (auto &values : intensities) { values = QByteArray(TileArea / 2, 0); }
+        bool anyBiome = false, anyPresent = false, anyHidden = false;
+        TileMask voids(TileArea), lava(TileArea), frost(TileArea), selected(TileArea), absentBlocks(TileArea);
+        TileMask absentChunks(64), protectedChunks(64);
+        std::array<int, 64> presentPerChunk{};
+        for (int i = 0; i < TileArea; ++i) {
+            const int x = i % TileSize, z = i / TileSize;
+            const QPoint position = origin + QPoint(x, z);
+            const int chunk = z / 16 * 8 + x / 16;
+            const auto *cell = world.bounds.contains(position) ? &world.at(position) : nullptr;
+            if (!cell || !cell->present) {
+                absentBlocks.set(i);
+                voids.set(i);
+                if (!cell || !cell->hasHiddenHeightSample) { continue; }
+                anyHidden = true;
+            }
+            const qint64 raw = qint64(cell->rawHeight()) + qint64(MinY - minimum) * 256;
+            if (raw < (tall ? std::numeric_limits<qint32>::min() : 0) ||
+                raw > (tall ? std::numeric_limits<qint32>::max() : 65535)) {
+                throw std::runtime_error("A terrain height cannot be stored at this Java dimension's build height.");
+            }
+            if (tall) { qToBigEndian<qint32>(raw, heights.data() + i * 4); }
+            else { qToBigEndian<quint16>(raw, heights.data() + i * 2); }
+            if (!cell->present) { continue; }
+            if (hasLayer(*cell, Layer::Snow) || hasLayer(*cell, Layer::Sand)) {
+                throw std::runtime_error("Save this project as .wpnative to preserve the Snow cover and Sand cover layers.");
+            }
+            anyPresent = true;
+            ++presentPerChunk[chunk];
+            const int water = std::clamp(int(cell->water), minimum, maximum - 1) - minimum;
+            if (tall) { qToBigEndian<quint16>(water, waters.data() + i * 2); }
+            else { waters[i] = char(water); }
+            terrain[i] = char(JavaTerrainIds[int(cell->terrain)]);
+            if (cell->biomeExplicit) {
+                biomes[i] = char(JavaBiomeIds[int(cell->biome)]);
+                anyBiome = true;
+            }
+            if (hasLayer(*cell, Layer::Void)) { voids.set(i); }
+            if (hasLayer(*cell, Layer::Lava)) { lava.set(i); }
+            if (hasLayer(*cell, Layer::Frost)) { frost.set(i); }
+            if (cell->selected) { selected.set(i); }
+            if (cell->readOnly) { protectedChunks.set(chunk); }
+            const std::array<quint8, 5> values{quint8(hasLayer(*cell, Layer::Trees) ? 15 : 0), cell->resourceLevel,
+                cell->cavernLevel, cell->chasmLevel, cell->caveLevel};
+            for (int l = 0; l < int(values.size()); ++l) {
+                if (values[l] == 0) { continue; }
+                anyIntensity[l] = true;
+                auto &packed = intensities[l].data()[i / 2];
+                packed = char(quint8(packed) | (values[l] << ((i % 2) * 4)));
+            }
+        }
+        if (!anyPresent && !anyHidden) { return nullptr; }
+        for (int chunk = 0; chunk < 64; ++chunk) {
+            if (presentPerChunk[chunk] == 0) { absentChunks.set(chunk); }
+        }
+        auto &value = clone(prototype);
+        value.scalars["x"] = tileX;
+        value.scalars["y"] = tileZ;
+        value.fields[heightsField] = &array(field(prototype, heightsField), std::move(heights));
+        value.fields[watersField] = &array(field(prototype, watersField), std::move(waters));
+        const auto &byteArray = field(prototype, "terrain");
+        value.fields["terrain"] = &array(byteArray, std::move(terrain));
+
+        Entries bitLayers;
+        for (const auto &[name, mask] : {std::pair{"Void", &voids}, {"FloodWithLava", &lava}, {"Frost", &frost},
+             {"SelectionBlock", &selected}, {"ReadOnly", &protectedChunks}, {"NotPresent", &absentChunks},
+             {"NotPresentBlock", &absentBlocks}}) {
+            if (mask->used) { bitLayers.emplace_back(&layer(QLatin1String(name)), &bitset(*mask)); }
+        }
+        value.fields["bitLayerData"] = &hashMap(field(prototype, "bitLayerData"), std::move(bitLayers));
+        Entries otherLayers;
+        if (anyBiome) { otherLayers.emplace_back(&layer("Biome"), &array(byteArray, std::move(biomes))); }
+        static constexpr const char *names[]{"DeciduousForest", "Resources", "Caverns", "Chasms", "Caves"};
+        for (int l = 0; l < int(anyIntensity.size()); ++l) {
+            if (anyIntensity[l]) { otherLayers.emplace_back(&layer(QLatin1String(names[l])), &array(byteArray, std::move(intensities[l]))); }
+        }
+        value.fields["layerData"] = &hashMap(field(prototype, "layerData"), std::move(otherLayers));
+        return &value;
+    }
+
+    const Object *resourceSettings(const SurfaceSettings &settings) {
+        if (settings.deposits.isEmpty() && settings.resourceMinimum == 0) { return nullptr; }
+        const auto &prototype = namedEntryByLayer(field(*dimension_, "layerSettings"), "Resources");
+        auto &value = clone(prototype);
+        const auto &deposits = field(prototype, "settings");
+        const auto &depositPrototype = *deposits.children.at(1);
+        Entries entries;
+        for (const auto &deposit : settings.deposits) {
+            const Object *material = nullptr;
+            for (const auto *candidate : type("materials").children) {
+                const auto *identity = candidate->get("identity");
+                const auto *name = identity ? identity->get("name") : candidate->get("name");
+                if (name && name->text == deposit.material) { material = candidate; break; }
+            }
+            if (!material) {
+                throw std::runtime_error(QStringLiteral("The Java writer has no resource material definition for %1.")
+                    .arg(deposit.material).toStdString());
+            }
+            auto &item = clone(depositPrototype);
+            item.fields["material"] = material;
+            item.scalars["minLevel"] = deposit.minY;
+            item.scalars["maxLevel"] = deposit.maxY;
+            item.scalars["chance"] = deposit.chance;
+            item.scalars["seedOffset"] = deposit.seedOffset;
+            entries.emplace_back(material, &item);
+        }
+        value.scalars["minimumLevel"] = settings.resourceMinimum;
+        value.fields["settings"] = &hashMap(deposits, std::move(entries));
+        return &value;
+    }
+
+    const Object &namedEntryByLayer(const Object &map, const QString &name) const {
+        for (std::size_t i = 0; i + 1 < map.children.size(); i += 2) {
+            if (map.children[i] && map.children[i]->descriptor->text.section('.', -1) == name) {
+                return *map.children[i + 1];
+            }
+        }
+        throw std::runtime_error("Missing export settings from the Java project schema.");
+    }
+
+    Object &caveSettings(const QString &name, const CaveLayerSettings &settings) {
+        auto &result = clone(type(name + "Settings"));
+        result.scalars["floodWithLava"] = settings.floodWithLava;
+        result.scalars["surfaceBreaking"] = settings.surfaceBreaking;
+        result.scalars["leaveWater"] = settings.leaveWater;
+        if (result.scalars.contains("glassCeiling")) { result.scalars["glassCeiling"] = settings.glassCeiling; }
+        result.scalars["minimumLevel"] = settings.minimumY;
+        result.scalars["maximumLevel"] = settings.maximumY;
+        result.scalars["waterLevel"] = settings.waterLevel;
+        result.scalars[name + "EverywhereLevel"] = settings.minimumIntensity;
+        auto &decoration = clone(type("decorationSettings"));
+        const auto &enabled = field(decoration, "enabledDecorations");
+        Entries entries;
+        for (std::size_t i = 0; i < enabled.children.size(); i += 2) {
+            const auto *key = enabled.children[i];
+            const auto &range = key->text == "BROWN_MUSHROOM" ? settings.mushrooms : settings.lichen;
+            if (!range) { continue; }
+            const Object *value = nullptr;
+            if (*range != CaveLayerSettings::ElevationRange{}) {
+                QByteArray encoded(8, Qt::Uninitialized);
+                qToBigEndian<qint32>(range->bottom, encoded.data());
+                qToBigEndian<qint32>(range->top, encoded.data() + 4);
+                value = &array(type("decorationRange"), std::move(encoded));
+            }
+            entries.emplace_back(key, value);
+        }
+        decoration.fields["enabledDecorations"] = &hashMap(enabled, std::move(entries));
+        result.fields["decorationSettings"] = &decoration;
+        return result;
+    }
+
+    Object &makeDimension(DimensionKey key, const World &world, const Object &root, JavaRandom &identities) {
+        if (key.id < Overworld.id || key.id > End.id || world.bounds.isEmpty() ||
+            world.bounds.width() > MaxExtent || world.bounds.height() > MaxExtent ||
+            world.cells.size() != qsizetype(world.bounds.width()) * world.bounds.height()) {
+            throw std::runtime_error("The Java project contains an unsupported dimension or invalid terrain bounds.");
+        }
+        const int minimum = key.id == Overworld.id ? MinY : 0;
+        const int maximum = key.id == Overworld.id ? MaxY + 1 : 256;
+        const auto settings = world.surfaceSettings.value_or(SurfaceSettings{.terrainSeed = world.seed});
+        auto &dimension = clone(*dimension_);
+        dimension.fields["world"] = &root;
+        dimension.fields["name"] = key == Overworld ? dimension_->get("name") : &string(dimensionName(key));
+        dimension.scalars["seed"] = settings.terrainSeed;
+        dimension.scalars["minecraftSeed"] = world.seed;
+        dimension.scalars["minHeight"] = minimum;
+        dimension.scalars["maxHeight"] = maximum;
+        dimension.scalars["ceilingHeight"] = world.ceilingHeight.value_or(maximum);
+        dimension.scalars["scale"] = std::bit_cast<quint32>(key.role == DimensionKey::Role::Master ? 16.0f : 1.0f);
+        dimension.scalars["topLayerMinDepth"] = settings.minimumTopDepth;
+        dimension.scalars["topLayerVariation"] = settings.topDepthVariation;
+        dimension.scalars["coverSteepTerrain"] = settings.coverSteepTerrain;
+        dimension.scalars["bottomless"] = settings.bottomless;
+        if (settings.undergroundBiome) {
+            auto &id = clone(type("integer"));
+            id.scalars["value"] = JavaBiomeIds[int(*settings.undergroundBiome)];
+            dimension.fields["undergroundBiome"] = &id;
+        }
+        static constexpr const char *terrainNames[]{"GRASS", "SAND", "STONE", "DIRT", "GRAVEL", "SNOW",
+            "HARDENED_CLAY", "DEEPSLATE", "MUD", "BEACHES", "COARSE_DIRT", "STONE_MIX", "NETHERRACK", "END_STONE", "SANDSTONE"};
+        dimension.fields["subsurfaceMaterial"] = &constant("terrain", QLatin1String(terrainNames[int(settings.subsurface.value_or(Terrain::Stone))]));
+        auto &id = clone(field(*dimension_, "id"));
+        id.scalars["mostSigBits"] = qint64((quint64(identities.nextLong()) & 0xffffffffffff0fffULL) | 0x4000);
+        id.scalars["leastSigBits"] = qint64((quint64(identities.nextLong()) & 0x3fffffffffffffffULL) | 0x8000000000000000ULL);
+        dimension.fields["id"] = &id;
+        auto &anchor = clone(field(*dimension_, "anchor"));
+        static constexpr const char *roles[]{"DETAIL", "MASTER", "CAVE_FLOOR", "FLOATING_FLOOR"};
+        anchor.fields["role"] = &constant("roles", QLatin1String(roles[int(key.role)]));
+        anchor.scalars["dim"] = key.id;
+        anchor.scalars["id"] = key.layer;
+        anchor.scalars["invert"] = key.inverted;
+        dimension.fields["anchor"] = &anchor;
+
+        if (key.role == DimensionKey::Role::Detail) {
+            const auto *generator = key.id == Nether.id ? &type("netherGenerator") :
+                key.id == End.id ? &type("endGenerator") : dimension_->get("generator");
+            auto &value = clone(*generator);
+            value.scalars["seed"] = world.seed;
+            dimension.fields["generator"] = &value;
+        } else {
+            dimension.fields["generator"] = nullptr;
+        }
+        const auto &factoryPrototype = key.id == Overworld.id ?
+            (world.flatFactoryHeight ? field(*dimension_, "tileFactory") : type("noiseFactory")) : type("shortFactory");
+        auto &factory = clone(factoryPrototype);
+        factory.scalars["seed"] = settings.terrainSeed;
+        auto &theme = clone(field(factoryPrototype, "theme"));
+        theme.scalars["waterHeight"] = std::clamp(world.seaLevel, minimum, maximum - 1);
+        factory.fields["theme"] = &theme;
+        if (world.flatFactoryHeight || key.id != Overworld.id) {
+            auto &height = clone(field(factoryPrototype, "heightMap"));
+            height.scalars["dHeight"] = std::bit_cast<qint64>(double(world.flatFactoryHeight.value_or(58)));
+            factory.fields["heightMap"] = &height;
+        }
+        dimension.fields["tileFactory"] = &factory;
+
+        static constexpr const char *borders[]{"", "VOID", "WATER", "LAVA", "BARRIER", "ENDLESS_VOID", "ENDLESS_WATER",
+                                                "ENDLESS_LAVA", "ENDLESS_BARRIER"};
+        const auto wall = [&](DimensionEdges::Boundary kind) -> const Object * {
+            if (kind == DimensionEdges::Boundary::None) { return nullptr; }
+            return &constant("walls", kind == DimensionEdges::Boundary::Bedrock ? "BEDROCK" : "BARIER");
+        };
+        dimension.fields["border"] = world.edges.border == DimensionEdges::Border::None ? nullptr :
+            &constant("borders", QLatin1String(borders[int(world.edges.border)]));
+        dimension.scalars["borderLevel"] = world.edges.level;
+        dimension.scalars["borderSize"] = world.edges.width;
+        dimension.fields["wallType"] = wall(world.edges.wall);
+        dimension.fields["roofType"] = wall(world.edges.roof);
+        dimension.scalars["overlayEnabled"] = world.showOverlays;
+        std::vector<const Object *> overlays;
+        for (const auto &overlay : world.overlays) {
+            auto &entry = clone(type("overlay"));
+            auto &file = clone(field(entry, "file"));
+            file.fields["path"] = &string(overlay.path);
+            entry.fields["file"] = &file;
+            entry.scalars["enabled"] = overlay.visible;
+            entry.scalars["offsetX"] = overlay.origin.x();
+            entry.scalars["offsetY"] = overlay.origin.y();
+            entry.scalars["scale"] = std::bit_cast<quint32>(overlay.scale);
+            entry.scalars["transparency"] = std::bit_cast<quint32>(1.0f - overlay.opacity);
+            overlays.push_back(&entry);
+        }
+        dimension.fields["overlays"] = &list(type("overlays"), overlays);
+
+        Entries layerSettings;
+        if (const auto *resources = resourceSettings(settings)) { layerSettings.emplace_back(&layer("Resources"), resources); }
+        for (const auto &[name, caves] : {std::pair{"caverns", &world.cavernSettings}, {"chasms", &world.chasmSettings}, {"caves", &world.caveSettings}}) {
+            if (!*caves) { continue; }
+            auto layerName = QString::fromLatin1(name);
+            layerName[0] = layerName.front().toUpper();
+            layerSettings.emplace_back(&layer(layerName), &caveSettings(QLatin1String(name), caves->value()));
+        }
+        if (world.frostSettings) {
+            auto &frost = clone(type("frostSettings"));
+            frost.scalars["mode"] = int(world.frostSettings->mode);
+            frost.scalars["frostEverywhere"] = world.frostSettings->everywhere;
+            frost.scalars["snowUnderTrees"] = world.frostSettings->underTrees;
+            layerSettings.emplace_back(&layer("Frost"), &frost);
+        }
+        dimension.fields["layerSettings"] = &hashMap(field(*dimension_, "layerSettings"), std::move(layerSettings));
+
+        Entries tiles;
+        QRect tileBounds;
+        for (int z = world.bounds.top() >> 7; z <= world.bounds.bottom() >> 7; ++z) {
+            for (int x = world.bounds.left() >> 7; x <= world.bounds.right() >> 7; ++x) {
+                if (const auto *value = tile(world, x, z, minimum, maximum)) {
+                    tiles.emplace_back(&point({x, z}), value);
+                    tileBounds |= QRect(x, z, 1, 1);
+                }
+            }
+        }
+        if (tiles.empty()) { throw std::runtime_error("A Java dimension must contain at least one tile."); }
+        dimension.scalars["lowestX"] = tileBounds.left();
+        dimension.scalars["highestX"] = tileBounds.right();
+        dimension.scalars["lowestY"] = tileBounds.top();
+        dimension.scalars["highestY"] = tileBounds.bottom();
+        dimension.fields["tiles"] = &hashMap(field(*dimension_, "tiles"), std::move(tiles));
+        return dimension;
+    }
+
+    java::Stream schema_;
+    qint64 time_;
+    const Object *metadata_ = nullptr;
+    const Object *world_ = nullptr;
+    const Object *types_ = nullptr;
+    const Object *dimension_ = nullptr;
+    const Object *tallTile_ = nullptr;
+};
+
+} // namespace
+
+void writeJavaProject(const Project &project, const QString &path, std::optional<qint64> clockMillis) {
+    static const auto schema = [] {
+        initJavaProjectResource();
+        QFile file(":/worldpainter/java-project-schema.gz");
+        if (!file.open(QIODevice::ReadOnly)) { throw std::runtime_error("The Java project schema is unavailable."); }
+        return nbt::unzip(file.readAll(), 4 * 1024 * 1024);
+    }();
+    const auto bytes = nbt::zip(ProjectWriter(schema, clockMillis.value_or(QDateTime::currentMSecsSinceEpoch())).write(project), true);
+    QSaveFile file(path);
+    if (!file.open(QIODevice::WriteOnly) || file.write(bytes) != bytes.size() || !file.commit()) {
+        throw std::runtime_error(file.errorString().toStdString());
+    }
+}
+
+} // namespace wp

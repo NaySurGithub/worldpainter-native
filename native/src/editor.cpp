@@ -1,6 +1,7 @@
 #include "editor.h"
 #include "anvil.h"
 #include "height_map.h"
+#include "java_project.h"
 #include "legacy_world.h"
 #include "mcp_window.h"
 #include "relief_view.h"
@@ -505,8 +506,7 @@ void Editor::buildMenus() {
     file->addAction("Open project…", QKeySequence::Open, this, &Editor::chooseOpen);
     file->addAction("Save", QKeySequence::Save, this, [this] { save(); });
     file->addAction("Save as…", QKeySequence::SaveAs, this, [this] { save(true); });
-    legacySave_ = file->addAction("Save Java WorldPainter copy…", this, &Editor::saveLegacy);
-    legacySave_->setEnabled(false);
+    legacySave_ = file->addAction("Save as Java WorldPainter project…", this, &Editor::saveLegacy);
     file->addSeparator();
     file->addAction("Import height map…", this, &Editor::importHeight);
     file->addAction("Import Minecraft world…", this, &Editor::importMinecraft);
@@ -576,7 +576,7 @@ void Editor::adopt(World world, QString path) {
 void Editor::adopt(Project project, QString path) {
     projectPath_ = std::move(path);
     document_.replace(std::move(project));
-    legacySave_->setEnabled(document_.hasLegacySource());
+    legacySave_->setText(document_.hasLegacySource() ? "Save Java WorldPainter copy…" : "Save as Java WorldPainter project…");
     canvas_->setFocus();
 }
 
@@ -707,9 +707,9 @@ bool Editor::save(bool choosePath) {
 }
 
 void Editor::saveLegacy() {
-    if (busy_ || !document_.hasLegacySource()) { return; }
+    if (busy_) { return; }
     document_.endStroke();
-    QFileDialog dialog(this, "Save Java WorldPainter copy");
+    QFileDialog dialog(this, document_.hasLegacySource() ? "Save Java WorldPainter copy" : "Save as Java WorldPainter project");
     dialog.setAcceptMode(QFileDialog::AcceptSave);
     dialog.setNameFilter("Java WorldPainter project (*.world)");
     dialog.setDefaultSuffix("world");
@@ -718,8 +718,9 @@ void Editor::saveLegacy() {
     const auto path = dialog.selectedFiles().first();
     const auto project = document_.project();
     runTask("Writing Java WorldPainter project", [project, path](const Progress &) {
-        writeLegacyCopy(project.legacySource, project, path);
-        return Result{std::nullopt, QStringLiteral("Java WorldPainter copy saved to\n%1").arg(path), true};
+        if (project.legacySource.isEmpty()) { writeJavaProject(project, path); }
+        else { writeLegacyCopy(project.legacySource, project, path); }
+        return Result{std::nullopt, QStringLiteral("Java WorldPainter project saved to\n%1").arg(path), true};
     }, false);
 }
 

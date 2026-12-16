@@ -42,6 +42,7 @@ Tag list(Type type, Tag::List children = {});
 Tag longArray(QVector<qint64> values);
 Tag intArray(QVector<qint32> values);
 QString javaString(QByteArrayView bytes);
+QByteArray javaBytes(QStringView text);
 QByteArray write(const Tag &root);
 Tag read(QByteArrayView data);
 QByteArray zip(QByteArrayView data, bool gzip = false, int compression = -1);

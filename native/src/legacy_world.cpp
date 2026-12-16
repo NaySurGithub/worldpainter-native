@@ -1,4 +1,5 @@
 #include "legacy_world.h"
+#include "java_project.h"
 #include "java_serialization.h"
 #include "nbt.h"
 
@@ -121,7 +122,7 @@ QByteArrayView array(const Object &tile, const QString &name) {
 
 struct Masks {
     QByteArrayView lava, frost, empty, absent, biomes, resources, caverns, chasms, caves;
-    QByteArrayView selectedBlocks, selectedChunks, readOnly;
+    QByteArrayView selectedBlocks, selectedChunks, readOnly, absentBlocks;
     std::vector<QByteArrayView> forests;
 };
 
@@ -140,6 +141,7 @@ Masks layers(const Object &tile, bool &converted) {
             else if (layer == "Frost") { masks.frost = array(*value, "bits"); }
             else if (layer == "Void") { masks.empty = array(*value, "bits"); }
             else if (layer == "NotPresent") { masks.absent = array(*value, "bits"); }
+            else if (layer == "NotPresentBlock") { masks.absentBlocks = array(*value, "bits"); }
             else if (layer == "SelectionBlock") { masks.selectedBlocks = array(*value, "bits"); }
             else if (layer == "SelectionChunk") { masks.selectedChunks = array(*value, "bits"); }
             else if (layer == "ReadOnly") { masks.readOnly = array(*value, "bits"); }
@@ -182,7 +184,7 @@ static SurfaceSettings surfaceSettings(const Object &dimension) {
     }
     if (const auto *terrain = dimension.get("subsurfaceMaterial")) {
         static constexpr const char *names[]{"GRASS", "SAND", "STONE", "DIRT", "GRAVEL", "SNOW",
-            "HARDENED_CLAY", "DEEPSLATE", "MUD", "", "COARSE_DIRT", "STONE_MIX", "NETHERRACK", "END_STONE", "SANDSTONE"};
+            "HARDENED_CLAY", "DEEPSLATE", "MUD", "BEACHES", "COARSE_DIRT", "STONE_MIX", "NETHERRACK", "END_STONE", "SANDSTONE"};
         static_assert(std::size(names) == int(Terrain::Count));
         for (int i = 0; i < int(std::size(names)); ++i) {
             if (*names[i] && terrain->text == QLatin1String(names[i])) { settings.subsurface = Terrain(i); break; }
@@ -376,7 +378,7 @@ static LegacyImport decode(const Surface &surface) {
             cell.setRawHeight(qint32(std::clamp<qint64>(rebased, std::numeric_limits<qint32>::min(),
                                                        std::numeric_limits<qint32>::max() - 1)));
             const int chunk = ((i / TileSize) / 16) * 8 + ((i % TileSize) / 16);
-            cell.present = !bit(masks.absent, chunk);
+            cell.present = !bit(masks.absent, chunk) && !bit(masks.absentBlocks, i);
             cell.selected = bit(masks.selectedBlocks, i) || bit(masks.selectedChunks, chunk);
             cell.readOnly = bit(masks.readOnly, chunk);
             cell.hasHiddenHeightSample = !cell.present;
@@ -529,13 +531,11 @@ void writeLegacyCopy(QByteArrayView source, const Project &project, const QStrin
                     else { *offsetOf(waters, "Missing Java water buffer.", i, 1) = char(raw); }
                 }
                 if (old.terrain != edited.terrain) {
-                    static constexpr quint8 JavaTerrain[]{0, 2, 4, 1, 10, 9, 52, 150, 158, 21, 49, 75, 14, 28, 3};
-                    *offsetOf(materials, "Missing Java terrain buffer.", i, 1) = char(JavaTerrain[int(edited.terrain)]);
+                    *offsetOf(materials, "Missing Java terrain buffer.", i, 1) = char(JavaTerrainIds[int(edited.terrain)]);
                 }
                 if (old.biome != edited.biome || old.biomeExplicit != edited.biomeExplicit) {
-                    static constexpr quint8 JavaBiome[]{1, 4, 2, 0, 12, 5, 37, 21, 6, 8, 9, 7, 10, 11, 24, 30, 127, 174, 175};
                     *offsetOf(masks.biomes, "The Java project has no writable biome array for an edited tile.", i, 1) =
-                        char(edited.biomeExplicit || edited.biome != Biome::Plains ? JavaBiome[int(edited.biome)] : 255);
+                        char(edited.biomeExplicit || edited.biome != Biome::Plains ? JavaBiomeIds[int(edited.biome)] : 255);
                 }
                 const auto patchNibble = [&](quint8 before, quint8 after, QByteArrayView mask, const char *description) {
                     if (before == after) { return; }

@@ -1,0 +1,163 @@
+import java.awt.Point;
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
+import java.io.ObjectOutputStream;
+import java.util.ArrayList;
+import java.util.BitSet;
+import java.util.Date;
+import java.util.HashMap;
+import java.util.Map;
+import java.util.Random;
+import java.util.UUID;
+import java.util.zip.GZIPOutputStream;
+import org.pepsoft.minecraft.Direction;
+import org.pepsoft.minecraft.Material;
+import org.pepsoft.minecraft.SeededGenerator;
+import org.pepsoft.worldpainter.Configuration;
+import org.pepsoft.worldpainter.DefaultPlugin;
+import org.pepsoft.worldpainter.Dimension;
+import org.pepsoft.worldpainter.Generator;
+import org.pepsoft.worldpainter.Overlay;
+import org.pepsoft.worldpainter.Terrain;
+import org.pepsoft.worldpainter.TileFactoryFactory;
+import org.pepsoft.worldpainter.World2;
+import org.pepsoft.worldpainter.WorldIO;
+import org.pepsoft.worldpainter.layers.Biome;
+import org.pepsoft.worldpainter.layers.Caverns;
+import org.pepsoft.worldpainter.layers.Caves;
+import org.pepsoft.worldpainter.layers.Chasms;
+import org.pepsoft.worldpainter.layers.DeciduousForest;
+import org.pepsoft.worldpainter.layers.FloodWithLava;
+import org.pepsoft.worldpainter.layers.Frost;
+import org.pepsoft.worldpainter.layers.NotPresent;
+import org.pepsoft.worldpainter.layers.NotPresentBlock;
+import org.pepsoft.worldpainter.layers.ReadOnly;
+import org.pepsoft.worldpainter.layers.Resources;
+import org.pepsoft.worldpainter.layers.Void;
+import org.pepsoft.worldpainter.layers.exporters.AbstractCavesExporter.CaveDecorationSettings;
+import org.pepsoft.worldpainter.layers.exporters.CavernsExporter.CavernsSettings;
+import org.pepsoft.worldpainter.layers.exporters.CavesExporter.CavesSettings;
+import org.pepsoft.worldpainter.layers.exporters.ChasmsExporter.ChasmsSettings;
+import org.pepsoft.worldpainter.layers.exporters.FrostExporter.FrostSettings;
+import org.pepsoft.worldpainter.selection.SelectionBlock;
+import org.pepsoft.worldpainter.themes.SimpleTheme;
+
+/** Generate the native Java serialization schema and compare output with WorldPainter itself. */
+public final class ProjectReference {
+    private static final long SEED = 123;
+    private static final long TIME = 1700000000000L;
+
+    private static World2 flatWorld(String name) throws Exception {
+        final var factory = TileFactoryFactory.createFlatTileFactory(SEED, Terrain.STONE, -64, 320, 58, 62, false, false);
+        factory.setTheme(SimpleTheme.createSingleTerrain(Terrain.STONE, -64, 320, 62));
+        final var world = new World2(DefaultPlugin.JAVA_ANVIL_1_21_11, SEED, factory);
+        world.setName(name);
+        world.setSpawnPoint(new Point(64, 64));
+        world.setMapFeatures(false);
+        final var surface = world.getDimension(Dimension.Anchor.NORMAL_DETAIL);
+        surface.setSubsurfaceMaterial(Terrain.STONE);
+        surface.setTopLayerVariation(0);
+        surface.addTile(factory.createTile(0, 0));
+        final var id = Dimension.class.getDeclaredField("id");
+        id.setAccessible(true);
+        final var identity = new Random(SEED ^ Integer.toUnsignedLong(name.hashCode()));
+        id.set(surface, new UUID((identity.nextLong() & 0xffffffffffff0fffL) | 0x4000L,
+                (identity.nextLong() & 0x3fffffffffffffffL) | 0x8000000000000000L));
+        return world;
+    }
+
+    @SuppressWarnings("unchecked")
+    private static void write(String path, World2 world, Map<String, Object> schema) throws Exception {
+        final var method = WorldIO.class.getDeclaredMethod("getMetadata");
+        method.setAccessible(true);
+        final var metadata = (Map<String, Object>) method.invoke(new WorldIO(world));
+        metadata.put(World2.METADATA_KEY_TIMESTAMP, new Date(TIME));
+        try (var out = new ObjectOutputStream(new GZIPOutputStream(new FileOutputStream(path)))) {
+            out.writeObject(metadata);
+            out.writeObject(world);
+            if (schema != null) { out.writeObject(schema); }
+        }
+    }
+
+    private static Map<String, Object> schema() {
+        final var types = new HashMap<String, Object>();
+        final var emptyBits = new BitSet(128 * 128);
+        emptyBits.set(63);
+        types.put("bitBuffer", emptyBits);
+        final var shortFactory = TileFactoryFactory.createFlatTileFactory(SEED, Terrain.STONE, 0, 256, 58, 62, false, false);
+        types.put("shortFactory", shortFactory);
+        types.put("shortTile", shortFactory.createTile(0, 0));
+        types.put("noiseFactory", TileFactoryFactory.createNoiseTileFactory(SEED, Terrain.GRASS, -64, 320, 58, 62, false, true, 20, 1));
+        types.put("layerKeys", new org.pepsoft.worldpainter.layers.Layer[]{Biome.INSTANCE, Caverns.INSTANCE, Caves.INSTANCE, Chasms.INSTANCE,
+                DeciduousForest.INSTANCE, FloodWithLava.INSTANCE, Frost.INSTANCE, NotPresent.INSTANCE, NotPresentBlock.INSTANCE,
+                ReadOnly.INSTANCE, Resources.INSTANCE, SelectionBlock.INSTANCE, Void.INSTANCE});
+        types.put("cavernsSettings", new CavernsSettings());
+        types.put("chasmsSettings", new ChasmsSettings());
+        types.put("cavesSettings", new CavesSettings());
+        types.put("frostSettings", new FrostSettings());
+        types.put("decorationSettings", new CaveDecorationSettings());
+        types.put("decorationRange", new int[]{0, 0});
+        types.put("integer", Integer.valueOf(175));
+        types.put("terrain", Terrain.values());
+        types.put("borders", Dimension.Border.values());
+        types.put("walls", Dimension.WallType.values());
+        types.put("roles", Dimension.Role.values());
+        types.put("generators", Generator.values());
+        types.put("netherGenerator", new SeededGenerator(Generator.NETHER, SEED));
+        types.put("endGenerator", new SeededGenerator(Generator.END, SEED));
+        types.put("directions", Direction.values());
+        types.put("overlay", new Overlay(new File("reference.png")));
+        types.put("overlays", new ArrayList<>());
+        types.put("materials", new Material[]{Material.DIRT, Material.GRAVEL, Material.GOLD_ORE, Material.IRON_ORE, Material.COAL,
+            Material.LAPIS_LAZULI_ORE, Material.DIAMOND_ORE, Material.REDSTONE_ORE, Material.STATIONARY_WATER, Material.STATIONARY_LAVA,
+            Material.EMERALD_ORE, Material.get("minecraft:copper_ore"), Material.get("minecraft:nether_quartz_ore"),
+            Material.get("minecraft:ancient_debris"), Material.get("minecraft:nether_gold_ore")});
+        return types;
+    }
+
+    public static void main(String[] args) throws Exception {
+        Configuration.setInstance(new Configuration());
+        switch (args[0]) {
+            case "schema" -> {
+                final var world = flatWorld("WorldPainter Native schema");
+                write(args[1], world, schema());
+            }
+            case "flat" -> {
+                final var world = flatWorld("Created in C++ 🌍");
+                world.getDimension(Dimension.Anchor.NORMAL_DETAIL).setLayerSettings(Resources.INSTANCE, null);
+                write(args[1], world, null);
+            }
+            case "read" -> {
+                final var io = new WorldIO();
+                io.load(new FileInputStream(args[1]));
+                final var world = io.getWorld();
+                final var surface = world.getDimension(Dimension.Anchor.NORMAL_DETAIL);
+                System.out.printf("%s, spawn %s, %d dimensions, %d surface tiles%n", world.getName(), world.getSpawnPoint(),
+                        world.getDimensions().size(), surface.getTiles().size());
+                if (args.length > 2 && args[2].equals("complex")) {
+                    final var nether = world.getDimension(Dimension.Anchor.NETHER_DETAIL);
+                    final var ceiling = world.getDimension(Dimension.Anchor.NORMAL_DETAIL_CEILING);
+                    if (!world.getName().equals("Painted Java project 🌲") || world.getDimensions().size() != 3 ||
+                            !world.getSpawnPoint().equals(new Point(-64, 64)) || surface.getHeightAt(-68, 51) != 58.25f ||
+                            surface.getWaterLevelAt(-68, 51) != 70 || surface.getTerrainAt(-68, 51) != Terrain.HARDENED_CLAY ||
+                            surface.getLayerValueAt(Biome.INSTANCE, -68, 51) != 37 || surface.getUndergroundBiome() != 175 ||
+                            surface.getLayerValueAt(Resources.INSTANCE, -68, 51) != 13 ||
+                            !surface.getBitLayerValueAt(SelectionBlock.INSTANCE, -68, 51) ||
+                            !surface.getBitLayerValueAt(ReadOnly.INSTANCE, 48, 32) ||
+                            !surface.getBitLayerValueAt(NotPresentBlock.INSTANCE, -118, 9) ||
+                            !surface.getBitLayerValueAt(NotPresent.INSTANCE, 112, 112) ||
+                            nether.getTerrainAt(55, 60) != Terrain.NETHERRACK || ceiling.getCeilingHeight() != 257) {
+                        throw new IllegalStateException("Java did not read the native multidimensional project as expected");
+                    }
+                } else if (args.length > 2) {
+                    if (!world.getName().equals("Created in C++ 🌍") || surface.getHeightAt(64, 64) != 58
+                            || surface.getWaterLevelAt(64, 64) != 62 || surface.getTerrainAt(64, 64) != Terrain.STONE) {
+                        throw new IllegalStateException("Java did not read the native flat project as expected");
+                    }
+                }
+            }
+            default -> throw new IllegalArgumentException(args[0]);
+        }
+    }
+}
