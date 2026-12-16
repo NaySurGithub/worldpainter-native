@@ -272,6 +272,8 @@ struct CaveLayerSettings {
     bool operator==(const CaveLayerSettings &) const = default;
 };
 
+CaveLayerSettings defaultCaveSettings(Layer layer);
+
 struct FrostSettings {
     enum class Mode : quint8 { Flat, Random, Smooth, SmoothEverywhere };
     Mode mode = Mode::Smooth;
@@ -408,6 +410,7 @@ public:
     void setOverlays(QVector<MapOverlay> overlays, bool visible);
     void setDimensionEdges(DimensionEdges edges);
     void setUndergroundBiome(std::optional<Biome> biome);
+    void setDripstonePatch(Layer layer, std::optional<CaveLayerSettings::DripstonePatch> patch);
     void setTerrainLayers(std::optional<Terrain> subsurface, bool topFollowsTerrain, bool subsurfaceFollowsTerrain);
     void setCustomTerrain(Terrain slot, std::optional<CustomTerrain> definition);
     void setGroundCover(QString id, std::optional<GroundCoverSettings> settings);
@@ -439,6 +442,7 @@ private:
     friend class OverlayCommand;
     friend class DimensionEdgesCommand;
     friend class SurfaceSettingsCommand;
+    friend class CaveSettingsCommand;
     friend class AnnotationSettingsCommand;
     friend class CustomTerrainCommand;
     template <typename Layer> friend class CustomLayerCommand;

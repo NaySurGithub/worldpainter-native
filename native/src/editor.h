@@ -71,6 +71,7 @@ private:
     void resizeWorld();
     void editDimensionEdges();
     void editUndergroundBiome();
+    void editDripstonePatches();
     void manageCustomTerrain();
     void manageGroundCover();
     void manageUndergroundPockets();

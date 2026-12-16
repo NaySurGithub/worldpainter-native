@@ -1408,11 +1408,6 @@ bool decoratesCaves(const CaveLayerSettings &settings, Edition edition) {
     return settings.mushrooms.has_value() || (edition <= Edition::Java117 && (settings.lichen || settings.dripstone));
 }
 
-CaveLayerSettings defaultCaveSettings(Layer layer) {
-    return CaveLayerSettings{.surfaceBreaking = layer == Layer::Caves, .mushrooms = CaveLayerSettings::ElevationRange{},
-                             .lichen = CaveLayerSettings::ElevationRange{}};
-}
-
 struct DripstoneBlocks {
     Block base;
     enum class Thickness { Tip, Frustum, Middle, Base };

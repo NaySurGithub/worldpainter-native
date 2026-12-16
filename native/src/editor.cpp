@@ -636,6 +636,7 @@ void Editor::buildMenus() {
         document_.setAnnotationSettings(std::move(settings));
     });
     edit->addAction("Underground biome…", this, &Editor::editUndergroundBiome);
+    edit->addAction("Dripstone patches…", this, &Editor::editDripstonePatches)->setObjectName("DripstonePatchesAction");
     edit->addAction("Add dimension…", this, &Editor::newDimension);
     auto *selection = menuBar()->addMenu("&Selection");
     selection->addAction("Select all", QKeySequence::SelectAll, this, [this] { document_.setSelection(true); });
@@ -1800,6 +1801,94 @@ void Editor::editUndergroundBiome() {
         const int index = biome->currentIndex();
         document_.setUndergroundBiome(index > 0 ? std::optional<Biome>(Biome(index - 1)) : std::nullopt);
     }
+}
+
+void Editor::editDripstonePatches() {
+    if (busy_) { return; }
+    using Patch = CaveLayerSettings::DripstonePatch;
+    constexpr std::array layers{Layer::Caverns, Layer::Chasms, Layer::Caves};
+    constexpr std::array fields{&World::cavernSettings, &World::chasmSettings, &World::caveSettings};
+    std::array<std::optional<Patch>, layers.size()> original;
+    for (std::size_t i = 0; i < fields.size(); ++i) {
+        const auto &settings = document_.world().*fields[i];
+        if (settings) { original[i] = settings->dripstone; }
+    }
+    auto patches = original;
+    QDialog dialog(this);
+    dialog.setObjectName("DripstonePatchesDialog");
+    auto *layout = form(dialog, "Dripstone patches");
+    auto *layer = new QComboBox(&dialog);
+    layer->setObjectName("DripstoneLayer");
+    for (const auto option : layers) { layer->addItem(QString::fromLatin1(name(option))); }
+    const auto brushLayer = std::find(layers.cbegin(), layers.cend(), canvas_->brush().layer);
+    int current = brushLayer == layers.cend() ? 0 : int(brushLayer - layers.cbegin());
+    layer->setCurrentIndex(current);
+    auto *enabled = new QCheckBox("Generate dripstone patches", &dialog);
+    enabled->setObjectName("DripstoneEnabled");
+    auto *limit = new QCheckBox("Limit elevation", &dialog);
+    auto *bottom = integer(std::numeric_limits<int>::min(), std::numeric_limits<int>::max(), MinY, &dialog);
+    auto *top = integer(std::numeric_limits<int>::min(), std::numeric_limits<int>::max(), MaxY, &dialog);
+    auto *range = integer(0, std::numeric_limits<int>::max() / 2, 500, &dialog);
+    range->setObjectName("DripstoneNoiseRange");
+    auto *roughness = integer(0, 9, 1, &dialog);
+    auto *scale = new QLineEdit(&dialog);
+    scale->setObjectName("DripstoneNoiseScale");
+    const auto updateControls = [&] {
+        limit->setEnabled(enabled->isChecked());
+        bottom->setEnabled(enabled->isChecked() && limit->isChecked());
+        top->setEnabled(enabled->isChecked() && limit->isChecked());
+        range->setEnabled(enabled->isChecked());
+        roughness->setEnabled(enabled->isChecked());
+        scale->setEnabled(enabled->isChecked());
+    };
+    const auto loadPatch = [&] {
+        const auto patch = patches[current].value_or(Patch{});
+        enabled->setChecked(patches[current].has_value());
+        const bool bounded = patch.elevations != CaveLayerSettings::ElevationRange{};
+        limit->setChecked(bounded);
+        bottom->setValue(bounded ? patch.elevations.bottom : MinY);
+        top->setValue(bounded ? patch.elevations.top : MaxY);
+        range->setValue(patch.noise.range);
+        roughness->setValue(patch.noise.roughness);
+        scale->setText(QString::number(patch.noise.scale, 'g', 9));
+        updateControls();
+    };
+    const auto storePatch = [&] {
+        if (!enabled->isChecked()) { patches[current].reset(); return; }
+        auto patch = patches[current].value_or(Patch{});
+        patch.elevations = limit->isChecked() ? CaveLayerSettings::ElevationRange{bottom->value(), top->value()}
+                                              : CaveLayerSettings::ElevationRange{};
+        patch.noise.range = range->value();
+        patch.noise.roughness = roughness->value();
+        patch.noise.scale = scale->text().toFloat();
+        patches[current] = patch;
+    };
+    connect(enabled, &QCheckBox::toggled, &dialog, updateControls);
+    connect(limit, &QCheckBox::toggled, &dialog, updateControls);
+    connect(layer, &QComboBox::currentIndexChanged, &dialog, [&](int index) {
+        storePatch();
+        current = index;
+        loadPatch();
+    });
+    layout->addRow("Cave layer", layer);
+    layout->addRow(enabled);
+    layout->addRow(limit);
+    layout->addRow("Minimum elevation", bottom);
+    layout->addRow("Maximum elevation", top);
+    layout->addRow("Noise range", range);
+    layout->addRow("Noise roughness", roughness);
+    layout->addRow("Noise scale", scale);
+    loadPatch();
+    if (!accept(dialog, layout, "Apply")) { return; }
+    storePatch();
+    if (patches == original) { return; }
+    if (std::any_of(patches.cbegin(), patches.cend(), [](const auto &patch) { return patch && !patch->valid(); })) {
+        showError("Enter a positive noise scale and an elevation range with the minimum at or below the maximum.");
+        return;
+    }
+    document_.history().beginMacro("Edit dripstone patches");
+    for (std::size_t i = 0; i < fields.size(); ++i) { document_.setDripstonePatch(layers[i], patches[i]); }
+    document_.history().endMacro();
 }
 
 void Editor::openRelief() {

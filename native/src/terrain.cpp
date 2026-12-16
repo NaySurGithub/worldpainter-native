@@ -587,6 +587,21 @@ private:
     std::optional<SurfaceSettings> alternate_;
 };
 
+class CaveSettingsCommand : public QUndoCommand {
+public:
+    using Field = std::optional<CaveLayerSettings> World::*;
+    CaveSettingsCommand(Document &document, Field field, CaveLayerSettings settings)
+        : QUndoCommand("Edit dripstone patches"), document_(document), dimension_(document.active_), field_(field), alternate_(std::move(settings)) {}
+    void undo() override { std::swap(document_.worldFor(dimension_).*field_, alternate_); }
+    void redo() override { undo(); }
+
+private:
+    Document &document_;
+    DimensionKey dimension_;
+    Field field_;
+    std::optional<CaveLayerSettings> alternate_;
+};
+
 class CustomTerrainCommand : public QUndoCommand {
 public:
     CustomTerrainCommand(Document &document, QMap<Terrain, CustomTerrain> definitions, QString text)
@@ -855,6 +870,28 @@ void Document::setUndergroundBiome(std::optional<Biome> biome) {
     if (settings.undergroundBiome == biome) { return; }
     settings.undergroundBiome = biome;
     history_.push(new SurfaceSettingsCommand(*this, std::move(settings), "Edit underground biome"));
+}
+
+CaveLayerSettings defaultCaveSettings(Layer layer) {
+    return CaveLayerSettings{.surfaceBreaking = layer == Layer::Caves, .mushrooms = CaveLayerSettings::ElevationRange{},
+                             .lichen = CaveLayerSettings::ElevationRange{}};
+}
+
+void Document::setDripstonePatch(Layer layer, std::optional<CaveLayerSettings::DripstonePatch> patch) {
+    endStroke();
+    require(!patch || patch->valid(), "Invalid dripstone patch settings.");
+    CaveSettingsCommand::Field field;
+    switch (layer) {
+        case Layer::Caverns: field = &World::cavernSettings; break;
+        case Layer::Chasms: field = &World::chasmSettings; break;
+        case Layer::Caves: field = &World::caveSettings; break;
+        default: throw std::invalid_argument("Choose a cave carving layer.");
+    }
+    const auto &previous = world_.*field;
+    auto settings = previous.value_or(defaultCaveSettings(layer));
+    if (patch == settings.dripstone) { return; }
+    settings.dripstone = std::move(patch);
+    history_.push(new CaveSettingsCommand(*this, field, std::move(settings)));
 }
 
 void Document::setTerrainLayers(std::optional<Terrain> subsurface, bool topFollowsTerrain, bool subsurfaceFollowsTerrain) {

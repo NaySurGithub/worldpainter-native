@@ -41,7 +41,7 @@ On Linux or Windows, use the same CMake configure and build steps with `CMAKE_PR
 - Import standalone Ground Cover and Underground Pockets `.layer` presets from either layer dialog, the **File** menu, or by dropping the files on the editor. Export a selected layer from its dialog. Presets carry the material, layer settings, icon, and map paint pattern.
 - **Edit → Underground biome** sets the biome beneath the terrain's top layer. The surface keeps its painted or automatic biome.
 - **Carve Caverns, Chasms and Caves** applies the painted layers with the depth limits and intensity from an imported Java project. The editor supports painting these layers and keeping their settings in a native project.
-- **Decorate caves** uses the saved settings for mushrooms, glow lichen, and dripstone patches. Glow lichen and dripstone are available from Minecraft 1.17 onward and can be waterlogged. Dripstone patches also set the underground biome where the terrain cover allows it.
+- **Decorate caves** uses the saved settings for mushrooms, glow lichen, and dripstone patches. Glow lichen and dripstone are available from Minecraft 1.17 onward and can be waterlogged. Dripstone patches also set the underground biome where the terrain cover allows it. **Edit → Dripstone patches** controls elevation and patch noise separately for Caverns, Chasms, and Caves. Native workspaces and Java projects retain these settings.
 - **Calculate skylight and block light** works across all nine format targets. Lighting propagates between neighboring chunks and uses the selected format's water attenuation and light storage. **Schedule water and lava flow** writes ticks for exposed sources in the 1.18 or later formats.
 - The **Frost** layer freezes surface water and places snow with the thickness mode stored in the project. Exports using WorldPainter encoding choose frozen or snowy biomes from Frost coverage where no explicit biome has been painted.
 - **File → Merge terrain into a Minecraft copy** edits existing chunks in a separate Java 1.18 or later save. It transfers elevation, terrain, fluids, and biomes where they differ. Unedited region files are copied byte for byte. The original save stays available.
@@ -251,6 +251,17 @@ java -Djava.awt.headless=true -Duser.home="$ref" -cp '/path/to/worldpainter/lib/
 native/build/worldpainter_checks --author-underground-pockets "$ref/authored-pockets-native.world" "$ref/edited-pockets-native.world"
 cmp "$ref/authored-pockets-java.world" "$ref/authored-pockets-native.world"
 cmp "$ref/edited-pockets-java.world" "$ref/edited-pockets-native.world"
+```
+
+The `dripstone_projects` test saves, edits, and removes patch settings in Java projects. To reopen the same files in Java WorldPainter, run:
+
+```sh
+native/build/worldpainter_checks --edit-dripstone-projects native/tests/fixtures/dripstone.world \
+  "$ref/dripstone-authored.world" "$ref/dripstone-edited.world" "$ref/dripstone-cleared.world"
+for mode in authored edited cleared; do
+  java -Djava.awt.headless=true -Duser.home="$ref" -cp '/path/to/worldpainter/lib/*' \
+    native/reference/ProjectReference.java check-dripstone-project "$ref/dripstone-$mode.world" "$mode"
+done
 ```
 
 ## Remaining parity work

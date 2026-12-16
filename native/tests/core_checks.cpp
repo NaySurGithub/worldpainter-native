@@ -406,6 +406,44 @@ void copySelectionToNewTiles(const QString &source, const QString &destination) 
             "Java copy retained the pasted tile, its annotations, and the gap");
 }
 
+void checkDripstoneProjects(const QString &source, const QString &authored, const QString &edited, const QString &cleared) {
+    using namespace wp;
+    const CaveLayerSettings::DripstonePatch original{{-38, 35}, {650, 0, 2.25f, 11}};
+    const CaveLayerSettings::DripstonePatch replacement{{-30, 25}, {750, 2, 1.75f, 23}};
+    Document document;
+    document.replace(flatJavaProject());
+    document.setDripstonePatch(Layer::Chasms, replacement);
+    writeJavaProject(document.project(), authored, 1700000000000LL);
+    const auto fresh = readLegacyWorld(authored).world;
+    require(fresh.chasmSettings && fresh.chasmSettings->dripstone == replacement,
+            "The Java authoring path retained the dripstone settings");
+    require(fresh.chasmSettings->mushrooms && fresh.chasmSettings->lichen,
+            "Adding a dripstone patch retained the other default cave decorations");
+
+    const auto imported = readLegacyWorld(source);
+    require(imported.world.cavernSettings && imported.world.cavernSettings->dripstone == original,
+            "The Java source contained the expected dripstone settings");
+    auto expected = *imported.world.cavernSettings;
+    expected.dripstone = replacement;
+    document.replace(imported.project());
+    document.setDripstonePatch(Layer::Caverns, replacement);
+    document.history().undo();
+    require(document.world().cavernSettings == imported.world.cavernSettings, "Undo restored the original patch settings");
+    document.history().redo();
+    auto updated = document.project();
+    writeLegacyCopy(updated.legacySource, updated, edited);
+    const auto readable = readLegacyWorld(edited);
+    require(readable.world.cavernSettings == expected && readable.world.cells == imported.world.cells,
+            "Editing a Java patch retained the other cave and terrain data");
+
+    document.replace(readable.project());
+    document.setDripstonePatch(Layer::Caverns, std::nullopt);
+    expected.dripstone.reset();
+    updated = document.project();
+    writeLegacyCopy(updated.legacySource, updated, cleared);
+    require(readLegacyWorld(cleared).world.cavernSettings == expected, "The Java project retained the cave settings after removing the patch");
+}
+
 void blendSelection(const QString &source, const QString &destination) {
     using namespace wp;
     const auto imported = readLegacyWorld(source);
@@ -692,6 +730,17 @@ int main(int argc, char **argv) {
                     QCryptographicHash::hash(created.readAll(), QCryptographicHash::Sha256).toHex() ==
                     "524e14b19744749238347d991094c606ea4b8b0fce281c112660fa85ce80fc72",
                     "Selection copied into a new tile differs from the Java project");
+            return 0;
+        }
+        if (arguments.size() == 6 && arguments[1] == "--edit-dripstone-projects") {
+            checkDripstoneProjects(arguments[2], arguments[3], arguments[4], arguments[5]);
+            return 0;
+        }
+        if (arguments.size() == 3 && arguments[1] == "--check-dripstone-projects") {
+            QTemporaryDir directory;
+            require(directory.isValid(), "Could not create a dripstone project directory");
+            checkDripstoneProjects(arguments[2], directory.filePath("authored.world"), directory.filePath("edited.world"),
+                                   directory.filePath("cleared.world"));
             return 0;
         }
         if (arguments.size() == 4 && arguments[1] == "--check-annotations") {

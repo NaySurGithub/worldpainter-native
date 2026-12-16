@@ -1184,6 +1184,58 @@ public:
         }
     }
 
+    void setDripstone(const JavaDripstoneEdit &update) {
+        const auto layerName = QString::fromLatin1(name(update.layer));
+        auto &map = edit(field(*update.dimension, "layerSettings"));
+        auto entries = mapEntries(map);
+        const auto previous = std::find_if(entries.begin(), entries.end(), [&](const auto &item) {
+            return item.first && item.first->is(QStringLiteral("org.pepsoft.worldpainter.layers.") + layerName);
+        });
+        const auto &desired = builder_.caveSettings(layerName.toLower(), *update.settings);
+        if (previous == entries.end()) {
+            entries.emplace_back(&layer(layerName), transplant(&desired));
+            setHashMap(map, std::move(entries));
+            return;
+        }
+        if (!previous->second) {
+            previous->second = transplant(&desired);
+            setHashMap(map, std::move(entries));
+            return;
+        }
+        auto &settings = edit(*previous->second);
+        const auto &desiredDecoration = field(desired, "decorationSettings");
+        const auto *prior = settings.get("decorationSettings");
+        if (!prior) {
+            settings.fields["decorationSettings"] = transplant(&desiredDecoration);
+            return;
+        }
+        auto &decoration = edit(*prior);
+        const auto dripstone = [](const auto &item) { return item.first && item.first->text == u"DRIPSTONE_CAVE_PATCHES"; };
+        for (const char *name : {"enabledDecorations", "noiseSettingsMap"}) {
+            const auto &desiredMap = field(desiredDecoration, name);
+            const auto *priorMap = decoration.get(name);
+            if (!priorMap) {
+                decoration.fields[name] = transplant(&desiredMap);
+                continue;
+            }
+            auto &target = edit(*priorMap);
+            auto settings = mapEntries(target);
+            const auto desiredEntries = mapEntries(desiredMap);
+            const auto incoming = std::find_if(desiredEntries.cbegin(), desiredEntries.cend(), dripstone);
+            const auto existing = std::find_if(settings.begin(), settings.end(), dripstone);
+            if (incoming != desiredEntries.cend()) {
+                const auto *value = transplant(incoming->second);
+                if (existing != settings.end()) { existing->second = value; }
+                else { settings.emplace_back(transplant(incoming->first), value); }
+            } else if (existing != settings.end()) {
+                settings.erase(existing);
+            } else {
+                continue;
+            }
+            setHashMap(target, std::move(settings));
+        }
+    }
+
     void updateCustomTerrain(const Object &root, const std::vector<JavaCustomTerrainEdit> &updates) {
         if (updates.empty()) { return; }
         const bool mixed = root.fields.contains("mixedMaterials");
@@ -1462,7 +1514,7 @@ void patchJavaProject(java::Stream &graph, const java::Object &root, std::vector
                       const std::vector<JavaTileMapEdit> &tileMaps, const std::vector<JavaNewDimension> &dimensions,
                       const std::vector<JavaCustomTerrainEdit> &materials,
                       const std::vector<JavaTerrainLayerEdit> &terrainLayers, const std::vector<JavaCustomLayerEdit> &customLayers,
-                      const std::vector<JavaAnnotationEdit> &annotations) {
+                      const std::vector<JavaAnnotationEdit> &annotations, const std::vector<JavaDripstoneEdit> &dripstone) {
     ProjectEditor editor(graph);
     for (const auto &layer : customLayers) { editor.updateCustomLayer(layer); }
     for (auto &buffer : buffers) { editor.put(std::move(buffer)); }
@@ -1470,6 +1522,7 @@ void patchJavaProject(java::Stream &graph, const java::Object &root, std::vector
     editor.addDimensions(root, dimensions);
     for (const auto &layers : terrainLayers) { editor.setTerrainLayers(layers); }
     for (const auto &layer : annotations) { editor.setAnnotations(layer); }
+    for (const auto &layer : dripstone) { editor.setDripstone(layer); }
     editor.updateCustomTerrain(root, materials);
 }
 

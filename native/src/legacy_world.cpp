@@ -905,6 +905,7 @@ void writeLegacyCopy(QByteArrayView source, const Project &project, const QStrin
     std::vector<JavaNewDimension> newDimensions;
     std::vector<std::tuple<DimensionKey, const SurfaceSettings *, bool>> layerEdits;
     std::vector<std::pair<DimensionKey, const std::optional<AnnotationSettings> *>> annotationEdits;
+    std::vector<std::tuple<DimensionKey, Layer, const CaveLayerSettings *>> dripstoneEdits;
     std::vector<std::tuple<DimensionKey, const World *, QString, JavaLayerDefinition>> customLayerEdits;
     for (auto it = project.dimensions.cbegin(); it != project.dimensions.cend(); ++it) {
         const auto key = it.key();
@@ -936,10 +937,24 @@ void writeLegacyCopy(QByteArrayView source, const Project &project, const QStrin
                 altered = true;
             }
         }
+        const auto checkCaveSettings = [&](Layer layer, const std::optional<CaveLayerSettings> &current,
+                                           const std::optional<CaveLayerSettings> &before) {
+            if (current == before) { return; }
+            auto remaining = current;
+            if (remaining) { remaining->dripstone.reset(); }
+            auto original = before;
+            if (original) { original->dripstone.reset(); }
+            require(current && remaining == original.value_or(defaultCaveSettings(layer)),
+                    "Changed cave carving settings cannot be written to this Java dimension yet.");
+            dripstoneEdits.emplace_back(key, layer, &*current);
+            altered = true;
+        };
+        checkCaveSettings(Layer::Caverns, world.cavernSettings, initial.cavernSettings);
+        checkCaveSettings(Layer::Chasms, world.chasmSettings, initial.chasmSettings);
+        checkCaveSettings(Layer::Caves, world.caveSettings, initial.caveSettings);
         require(world.seed == initial.seed && world.seaLevel == initial.seaLevel &&
                 world.name == initial.name && unchangedSettings == initial.surfaceSettings &&
-                world.heightMapBase == initial.heightMapBase && world.cavernSettings == initial.cavernSettings &&
-                world.chasmSettings == initial.chasmSettings && world.caveSettings == initial.caveSettings &&
+                world.heightMapBase == initial.heightMapBase &&
                 world.ceilingHeight == initial.ceilingHeight && world.flatFactoryHeight == initial.flatFactoryHeight &&
                 world.frostSettings == initial.frostSettings && world.overlays == initial.overlays &&
                 world.showOverlays == initial.showOverlays && world.edges == initial.edges,
@@ -1165,7 +1180,7 @@ void writeLegacyCopy(QByteArrayView source, const Project &project, const QStrin
         if (removedTiles || !addedTiles.empty()) { deferredMaps.push_back({key, &world, std::move(addedTiles)}); }
     }
     if (!deferred.empty() || !deferredMaps.empty() || !newDimensions.empty() || !materialEdits.empty() ||
-        !layerEdits.empty() || !customLayerEdits.empty() || !annotationEdits.empty()) {
+        !layerEdits.empty() || !customLayerEdits.empty() || !annotationEdits.empty() || !dripstoneEdits.empty()) {
         auto graph = java::read(std::move(data));
         const auto *structuralRoot = findWorld(graph);
         const auto structuralDimensions = findDimensions(*structuralRoot);
@@ -1194,7 +1209,10 @@ void writeLegacyCopy(QByteArrayView source, const Project &project, const QStrin
         }
         std::vector<JavaAnnotationEdit> annotations;
         for (const auto &[key, settings] : annotationEdits) { annotations.push_back({structuralDimensions.value(key), settings}); }
-        patchJavaProject(graph, *structuralRoot, std::move(updates), tileMaps, newDimensions, materialEdits, terrainLayers, customLayers, annotations);
+        std::vector<JavaDripstoneEdit> dripstone;
+        for (const auto &[key, layer, settings] : dripstoneEdits) { dripstone.push_back({structuralDimensions.value(key), layer, settings}); }
+        patchJavaProject(graph, *structuralRoot, std::move(updates), tileMaps, newDimensions, materialEdits, terrainLayers, customLayers,
+                         annotations, dripstone);
         data = java::write(graph);
     }
     const auto compressed = altered ? nbt::zip(data, true) : QByteArray{};

@@ -578,6 +578,29 @@ public final class ProjectReference {
                 selection.copySelection(108, 27, null);
                 write(args[2], world, null);
             }
+            case "check-dripstone-project" -> {
+                final var surface = load(args[1]).getDimension(Dimension.Anchor.NORMAL_DETAIL);
+                final var authored = args[2].equals("authored");
+                final var cleared = args[2].equals("cleared");
+                final var settings = authored
+                        ? ((ChasmsSettings) surface.getLayerSettings(Chasms.INSTANCE)).getCaveDecorationSettings()
+                        : ((CavernsSettings) surface.getLayerSettings(Caverns.INSTANCE)).getCaveDecorationSettings();
+                final var key = CaveDecorationSettings.Decoration.DRIPSTONE_CAVE_PATCHES;
+                if (cleared ? settings.isEnabled(key) : !settings.isEnabledAt(key, -30) || settings.isEnabledAt(key, 26)) {
+                    throw new IllegalStateException("The saved dripstone elevations changed");
+                }
+                final var noiseField = CaveDecorationSettings.class.getDeclaredField("noiseSettingsMap");
+                noiseField.setAccessible(true);
+                final var noise = (NoiseSettings) ((Map<?, ?>) noiseField.get(settings)).get(key);
+                if (cleared ? noise != null : noise == null || noise.getRange() != 750 || noise.getRoughness() != 2
+                        || noise.getScale() != 1.75f || noise.getSeed() != 23) {
+                    throw new IllegalStateException("The saved dripstone noise settings changed");
+                }
+                if (settings.isEnabled(CaveDecorationSettings.Decoration.GLOW_LICHEN) != authored
+                        || settings.isEnabled(CaveDecorationSettings.Decoration.BROWN_MUSHROOM) != authored) {
+                    throw new IllegalStateException("Other cave decorations changed during the dripstone edit");
+                }
+            }
             case "ground-cover-presets" -> groundCoverPresets(args[1]);
             case "underground-pockets-presets" -> undergroundPocketsPresets(args[1]);
             case "check-ground-cover-preset" -> {
