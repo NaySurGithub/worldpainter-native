@@ -1,0 +1,23 @@
+#pragma once
+
+#include "terrain.h"
+
+namespace wp {
+
+bool validCustomTerrain(const CustomTerrain &terrain);
+QByteArray encodeCustomTerrain(const QMap<Terrain, CustomTerrain> &terrain);
+QMap<Terrain, CustomTerrain> decodeCustomTerrain(QByteArrayView bytes);
+TerrainMaterial legacyTerrainMaterial(int blockType, int data);
+
+struct TerrainMaterialInfo {
+    int opacity = 15;
+    int light = 0;
+    bool insubstantial = false;
+    bool watery = false;
+    bool leaf = false;
+    QRgb color = 0xffb05eb5;
+};
+
+TerrainMaterialInfo terrainMaterialInfo(const TerrainMaterial &material);
+
+} // namespace wp

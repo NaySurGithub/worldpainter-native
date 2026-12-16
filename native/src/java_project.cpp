@@ -275,7 +275,7 @@ private:
             const int water = std::clamp(int(cell->water), minimum, maximum - 1) - minimum;
             if (tall) { qToBigEndian<quint16>(water, waters.data() + i * 2); }
             else { waters[i] = char(water); }
-            terrain[i] = char(JavaTerrainIds[int(cell->terrain)]);
+            terrain[i] = char(javaTerrainId(cell->terrain));
             if (cell->biomeExplicit) {
                 biomes[i] = char(JavaBiomeIds[int(cell->biome)]);
                 anyBiome = true;
@@ -417,7 +417,7 @@ private:
         std::array<const Object *, 4> terrains{};
         for (std::size_t i = 0; i < levels.size(); ++i) {
             const auto &level = integer(levels[i]);
-            terrains[i] = &constant("terrain", QLatin1String(JavaTerrainNames[int(materials[i])]));
+            terrains[i] = &constant("terrain", javaTerrainName(materials[i]));
             ranges.annotations.push_back({.object = &level});
             ranges.annotations.push_back({.object = terrains[i]});
             ranges.children.insert(ranges.children.end(), {&level, terrains[i]});
@@ -545,8 +545,7 @@ private:
         if (settings.undergroundBiome) {
             dimension.fields["undergroundBiome"] = &integer(JavaBiomeIds[int(*settings.undergroundBiome)]);
         }
-        dimension.fields["subsurfaceMaterial"] = &constant("terrain",
-            QLatin1String(JavaTerrainNames[int(settings.subsurface.value_or(Terrain::Stone))]));
+        dimension.fields["subsurfaceMaterial"] = &constant("terrain", javaTerrainName(settings.subsurface.value_or(Terrain::Stone)));
         auto &id = clone(field(*dimension_, "id"));
         id.scalars["mostSigBits"] = qint64((quint64(identities.nextLong()) & 0xffffffffffff0fffULL) | 0x4000);
         id.scalars["leastSigBits"] = qint64((quint64(identities.nextLong()) & 0x3fffffffffffffffULL) | 0x8000000000000000ULL);
@@ -853,6 +852,11 @@ private:
 } // namespace
 
 void writeJavaProject(const Project &project, const QString &path, std::optional<qint64> clockMillis) {
+    for (const auto &dimension : project.dimensions) {
+        if (!dimension.customTerrain.isEmpty()) {
+            throw std::runtime_error("Custom terrain definitions require a Java project source. Save this project as .wpnative to preserve them.");
+        }
+    }
     const auto bytes = nbt::zip(ProjectWriter(projectSchema(), clockMillis.value_or(QDateTime::currentMSecsSinceEpoch())).write(project), true);
     QSaveFile file(path);
     if (!file.open(QIODevice::WriteOnly) || file.write(bytes) != bytes.size() || !file.commit()) {

@@ -1,0 +1,185 @@
+#include "custom_terrain.h"
+
+#include <QFile>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <cmath>
+#include <stdexcept>
+
+static void initMinecraftMaterials() {
+    Q_INIT_RESOURCE(minecraft_materials);
+}
+
+namespace wp {
+namespace {
+
+void check(bool valid) {
+    if (!valid) { throw std::runtime_error("Invalid custom terrain in the native project."); }
+}
+
+QJsonObject materialJson(const TerrainMaterial &material) {
+    QJsonObject properties;
+    for (auto it = material.properties.cbegin(); it != material.properties.cend(); ++it) {
+        properties.insert(it.key(), it.value());
+    }
+    return {{"name", material.id}, {"properties", properties}, {"blockId", material.blockType}, {"dataValue", material.blockData}};
+}
+
+TerrainMaterial materialFromJson(const QJsonObject &object) {
+    TerrainMaterial material{object["name"].toString(), {}, object["blockId"].toInt(-1), object["dataValue"].toInt()};
+    const auto properties = object["properties"].toObject();
+    for (auto it = properties.begin(); it != properties.end(); ++it) {
+        check(it.value().isString());
+        material.properties.insert(it.key(), it.value().toString());
+    }
+    return material;
+}
+
+QByteArray readData(const QString &name) {
+    initMinecraftMaterials();
+    QFile file(QStringLiteral(":/worldpainter/") + name);
+    if (!file.open(QIODevice::ReadOnly)) { throw std::runtime_error("The Minecraft material data is unavailable."); }
+    return file.readAll();
+}
+
+QList<QByteArray> csvFields(QByteArrayView line) {
+    QList<QByteArray> fields;
+    QByteArray field;
+    bool quoted = false;
+    for (const char ch : line) {
+        if (ch == '"') { quoted = !quoted; }
+        else if (ch == ',' && !quoted) { fields.append(std::move(field)); field.clear(); }
+        else { field.append(ch); }
+    }
+    fields.append(std::move(field));
+    return fields;
+}
+
+struct MaterialRow {
+    QString discriminator;
+    TerrainMaterialInfo info;
+};
+
+} // namespace
+
+bool validCustomTerrain(const CustomTerrain &terrain) {
+    if (terrain.mode > CustomTerrain::Mode::Layered || terrain.rows.size() > 1024 ||
+        (terrain.mode == CustomTerrain::Mode::Simple ? terrain.rows.size() != 1 : terrain.rows.size() < 2) ||
+        (terrain.biome && *terrain.biome >= Biome::Count) || terrain.name.size() > 4096 ||
+        !std::isfinite(terrain.scale) || terrain.scale <= 0 ||
+        !std::isfinite(terrain.xSlope) || !std::isfinite(terrain.zSlope)) { return false; }
+    if (terrain.variation && (terrain.variation->range < 0 || terrain.variation->roughness < 0 ||
+        terrain.variation->roughness > 9 || !std::isfinite(terrain.variation->scale) || terrain.variation->scale <= 0)) { return false; }
+    int total = 0;
+    for (const auto &row : terrain.rows) {
+        if (row.occurrence < 0 || row.occurrence > 1000000 - total || !std::isfinite(row.scale) || row.scale <= 0 ||
+            row.material.id.isEmpty() || row.material.id.size() > 1024 || row.material.properties.size() > 128 ||
+            row.material.blockType < -1 || row.material.blockType > 4095 ||
+            row.material.blockData < (row.material.blockType < 0 ? -1 : 0) || row.material.blockData > 15) { return false; }
+        total += row.occurrence;
+    }
+    return total > 0 || terrain.mode == CustomTerrain::Mode::Simple;
+}
+
+QByteArray encodeCustomTerrain(const QMap<Terrain, CustomTerrain> &terrain) {
+    QJsonArray materials;
+    for (auto it = terrain.cbegin(); it != terrain.cend(); ++it) {
+        const auto &value = it.value();
+        check(isCustomTerrain(it.key()) && validCustomTerrain(value));
+        QJsonArray rows;
+        for (const auto &row : value.rows) {
+            rows.append(QJsonObject{{"material", materialJson(row.material)}, {"occurrence", row.occurrence}, {"scale", row.scale}});
+        }
+        QJsonObject entry{{"slot", int(it.key())}, {"name", value.name}, {"mode", int(value.mode)}, {"scale", value.scale},
+                          {"repeat", value.repeat}, {"xSlope", value.xSlope}, {"zSlope", value.zSlope}, {"rows", rows}};
+        if (value.biome) { entry["biome"] = int(*value.biome); }
+        if (value.color) { entry["color"] = QString::number(*value.color, 16); }
+        if (value.variation) {
+            entry["variation"] = QJsonObject{{"range", value.variation->range}, {"roughness", value.variation->roughness},
+                                              {"scale", value.variation->scale}};
+        }
+        materials.append(entry);
+    }
+    return QJsonDocument(materials).toJson(QJsonDocument::Compact);
+}
+
+QMap<Terrain, CustomTerrain> decodeCustomTerrain(QByteArrayView bytes) {
+    const auto document = QJsonDocument::fromJson(bytes.toByteArray());
+    check(document.isArray() && document.array().size() <= CustomTerrainCount);
+    QMap<Terrain, CustomTerrain> materials;
+    for (const auto object : document.array()) {
+        const auto entry = object.toObject();
+        const int slot = entry["slot"].toInt(-1), mode = entry["mode"].toInt(-1);
+        check(slot >= int(Terrain::CustomFirst) && slot < int(Terrain::Count) && !materials.contains(Terrain(slot)) &&
+              mode >= 0 && mode <= int(CustomTerrain::Mode::Layered) && entry["rows"].isArray());
+        CustomTerrain material{.name = entry["name"].toString(), .mode = CustomTerrain::Mode(mode),
+            .scale = float(entry["scale"].toDouble()), .repeat = entry["repeat"].toBool(),
+            .xSlope = entry["xSlope"].toDouble(), .zSlope = entry["zSlope"].toDouble()};
+        for (const auto row : entry["rows"].toArray()) {
+            const auto value = row.toObject();
+            material.rows.append({materialFromJson(value["material"].toObject()), value["occurrence"].toInt(), float(value["scale"].toDouble())});
+        }
+        if (entry.contains("biome")) {
+            const int biome = entry["biome"].toInt(-1);
+            check(biome >= 0 && biome < int(Biome::Count));
+            material.biome = Biome(biome);
+        }
+        if (entry.contains("color")) {
+            bool valid = false;
+            material.color = entry["color"].toString().toUInt(&valid, 16);
+            check(valid);
+        }
+        if (const auto variation = entry["variation"].toObject(); !variation.isEmpty()) {
+            material.variation = CustomTerrain::Variation{variation["range"].toInt(), variation["roughness"].toInt(),
+                                                         float(variation["scale"].toDouble())};
+        }
+        check(validCustomTerrain(material));
+        materials.insert(Terrain(slot), std::move(material));
+    }
+    return materials;
+}
+
+TerrainMaterial legacyTerrainMaterial(int blockType, int data) {
+    static const auto materials = [] {
+        QMap<int, TerrainMaterial> result;
+        const auto records = QJsonDocument::fromJson(readData("legacy-mc-blocks.json")).array();
+        for (const auto element : records) {
+            if (!element.isObject()) { continue; }
+            auto material = materialFromJson(element.toObject());
+            result.insert(material.blockType * 16 + material.blockData, std::move(material));
+        }
+        return result;
+    }();
+    const auto it = materials.constFind(blockType * 16 + data);
+    if (it != materials.cend()) { return *it; }
+    return {QStringLiteral("legacy:block_%1").arg(blockType), {{"data", QString::number(data)}}, blockType, data};
+}
+
+TerrainMaterialInfo terrainMaterialInfo(const TerrainMaterial &material) {
+    static const auto materials = [] {
+        QMap<QString, QList<MaterialRow>> result;
+        const auto lines = readData("mc-materials.csv").split('\n');
+        for (qsizetype i = 1; i < lines.size(); ++i) {
+            const auto fields = csvFields(lines[i]);
+            if (fields.size() < 18) { continue; }
+            auto &rows = result[QString::fromUtf8(fields[0])];
+            rows.append({QString::fromUtf8(fields[1]), {fields[3].toInt(), fields[13].toInt(), fields[7] == "true",
+                fields[15] == "true", fields[0].endsWith("_leaves"), fields[16].toUInt(nullptr, 16)}});
+        }
+        return result;
+    }();
+    const auto found = materials.constFind(material.id);
+    if (found == materials.cend()) { return {}; }
+    TerrainMaterialInfo defaults;
+    for (const auto &row : found.value()) {
+        if (row.discriminator.isEmpty()) { defaults = row.info; continue; }
+        const auto split = row.discriminator.indexOf('=');
+        if (split > 0 && material.properties.value(row.discriminator.left(split)) == row.discriminator.mid(split + 1)) {
+            return row.info;
+        }
+    }
+    return defaults;
+}
+
+} // namespace wp

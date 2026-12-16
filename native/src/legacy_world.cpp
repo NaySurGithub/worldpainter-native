@@ -1,4 +1,5 @@
 #include "legacy_world.h"
+#include "custom_terrain.h"
 #include "java_project.h"
 #include "java_serialization.h"
 #include "nbt.h"
@@ -59,6 +60,10 @@ QMap<DimensionKey, const Object *> findDimensions(const Object &root) {
 }
 
 Terrain convertTerrain(int ordinal, bool &converted) {
+    const auto custom = std::find(std::begin(JavaCustomTerrainIds), std::end(JavaCustomTerrainIds), ordinal);
+    if (custom != std::end(JavaCustomTerrainIds)) {
+        return Terrain(int(Terrain::CustomFirst) + (custom - std::begin(JavaCustomTerrainIds)));
+    }
     switch (ordinal) {
         case 0: return Terrain::Grass;
         case 1: return Terrain::Dirt;
@@ -112,6 +117,82 @@ Biome convertBiome(int value, bool &converted) {
         case 175: return Biome::LushCaves;
         default: converted = true; return Biome::Plains;
     }
+}
+
+static TerrainMaterial decodeMaterial(const Object &material) {
+    const int block = material.number("blockType", -1), data = material.number("data");
+    const auto *identity = material.get("identity");
+    const auto *id = identity ? identity->get("name") : material.get("name");
+    if (!id && block >= 0) { return legacyTerrainMaterial(block, data); }
+    TerrainMaterial result{id ? id->text : QString{}, {}, block, data};
+    const auto *properties = identity ? identity->get("properties") : material.get("properties");
+    if (properties) {
+        const auto append = [&](const Object *key, const Object *value) {
+            if (key && value && key->kind == Object::Kind::String && value->kind == Object::Kind::String) {
+                result.properties.insert(key->text, value->text);
+            }
+        };
+        if (const auto *keys = properties->get("keys"); keys && properties->get("values")) {
+            const auto &values = properties->get("values")->children;
+            for (std::size_t i = 0; i < std::min(keys->children.size(), values.size()); ++i) { append(keys->children[i], values[i]); }
+        } else {
+            for (std::size_t i = 1; i < properties->children.size(); i += 2) {
+                append(properties->children[i - 1], properties->children[i]);
+            }
+        }
+    }
+    return result;
+}
+
+static QMap<Terrain, CustomTerrain> customTerrain(const Object &root, bool &converted) {
+    const auto *mixed = root.get("mixedMaterials");
+    const auto *legacy = root.get("customMaterials");
+    QMap<Terrain, CustomTerrain> result;
+    for (int i = 0; i < CustomTerrainCount; ++i) {
+        CustomTerrain terrain;
+        const auto *definition = mixed && i < std::ssize(mixed->children) ? mixed->children[i] : nullptr;
+        if (definition) {
+            const auto *rows = definition->get("rows");
+            if (!rows) { converted = true; continue; }
+            if (const auto *name = definition->get("name")) { terrain.name = name->text; }
+            if (const auto *mode = definition->get("mode")) {
+                if (mode->text == "NOISE") { terrain.mode = CustomTerrain::Mode::Noise; }
+                else if (mode->text == "BLOBS") { terrain.mode = CustomTerrain::Mode::Blobs; }
+                else if (mode->text == "LAYERED") { terrain.mode = CustomTerrain::Mode::Layered; }
+            } else if (rows->children.size() > 1) {
+                terrain.mode = definition->number("noise") ? CustomTerrain::Mode::Noise : CustomTerrain::Mode::Blobs;
+            }
+            const int biome = definition->number("biome", -1);
+            if (biome >= 0) {
+                bool unknown = false;
+                const auto type = convertBiome(biome, unknown);
+                if (!unknown) { terrain.biome = type; }
+                converted |= unknown;
+            }
+            if (const auto *color = definition->get("colour")) { terrain.color = QRgb(color->number("value")); }
+            terrain.scale = std::bit_cast<float>(quint32(definition->number("scale", 0x3f800000)));
+            terrain.repeat = definition->number("repeat");
+            terrain.xSlope = std::bit_cast<double>(quint64(definition->number("layerXSlope")));
+            terrain.zSlope = std::bit_cast<double>(quint64(definition->number("layerYSlope")));
+            if (const auto *variation = definition->get("variation")) {
+                terrain.variation = CustomTerrain::Variation{int(variation->number("range")), int(variation->number("roughness")),
+                    std::bit_cast<float>(quint32(variation->number("scale", 0x3f800000)))};
+            }
+            for (const auto *row : rows->children) {
+                const auto *material = row ? row->get("material") : nullptr;
+                if (!material) { terrain.rows.clear(); break; }
+                terrain.rows.append({decodeMaterial(*material), int(row->number("occurrence")),
+                    std::bit_cast<float>(quint32(row->number("scale", 0x3f800000)))});
+            }
+        } else if (legacy && i < std::ssize(legacy->children) && legacy->children[i]) {
+            terrain.rows.append({decodeMaterial(*legacy->children[i])});
+        } else {
+            continue;
+        }
+        if (validCustomTerrain(terrain)) { result.insert(Terrain(int(Terrain::CustomFirst) + i), std::move(terrain)); }
+        else { converted = true; }
+    }
+    return result;
 }
 
 QByteArrayView array(const Object &tile, const QString &name) {
@@ -177,6 +258,8 @@ static SurfaceSettings surfaceSettings(const Object &dimension) {
     settings.topDepthVariation = std::clamp<qint64>(dimension.number("topLayerVariation", 4), 0, 2048);
     settings.coverSteepTerrain = dimension.number("coverSteepTerrain", 1);
     settings.bottomless = dimension.number("bottomless");
+    if (const auto *anchor = dimension.get("topLayerAnchor")) { settings.topLayersFollowTerrain = anchor->text == "TERRAIN"; }
+    if (const auto *anchor = dimension.get("subsurfaceLayerAnchor")) { settings.subsurfaceLayersFollowTerrain = anchor->text == "TERRAIN"; }
     if (const auto *biome = dimension.get("undergroundBiome")) {
         bool converted = false;
         const auto value = convertBiome(int(biome->number("value", 255)), converted);
@@ -187,6 +270,10 @@ static SurfaceSettings surfaceSettings(const Object &dimension) {
             if (terrain->text == QLatin1String(JavaTerrainNames[i])) { settings.subsurface = Terrain(i); break; }
         }
         if (terrain->text == "SNOW") { settings.subsurface = Terrain::Snow; }
+        else if (terrain->text.startsWith("CUSTOM_")) {
+            const int index = terrain->text.sliced(7).toInt() - 1;
+            if (index >= 0 && index < CustomTerrainCount) { settings.subsurface = Terrain(int(Terrain::CustomFirst) + index); }
+        }
     }
     const auto *layers = dimension.get("layerSettings");
     if (!layers) { return settings; }
@@ -307,6 +394,7 @@ static LegacyImport decode(const Surface &surface) {
     if (const auto *name = surface.root->get("name")) { world.name = name->text; }
     world.seed = surface.dimension->number("minecraftSeed", surface.dimension->number("seed"));
     world.surfaceSettings = surfaceSettings(*surface.dimension);
+    world.customTerrain = customTerrain(*surface.root, result.convertedMaterials);
     world.cavernSettings = caveLayerSettings(*surface.dimension, Layer::Caverns);
     world.chasmSettings = caveLayerSettings(*surface.dimension, Layer::Chasms);
     world.caveSettings = caveLayerSettings(*surface.dimension, Layer::Caves);
@@ -385,6 +473,10 @@ static LegacyImport decode(const Surface &surface) {
             cell.water = std::clamp(water + offset, MinY, MaxY);
             const int material = quint8(materials[i]);
             cell.terrain = convertTerrain(material, result.convertedMaterials);
+            if (isCustomTerrain(cell.terrain) && !world.customTerrain.contains(cell.terrain)) {
+                cell.terrain = Terrain::Grass;
+                result.convertedMaterials = true;
+            }
             if (material == 6 || material == 7) { cell.water = std::min(int(cell.height) + 1, MaxY); }
             if (material == 7 || bit(masks.lava, i)) { cell.layers |= quint8(Layer::Lava); }
             if (bit(masks.frost, i)) { cell.layers |= quint8(Layer::Frost); }
@@ -518,7 +610,7 @@ void writeLegacyCopy(QByteArrayView source, const Project &project, const QStrin
                 world.chasmSettings == initial.chasmSettings && world.caveSettings == initial.caveSettings &&
                 world.ceilingHeight == initial.ceilingHeight && world.flatFactoryHeight == initial.flatFactoryHeight &&
                 world.frostSettings == initial.frostSettings && world.overlays == initial.overlays &&
-                world.showOverlays == initial.showOverlays && world.edges == initial.edges,
+                world.showOverlays == initial.showOverlays && world.edges == initial.edges && world.customTerrain == initial.customTerrain,
                 "Changed generator settings, borders, reference images or name cannot be written to this Java dimension yet.");
         if (world.bounds == initial.bounds && world.cells == initial.cells && world.spawn == initial.spawn) { continue; }
         altered = true;
@@ -641,7 +733,7 @@ void writeLegacyCopy(QByteArrayView source, const Project &project, const QStrin
                     else { *offsetOf(waters, "Missing Java water buffer.", i, 1) = char(raw); }
                 }
                 if (!old.present || old.terrain != edited.terrain) {
-                    *offsetOf(materials, "Missing Java terrain buffer.", i, 1) = char(JavaTerrainIds[int(edited.terrain)]);
+                    *offsetOf(materials, "Missing Java terrain buffer.", i, 1) = char(javaTerrainId(edited.terrain));
                 }
                 const bool storedBiome = i < masks.biomes.size() && quint8(masks.biomes[i]) != 255;
                 if (old.present ? old.biome != edited.biome || old.biomeExplicit != edited.biomeExplicit

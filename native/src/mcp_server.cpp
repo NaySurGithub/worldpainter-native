@@ -229,7 +229,7 @@ private:
                 if (hasLayer(cell, layer)) { layers[QString::fromLatin1(name(layer))] = true; }
             }
             return {{"x", point.x()}, {"z", point.y()}, {"height", cell.height}, {"rawHeight", cell.rawHeight()},
-                    {"water", cell.water}, {"material", name(cell.terrain)}, {"biome", name(cell.biome)},
+                    {"water", cell.water}, {"material", world.terrainName(cell.terrain)}, {"biome", name(cell.biome)},
                     {"selected", cell.selected}, {"layers", layers}};
         }
         if (tool == "terrain_stamp") {
@@ -253,7 +253,15 @@ private:
                 brush.selection = SelectionFilter(filter);
             }
             const auto target = arguments.value("target").toString();
-            if (brush.tool == Tool::Paint) { brush.terrain = paletteValue(target, Terrain::Count); }
+            if (brush.tool == Tool::Paint) {
+                const auto custom = std::find_if(world.customTerrain.cbegin(), world.customTerrain.cend(), [&](const auto &material) {
+                    return !material.name.isEmpty() && target.compare(material.name, Qt::CaseInsensitive) == 0;
+                });
+                brush.terrain = custom == world.customTerrain.cend() ? paletteValue(target, Terrain::Count) : custom.key();
+                if (isCustomTerrain(brush.terrain) && !world.customTerrain.contains(brush.terrain)) {
+                    throw std::invalid_argument("This custom material is not configured in the project.");
+                }
+            }
             if (brush.tool == Tool::Biome) { brush.biome = paletteValue(target, Biome::Count); }
             if (brush.tool == Tool::Layer) {
                 const auto layer = std::find_if(paintLayers.begin(), paintLayers.end(), [&](Layer layer) {

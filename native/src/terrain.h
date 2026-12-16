@@ -24,7 +24,12 @@ inline constexpr int MinExtent = 16;
 inline constexpr int MaxExtent = 4096;
 inline constexpr qsizetype MaxLegacyProjectBytes = 256 * 1024 * 1024;
 
-enum class Terrain : quint8 { Grass, Sand, Stone, Dirt, Gravel, Snow, Terracotta, Deepslate, Mud, Beach, CoarseDirt, StoneMix, Netherrack, EndStone, Sandstone, Count };
+inline constexpr int CustomTerrainCount = 96;
+enum class Terrain : quint8 {
+    Grass, Sand, Stone, Dirt, Gravel, Snow, Terracotta, Deepslate, Mud, Beach, CoarseDirt, StoneMix, Netherrack, EndStone, Sandstone,
+    CustomFirst, Count = int(CustomFirst) + CustomTerrainCount
+};
+inline bool isCustomTerrain(Terrain terrain) { return terrain >= Terrain::CustomFirst && terrain < Terrain::Count; }
 enum class Biome : quint8 {
     Plains, Forest, Desert, Ocean, SnowyPlains, Taiga, Badlands, Jungle, Swamp, NetherWastes, TheEnd,
     River, FrozenOcean, FrozenRiver, DeepOcean, SnowyTaiga, TheVoid, DripstoneCaves, LushCaves, Count
@@ -106,7 +111,44 @@ struct SurfaceSettings {
     QVector<ResourceDeposit> deposits;
     std::optional<Terrain> subsurface;
     std::optional<Biome> undergroundBiome;
+    bool topLayersFollowTerrain = false;
+    bool subsurfaceLayersFollowTerrain = false;
     bool operator==(const SurfaceSettings &) const = default;
+};
+
+struct TerrainMaterial {
+    QString id;
+    QMap<QString, QString> properties;
+    int blockType = -1;
+    int blockData = 0;
+    bool operator==(const TerrainMaterial &) const = default;
+};
+
+struct CustomTerrain {
+    enum class Mode : quint8 { Simple, Noise, Blobs, Layered };
+    struct Row {
+        TerrainMaterial material;
+        int occurrence = 1;
+        float scale = 1;
+        bool operator==(const Row &) const = default;
+    };
+    struct Variation {
+        int range = 0;
+        int roughness = 0;
+        float scale = 1;
+        bool operator==(const Variation &) const = default;
+    };
+    QString name;
+    Mode mode = Mode::Simple;
+    QVector<Row> rows;
+    std::optional<Biome> biome;
+    std::optional<QRgb> color;
+    float scale = 1;
+    bool repeat = false;
+    double xSlope = 0;
+    double zSlope = 0;
+    std::optional<Variation> variation;
+    bool operator==(const CustomTerrain &) const = default;
 };
 
 struct CaveLayerSettings {
@@ -191,11 +233,14 @@ struct World {
     bool showOverlays = true;
     DimensionEdges edges;
     std::optional<TileFactorySettings> tileFactory;
+    QMap<Terrain, CustomTerrain> customTerrain;
 
     qsizetype index(QPoint point) const;
     const Cell &at(QPoint point) const;
     Cell &at(QPoint point);
     bool contains(QPoint point) const;
+    QString terrainName(Terrain terrain) const;
+    QColor terrainColor(Terrain terrain) const;
 };
 
 struct DimensionKey {

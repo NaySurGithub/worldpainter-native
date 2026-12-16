@@ -32,6 +32,7 @@ On Linux or Windows, use the same CMake configure and build steps with `CMAKE_PR
 - **Edit → Dimension border** configures finite or endless water, lava, void, and barrier borders, plus bedrock or barrier walls and roofs. Selected-tile export skips finite borders and outer walls. Native projects store these settings, and Java imports retain them.
 - **Generate underground resources** uses resource layer intensity, vertical ranges, and per-material placement settings from an imported Java project. Paint the Resources layer to change local intensity.
 - **Project materials** exports the dimension's stored subsurface, including WorldPainter's Stone Mix with granite, diorite, andesite, tuff, and oriented deepslate.
+- Imported custom terrain appears in the material picker under its original name. Paint it onto terrain, save its definitions in `.wpnative`, or save the edits to a Java project copy. Minecraft export supports single-block materials, random noise, blobs, and layered mixes, including layer variation and terrain-relative anchoring.
 - **Edit → Underground biome** sets the biome beneath the terrain's top layer. The surface keeps its painted or automatic biome.
 - **Carve Caverns, Chasms and Caves** applies the painted layers with the depth limits and intensity from an imported Java project. The editor supports painting these layers and keeping their settings in a native project.
 - **Add cave mushrooms and glow lichen** uses the decoration ranges from imported Java projects. Glow lichen is available from Minecraft 1.17 onward and can be waterlogged.
@@ -160,6 +161,14 @@ Seven terrain fixtures compare fixed-point elevations, water levels, terrain IDs
 Eight height-map export fixtures compare the complete PNG or TIFF bytes, including missing tiles, negative tile coordinates, hidden chunks, and a legacy project with a different build-height baseline. Two height-map import fixtures compare raw heights, water, terrain IDs, and void flags after PNG or 32-bit TIFF import. The official portable distribution's TIFF writer throws when asked to write 32-bit floating-point pixels. The native editor currently offers the integer sample formats for export.
 
 Resize fixtures compare the complete `.world` bytes against WorldPainter 2.27.1. They cover adding and replacing flat tiles, extending scaled noise terrain with beaches and lava, and extending an alpine terrain composed from multiple noise maps. The alpine fixture fixes the Java random seed for Frost feathering. Two authored factory fixtures compare complete flat and noise files before and after direct expansion. Java loads the native-authored files and generates matching tiles from their saved factory settings. Java also reopens fixtures for partial crops, restored columns, and an added Nether dimension. Those checks include the original annotation layer on the retained Overworld tile.
+
+Three custom-terrain Minecraft exports match WorldPainter 2.27.1 file for file across Minecraft 1.21.11 and 1.12. The reference covers oriented logs, terrain-relative layers, sloped and varied subsurface layers, and blob mixtures. The `custom_terrain_parity` test also checks the random-noise fixture, where the Java reference uses a fixed random seed.
+
+```sh
+java -Djava.awt.headless=true -Duser.home="$ref" -cp '/path/to/worldpainter/lib/*' \
+  native/reference/ExportReference.java controlledCustomNoise "$ref/custom-noise"
+native/build/worldpainter_checks --check-custom-terrain "$ref/custom-noise/Controlled Flat.world"
+```
 
 ## Remaining parity work
 

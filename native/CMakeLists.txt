@@ -7,8 +7,11 @@ find_package(TIFF 4.5 REQUIRED)
 qt_standard_project_setup()
 
 add_library(worldpainter_core STATIC src/terrain.cpp src/upstream_terrain.cpp src/nbt.cpp src/anvil.cpp src/java_serialization.cpp
-    src/java_project.cpp src/java_terrain.cpp src/legacy_world.cpp src/height_map.cpp)
+    src/java_project.cpp src/java_terrain.cpp src/legacy_world.cpp src/height_map.cpp src/custom_terrain.cpp)
 qt_add_resources(worldpainter_core "java_project" PREFIX "/worldpainter" BASE resources FILES resources/java-project-schema.gz)
+set(MINECRAFT_DATA "${CMAKE_CURRENT_SOURCE_DIR}/../WorldPainter/WPCore/src/main/resources/org/pepsoft/minecraft")
+qt_add_resources(worldpainter_core "minecraft_materials" PREFIX "/worldpainter" BASE "${MINECRAFT_DATA}"
+    FILES "${MINECRAFT_DATA}/mc-materials.csv" "${MINECRAFT_DATA}/legacy-mc-blocks.json")
 target_compile_features(worldpainter_core PUBLIC cxx_std_20)
 target_compile_options(worldpainter_core PRIVATE
     $<$<CXX_COMPILER_ID:AppleClang,Clang,GNU>:-ffp-contract=off>
@@ -43,6 +46,8 @@ if(BUILD_TESTING)
     add_test(NAME mcp_connections COMMAND mcp_checks $<TARGET_FILE:WorldPainterNative>)
     add_executable(worldpainter_checks tests/core_checks.cpp)
     target_link_libraries(worldpainter_checks PRIVATE worldpainter_core)
+    add_test(NAME custom_terrain_parity COMMAND worldpainter_checks --check-custom-terrain
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/custom-terrain.world")
     add_executable(export_parity tests/export_parity.cpp)
     target_link_libraries(export_parity PRIVATE worldpainter_core)
     add_test(NAME export_parity COMMAND export_parity)

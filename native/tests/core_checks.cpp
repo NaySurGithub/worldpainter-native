@@ -208,6 +208,36 @@ void checkAuthoredTileFactory(const QString &kind, const QString &javaPath, cons
         }
     }
 }
+
+void exportCustomTerrain(const QString &source, const QString &destination, wp::ExportSettings::Edition edition) {
+    using namespace wp;
+    const auto imported = readLegacyWorld(source);
+    const auto &world = imported.world;
+    require(world.customTerrain.size() >= 4 && world.terrainName(world.at({0, 0}).terrain) == "Cross grain" &&
+            world.at({48, 23}).terrain == Terrain(int(Terrain::CustomFirst) + 1) &&
+            world.surfaceSettings && world.surfaceSettings->topLayersFollowTerrain &&
+            world.surfaceSettings->subsurfaceLayersFollowTerrain &&
+            world.surfaceSettings->subsurface == Terrain(int(Terrain::CustomFirst) + 3),
+            "Imported custom terrain retains materials, columns, and anchors");
+    QTemporaryDir directory;
+    require(directory.isValid(), "Could not create a custom terrain test directory");
+    const auto path = QDir(directory.path()).filePath("custom.wpnative");
+    writeWorkspace(imported.project(), path);
+    auto reopened = readWorkspace(path);
+    const auto &saved = *reopened.dimensions.constFind(Overworld);
+    require(saved.customTerrain == world.customTerrain && saved.surfaceSettings == world.surfaceSettings &&
+            saved.cells == world.cells, "Native workspace retained custom terrain");
+    const auto copy = QDir(directory.path()).filePath("painted.world");
+    auto painted = reopened;
+    painted.dimensions[Overworld].at({120, 120}).terrain = Terrain::CustomFirst;
+    writeLegacyCopy(painted.legacySource, painted, copy);
+    const auto changed = readLegacyWorld(copy).world;
+    require(changed.customTerrain == world.customTerrain && changed.at({120, 120}).terrain == Terrain::CustomFirst,
+            "Java copy preserves the configured custom terrain and the painted material slot");
+    exportAnvil(reopened, destination, {.mode = ExportSettings::Mode::Survival, .allowCommands = false,
+        .edition = edition, .layout = ExportSettings::Layout::WorldPainter, .subsurface = ExportSettings::Subsurface::Project,
+        .starterChest = true, .clockMillis = 1700000000000LL});
+}
 }
 
 int main(int argc, char **argv) {
@@ -215,6 +245,26 @@ int main(int argc, char **argv) {
     try {
         using namespace wp;
         const auto arguments = app.arguments();
+        if (arguments.size() == 5 && arguments[1] == "--export-custom-terrain") {
+            exportCustomTerrain(arguments[2], arguments[3],
+                arguments[4] == "1.12" ? ExportSettings::Edition::Java112 : ExportSettings::Edition::Java12111);
+            return 0;
+        }
+        if (arguments.size() == 3 && arguments[1] == "--check-custom-terrain") {
+            QTemporaryDir directory;
+            require(directory.isValid(), "Could not create a custom terrain test directory");
+            const QDir output(QDir(directory.path()).filePath("minecraft"));
+            exportCustomTerrain(arguments[2], output.path(), ExportSettings::Edition::Java12111);
+            for (const auto &[file, digest] : {std::pair{"level.dat", "4d7fa5c62b0ad396e66230c43ef62f8085e29767fff6255e05275165ee6592d1"},
+                                            {"session.lock", "121bd109d766c8df8316f3924cbb3023e02ae3d4e0fdd3174dd7736eba53ac0f"},
+                                            {"region/r.0.0.mca", "bb2d81111b11106de6d5ab9afeb3fa5b04ff3e5572f0bf5ccb8b2aaecfccbe47"}}) {
+                QFile created(output.filePath(QString::fromLatin1(file)));
+                require(created.open(QIODevice::ReadOnly) &&
+                        QCryptographicHash::hash(created.readAll(), QCryptographicHash::Sha256).toHex() == digest,
+                        "Custom terrain export differs from the WorldPainter 2.27.1 reference");
+            }
+            return 0;
+        }
         if (arguments.size() >= 5 && arguments[1] == "--authored-java-factory") {
             checkAuthoredTileFactory(arguments[2], arguments[3], arguments[4]);
             if (arguments.size() == 7) {

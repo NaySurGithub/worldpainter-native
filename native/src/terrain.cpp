@@ -1,4 +1,5 @@
 #include "terrain.h"
+#include "custom_terrain.h"
 #include "legacy_world.h"
 #include "nbt.h"
 #include "perlin_noise.h"
@@ -184,7 +185,13 @@ const char *name(Tool tool) {
 const char *name(Terrain terrain) {
     static constexpr const char *labels[]{"Grass", "Sand", "Stone", "Dirt", "Gravel", "Snow", "Terracotta",
         "Deepslate", "Mud", "Beach", "Coarse dirt", "Stone mix", "Netherrack", "End stone", "Sandstone"};
-    return label(terrain, labels);
+    if (!isCustomTerrain(terrain)) { return label(terrain, labels); }
+    static const auto custom = [] {
+        std::array<QByteArray, CustomTerrainCount> result;
+        for (int i = 0; i < CustomTerrainCount; ++i) { result[i] = "Custom " + QByteArray::number(i + 1); }
+        return result;
+    }();
+    return custom[int(terrain) - int(Terrain::CustomFirst)].constData();
 }
 const char *name(Biome biome) {
     static constexpr const char *labels[]{"Plains", "Forest", "Desert", "Ocean", "Snowy plains", "Taiga",
@@ -211,7 +218,7 @@ const char *name(Layer layer) {
 QColor color(Terrain terrain) {
     static constexpr QRgb colors[]{0x6b8c5c, 0xd5be87, 0x92908a, 0x957052, 0x8e8576, 0xe7eeed,
                                   0xbc7657, 0x5a5a64, 0x61514b, 0xc2b285, 0x91674f, 0x8c8a83, 0x874946, 0xd1c797, 0xc9ae73};
-    return QColor::fromRgb(colors[static_cast<int>(terrain)]);
+    return QColor::fromRgb(isCustomTerrain(terrain) ? 0xb05eb5 : colors[static_cast<int>(terrain)]);
 }
 QColor color(Biome biome) {
     static constexpr QRgb colors[]{0xa7be6d, 0x4d975d, 0xf0cd86, 0x5a87ca, 0xc3e6ee, 0x63968a,
@@ -266,6 +273,18 @@ qsizetype World::index(QPoint point) const {
 const Cell &World::at(QPoint point) const { return cells[index(point)]; }
 Cell &World::at(QPoint point) { return cells[index(point)]; }
 bool World::contains(QPoint point) const { return bounds.contains(point) && at(point).present; }
+
+QString World::terrainName(Terrain terrain) const {
+    const auto custom = customTerrain.constFind(terrain);
+    return custom != customTerrain.cend() && !custom->name.isEmpty() ? custom->name : QString::fromLatin1(wp::name(terrain));
+}
+
+QColor World::terrainColor(Terrain terrain) const {
+    const auto custom = customTerrain.constFind(terrain);
+    if (custom == customTerrain.cend()) { return color(terrain); }
+    if (custom->color) { return QColor::fromRgb(*custom->color); }
+    return custom->rows.isEmpty() ? color(terrain) : QColor::fromRgb(terrainMaterialInfo(custom->rows.front().material).color);
+}
 
 World generate(QString name, QRect bounds, qint64 seed, int seaLevel, Landscape landscape) {
     validateBounds(bounds);
@@ -541,6 +560,7 @@ void Document::setActiveDimension(DimensionKey key) {
 void Document::addDimension(DimensionKey key, World world) {
     endStroke();
     if (key != active_ && !inactive_.contains(key)) {
+        if (world.customTerrain.isEmpty()) { world.customTerrain = worldFor(Overworld).customTerrain; }
         history_.push(new AddDimensionCommand(*this, key, std::move(world)));
     }
 }
@@ -1132,7 +1152,10 @@ static void writeWorld(const World &world, QIODevice &file) {
     stream.setVersion(StreamVersion);
     stream.writeRawData(Magic, 8);
     // Store bounded byte lengths so file input never allocates through QDataStream's container deserializers.
-    stream << quint16(world.tileFactory ? 17 : 16) << world.seed << qint16(world.seaLevel) << world.bounds << world.spawn << quint16(title.size());
+    const quint8 anchors = world.surfaceSettings ?
+        quint8(world.surfaceSettings->topLayersFollowTerrain) | (quint8(world.surfaceSettings->subsurfaceLayersFollowTerrain) << 1) : 0;
+    const quint16 version = !world.customTerrain.isEmpty() || anchors ? 18 : world.tileFactory ? 17 : 16;
+    stream << version << world.seed << qint16(world.seaLevel) << world.bounds << world.spawn << quint16(title.size());
     require(stream.writeRawData(title.constData(), title.size()) == title.size(), file.errorString());
     stream << quint8(world.surfaceSettings.has_value());
     if (world.surfaceSettings) {
@@ -1184,14 +1207,22 @@ static void writeWorld(const World &world, QIODevice &file) {
             if (*decoration) { stream << qint32(decoration->value().bottom) << qint32(decoration->value().top); }
         }
     }
-    stream << quint8(world.surfaceSettings ? world.surfaceSettings->subsurface.value_or(Terrain::Count) : Terrain::Count);
+    const auto noMaterial = version >= 18 ? Terrain::Count : Terrain::CustomFirst;
+    stream << quint8(world.surfaceSettings ? world.surfaceSettings->subsurface.value_or(noMaterial) : noMaterial);
     stream << quint8(world.surfaceSettings ? world.surfaceSettings->undergroundBiome.value_or(Biome::Count) : Biome::Count);
+    if (version >= 18) { stream << quint8(world.tileFactory.has_value()); }
     if (world.tileFactory) {
         const auto &settings = *world.tileFactory;
         require(isValidTileFactory(settings), "Invalid WorldPainter tile factory settings.");
         const quint8 flags = quint8(settings.beaches) | (quint8(settings.floodWithLava) << 1);
         stream << quint8(settings.shape) << qint32(settings.baseHeight) << qint16(settings.waterLevel)
                << double(settings.range) << settings.scale << flags << quint8(settings.topTerrain) << settings.themeRandomSeed;
+    }
+    if (version >= 18) {
+        const auto materials = encodeCustomTerrain(world.customTerrain);
+        require(materials.size() <= 16 * 1024 * 1024, "The custom terrain definitions are too large.");
+        stream << anchors << quint32(materials.size());
+        require(stream.writeRawData(materials.constData(), materials.size()) == materials.size(), file.errorString());
     }
     require(file.write(payload) == payload.size() && stream.status() == QDataStream::Ok, file.errorString());
 }
@@ -1205,7 +1236,7 @@ static World readWorld(QIODevice &file, qint64 length) {
     quint16 version, titleSize;
     qint16 sea;
     stream >> version >> world.seed >> sea >> world.bounds >> world.spawn >> titleSize;
-    require(stream.status() == QDataStream::Ok && version >= 1 && version <= 17, "Unsupported Native project format.");
+    require(stream.status() == QDataStream::Ok && version >= 1 && version <= 18, "Unsupported Native project format.");
     validateBounds(world.bounds);
     require(sea >= MinY && sea <= MaxY && titleSize <= 4096 && world.bounds.contains(world.spawn),
             "Invalid project metadata.");
@@ -1347,8 +1378,9 @@ static World readWorld(QIODevice &file, qint64 length) {
     if (version >= 14) {
         quint8 material;
         stream >> material;
-        require(stream.status() == QDataStream::Ok && material <= quint8(Terrain::Count), "Invalid subsurface material.");
-        if (world.surfaceSettings && material < quint8(Terrain::Count)) { world.surfaceSettings->subsurface = Terrain(material); }
+        const auto noMaterial = version >= 18 ? Terrain::Count : Terrain::CustomFirst;
+        require(stream.status() == QDataStream::Ok && material <= quint8(noMaterial), "Invalid subsurface material.");
+        if (world.surfaceSettings && material < quint8(noMaterial)) { world.surfaceSettings->subsurface = Terrain(material); }
     }
     if (version >= 16) {
         quint8 biome;
@@ -1356,7 +1388,12 @@ static World readWorld(QIODevice &file, qint64 length) {
         require(stream.status() == QDataStream::Ok && biome <= quint8(Biome::Count), "Invalid underground biome.");
         if (world.surfaceSettings && biome < quint8(Biome::Count)) { world.surfaceSettings->undergroundBiome = Biome(biome); }
     }
-    if (version >= 17) {
+    quint8 hasFactory = version == 17;
+    if (version >= 18) {
+        stream >> hasFactory;
+        require(stream.status() == QDataStream::Ok && hasFactory <= 1, "Invalid project tile factory flag.");
+    }
+    if (hasFactory) {
         quint8 shape, flags, terrain;
         qint32 height;
         qint16 water;
@@ -1369,6 +1406,20 @@ static World readWorld(QIODevice &file, qint64 length) {
                                      bool(flags & 1), bool(flags & 2), Terrain(terrain), randomSeed};
         require(isValidTileFactory(settings), "Invalid WorldPainter tile factory settings.");
         world.tileFactory = settings;
+    }
+    if (version >= 18) {
+        quint8 anchors;
+        quint32 length;
+        stream >> anchors >> length;
+        require(stream.status() == QDataStream::Ok && anchors <= 3 && length <= 16 * 1024 * 1024 &&
+                length < end - file.pos(), "Invalid custom terrain metadata.");
+        const auto materials = file.read(length);
+        require(materials.size() == length, "Incomplete custom terrain metadata.");
+        world.customTerrain = decodeCustomTerrain(materials);
+        if (world.surfaceSettings) {
+            world.surfaceSettings->topLayersFollowTerrain = anchors & 1;
+            world.surfaceSettings->subsurfaceLayersFollowTerrain = anchors & 2;
+        }
     }
     const auto count = qsizetype(world.bounds.width()) * world.bounds.height();
     const int cellBytes = version == 1 ? FirstCellBytes : version == 2 ? SecondCellBytes : version < 5 ? ResourceCellBytes : CellBytes;
@@ -1402,7 +1453,7 @@ static World readWorld(QIODevice &file, qint64 length) {
             }
         }
         require(std::isfinite(cell.height) && cell.height >= MinY && cell.height <= MaxY &&
-                cell.water >= MinY && cell.water <= MaxY && material < quint8(Terrain::Count) &&
+                cell.water >= MinY && cell.water <= MaxY && material < quint8(version >= 18 ? Terrain::Count : Terrain::CustomFirst) &&
                 biome < quint8(Biome::Count) && present <= (version >= 15 ? 30 : version >= 13 ? 14 : version >= 9 ? 6 : version >= 4 ? 2 : 1) &&
                 (present & 3) <= 2 &&
                 cell.resourceLevel <= 15 && cell.chasmLevel <= 15,

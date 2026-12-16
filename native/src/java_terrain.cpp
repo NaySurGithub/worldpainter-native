@@ -130,7 +130,15 @@ bool fillJavaTileFactory(const Object &factory, DimensionKey key, World &world, 
         const auto material = std::find_if(std::begin(JavaTerrainNames), std::end(JavaTerrainNames), [&](const char *candidate) {
             return entry && entry->text == QLatin1String(candidate);
         });
-        palette.push_back(Terrain(material - std::begin(JavaTerrainNames)));
+        auto terrain = material != std::end(JavaTerrainNames) ? Terrain(material - std::begin(JavaTerrainNames)) : Terrain::Count;
+        if (entry && entry->text.startsWith("CUSTOM_")) {
+            const int slot = entry->text.sliced(7).toInt() - 1;
+            if (slot >= 0 && slot < CustomTerrainCount) {
+                const auto candidate = Terrain(int(Terrain::CustomFirst) + slot);
+                if (world.customTerrain.contains(candidate)) { terrain = candidate; }
+            }
+        }
+        palette.push_back(terrain);
     }
 
     const PerlinNoise themeNoise(settings.number("seed"));

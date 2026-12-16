@@ -121,7 +121,7 @@ void Canvas::rebuild(QRect area) {
                 const float wave = std::sin(x * 0.20f + std::cos(z * 0.065f) * 2.0f + z * 0.31f);
                 pixel = shade(pixel, 1 + wave * 0.025f);
             } else {
-                pixel = color(cell.terrain);
+                pixel = world.terrainColor(cell.terrain);
                 if (layersVisible_) {
                     if (hasLayer(cell, Layer::Trees)) { pixel = blend(pixel, color(Layer::Trees), 0.5f); }
                     if (hasLayer(cell, Layer::Snow)) { pixel = blend(pixel, color(Layer::Snow), 0.92f); }

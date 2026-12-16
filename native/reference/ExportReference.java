@@ -11,11 +11,14 @@ import java.util.zip.GZIPOutputStream;
 import java.nio.ByteBuffer;
 import java.io.RandomAccessFile;
 import org.pepsoft.minecraft.JavaLevel;
+import org.pepsoft.minecraft.Material;
 import org.pepsoft.minecraft.MC118AnvilChunk;
 import org.pepsoft.minecraft.RegionFile;
 import org.pepsoft.worldpainter.Configuration;
 import org.pepsoft.worldpainter.DefaultPlugin;
 import org.pepsoft.worldpainter.Dimension;
+import org.pepsoft.worldpainter.MixedMaterial;
+import org.pepsoft.worldpainter.NoiseSettings;
 import org.pepsoft.worldpainter.Terrain;
 import org.pepsoft.worldpainter.TileFactoryFactory;
 import org.pepsoft.worldpainter.WPContext;
@@ -116,7 +119,7 @@ public final class ExportReference {
             case "controlledEndlessWater15" -> DefaultPlugin.JAVA_ANVIL_1_15;
             case "controlledEndlessVoid12" -> DefaultPlugin.JAVA_ANVIL;
             case "controlledEndlessVoidRegion" -> DefaultPlugin.JAVA_MCREGION;
-            case "controlledStoneMix12" -> DefaultPlugin.JAVA_ANVIL;
+            case "controlledStoneMix12", "controlledCustom12" -> DefaultPlugin.JAVA_ANVIL;
             default -> DefaultPlugin.JAVA_ANVIL_1_21_11;
         };
         Configuration.setInstance(new Configuration());
@@ -175,6 +178,55 @@ public final class ExportReference {
         if (args[0].equals("controlledUndergroundBiome")) { surface.setUndergroundBiome(175); }
         final var tile = factory.createTile(0, 0);
         surface.addTile(tile);
+        if (args[0].startsWith("controlledCustom")) {
+            final var variation = new NoiseSettings();
+            variation.setRange(3);
+            variation.setRoughness(2);
+            variation.setScale(0.85f);
+            final var definitions = new MixedMaterial[]{
+                    new MixedMaterial("Cross grain", new MixedMaterial.Row(Material.get("minecraft:oak_log", "axis", "x"), 1, 1),
+                            2, 0x7d5533),
+                    new MixedMaterial("Clay bands", new MixedMaterial.Row[]{
+                            new MixedMaterial.Row(Material.get("minecraft:orange_terracotta"), 2, 1),
+                            new MixedMaterial.Row(Material.get("minecraft:birch_planks"), 3, 1)}, -1, null,
+                            null, 0, 0, false),
+                    new MixedMaterial("Stone blend", new MixedMaterial.Row[]{
+                            new MixedMaterial.Row(Material.get("minecraft:polished_granite"), 300, 0.875f),
+                            new MixedMaterial.Row(Material.get("minecraft:polished_diorite"), 250, 1.125f),
+                            new MixedMaterial.Row(Material.STONE, 450, 1)}, -1, null, 1.25f),
+                    new MixedMaterial("Buried seams", new MixedMaterial.Row[]{
+                            new MixedMaterial.Row(Material.get("minecraft:polished_andesite"), 4, 1),
+                            new MixedMaterial.Row(Material.get("minecraft:red_sandstone"), 3, 1)}, -1, null,
+                            variation, 0.0625, -0.03125, true)
+            };
+            for (int i = 0; i < definitions.length; i++) {
+                world.setMixedMaterial(i, definitions[i]);
+                Terrain.setCustomMaterial(i, definitions[i]);
+            }
+            final boolean noise = args[0].equals("controlledCustomNoise");
+            if (noise) {
+                final var mixed = new MixedMaterial("Grain", new MixedMaterial.Row[]{
+                        new MixedMaterial.Row(Material.get("minecraft:blue_terracotta"), 250, 1),
+                        new MixedMaterial.Row(Material.get("minecraft:white_terracotta"), 750, 1)}, -1, null);
+                final var random = MixedMaterial.class.getDeclaredField("random");
+                random.setAccessible(true);
+                ((java.util.Random) random.get(mixed)).setSeed(123);
+                world.setMixedMaterial(4, mixed);
+                Terrain.setCustomMaterial(4, mixed);
+            }
+            surface.setTopLayerAnchor(Dimension.LayerAnchor.TERRAIN);
+            surface.setSubsurfaceLayerAnchor(Dimension.LayerAnchor.TERRAIN);
+            surface.setSubsurfaceMaterial(Terrain.CUSTOM_4);
+            for (int z = 0; z < 128; z++) {
+                for (int x = 0; x < 128; x++) {
+                    if (x < 32) { tile.setTerrain(x, z, Terrain.CUSTOM_1); }
+                    else if (x < 64) { tile.setTerrain(x, z, Terrain.CUSTOM_2); }
+                    else if (x < 96) { tile.setTerrain(x, z, Terrain.CUSTOM_3); }
+                    else if (noise) { tile.setTerrain(x, z, Terrain.CUSTOM_5); }
+                    if (x >= 32 && x < 96) { tile.setHeight(x, z, 57 + (x * 3 + z) % 12 * 0.125f); }
+                }
+            }
+        }
         if (args[0].equals("controlledReadOnly")) {
             tile.setBitLayerValue(ReadOnly.INSTANCE, 16, 16, true);
             tile.setBitLayerValue(ReadOnly.INSTANCE, 112, 80, true);

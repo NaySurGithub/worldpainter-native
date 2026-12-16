@@ -32,14 +32,14 @@ QColor interpolate(QColor low, QColor high, double strength) {
                             std::lerp(low.blueF(), high.blueF(), strength));
 }
 
-QColor surfaceColor(const Cell &cell) {
+QColor surfaceColor(const World &world, const Cell &cell) {
     if (cell.water > std::round(cell.height)) {
         const auto depth = std::clamp((cell.water - double(cell.height)) / 65.0, 0.0, 1.0);
         if (hasLayer(cell, Layer::Lava)) { return interpolate(QColor("#e8994f"), QColor("#a34222"), depth); }
         if (hasLayer(cell, Layer::Frost)) { return interpolate(QColor("#bfded7"), QColor("#4a7c8e"), depth); }
         return interpolate(QColor("#53999b"), QColor("#234d62"), depth);
     }
-    auto surface = color(cell.terrain);
+    auto surface = world.terrainColor(cell.terrain);
     if (hasLayer(cell, Layer::Snow)) { return color(Layer::Snow); }
     if (hasLayer(cell, Layer::Frost)) { return interpolate(surface, color(Layer::Frost), 0.55); }
     if (hasLayer(cell, Layer::Sand)) { return color(Layer::Sand); }
@@ -88,7 +88,7 @@ void ReliefView::rebuild() {
             const auto &cell = world.at({worldX, worldZ});
             const float altitude = std::max(cell.height, float(cell.water));
             samples_[z * lattice_.width() + x] = {QVector3D(worldX - center.x(), altitude - world.seaLevel, worldZ - center.y()),
-                 surfaceColor(cell), cell.present && !hasLayer(cell, Layer::Void)};
+                 surfaceColor(world, cell), cell.present && !hasLayer(cell, Layer::Void)};
         }
     }
 }

@@ -214,12 +214,12 @@ void Editor::buildWorkspace() {
     connect(canvas_, &Canvas::cursorMoved, this, [this](QPoint point) {
         const auto &cell = document_.world().at(point);
         position_->setText(QStringLiteral("X %1     Y %2     Z %3    ·    %4    ·    %5")
-            .arg(point.x()).arg(std::lround(cell.height)).arg(point.y()).arg(name(cell.terrain), name(cell.biome)));
+            .arg(point.x()).arg(std::lround(cell.height)).arg(point.y()).arg(document_.world().terrainName(cell.terrain), name(cell.biome)));
     });
     connect(canvas_, &Canvas::cursorLeft, this, [this] { position_->setText("Move over the map to inspect a column"); });
     connect(canvas_, &Canvas::zoomChanged, this, [this](double value) { zoom_->setText(QString::number(qRound(value * 100)) + '%'); });
     connect(canvas_, &Canvas::sampled, this, [this](const Cell &cell) {
-        materials_->setCurrentIndex(int(cell.terrain));
+        materials_->setCurrentIndex(materials_->findData(int(cell.terrain)));
         selectTool(Tool::Paint);
     });
     connect(canvas_, &Canvas::selectionCopyFinished, this, [this] { selectTool(canvas_->brush().tool); });
@@ -394,11 +394,10 @@ QWidget *Editor::buildInspector() {
     layout->addWidget(label("TOOL OPTIONS", "Eyebrow"));
     paintPages_ = new QStackedWidget;
     materials_ = new QComboBox;
-    for (int i = 0; i < int(Terrain::Count); ++i) {
-        materials_->addItem(swatch(color(Terrain(i))), QString::fromLatin1(name(Terrain(i))));
-    }
-    connect(materials_, &QComboBox::activated, this, [this](int i) { selectTool(Tool::Paint); canvas_->brush().terrain = Terrain(i); });
-    connect(materials_, &QComboBox::currentIndexChanged, this, [this](int i) { canvas_->brush().terrain = Terrain(i); });
+    connect(materials_, &QComboBox::activated, this, [this](int) { selectTool(Tool::Paint); });
+    connect(materials_, &QComboBox::currentIndexChanged, this, [this](int i) {
+        if (i >= 0) { canvas_->brush().terrain = Terrain(materials_->itemData(i).toInt()); }
+    });
     paintPages_->addWidget(materials_);
     auto *biome = new QComboBox;
     for (int i = 0; i < int(Biome::Count); ++i) { biome->addItem(swatch(color(Biome(i))), QString::fromLatin1(name(Biome(i)))); }
@@ -597,6 +596,18 @@ void Editor::updateDocumentLabels() {
     {
         const QSignalBlocker blocker(dimensions_);
         dimensions_->setCurrentIndex(int(dimensionKeys_.indexOf(document_.activeDimension())));
+    }
+    {
+        const QSignalBlocker blocker(materials_);
+        materials_->clear();
+        for (int i = 0; i < int(Terrain::Count); ++i) {
+            const auto terrain = Terrain(i);
+            if (!isCustomTerrain(terrain) || world.customTerrain.contains(terrain)) {
+                materials_->addItem(swatch(world.terrainColor(terrain)), world.terrainName(terrain), i);
+            }
+        }
+        materials_->setCurrentIndex(std::max(0, materials_->findData(int(canvas_->brush().terrain))));
+        canvas_->brush().terrain = Terrain(materials_->currentData().toInt());
     }
     const bool spawnEditable = document_.activeDimension() == Overworld;
     tools_->button(int(Tool::Spawn))->setEnabled(spawnEditable);
@@ -1242,9 +1253,9 @@ void Editor::manageBrushFilters() {
     layout->addRow("Slope", slopeRow);
     QVector<BrushTarget> targets{std::monostate{}};
     QStringList names{"None"};
-    for (int i = 0; i < int(Terrain::Count); ++i) {
-        targets.append(Terrain(i));
-        names.append(QStringLiteral("Material · %1").arg(QString::fromLatin1(name(Terrain(i)))));
+    for (int i = 0; i < materials_->count(); ++i) {
+        targets.append(Terrain(materials_->itemData(i).toInt()));
+        names.append(QStringLiteral("Material · %1").arg(materials_->itemText(i)));
     }
     for (int i = 0; i < int(Biome::Count); ++i) {
         targets.append(Biome(i));
