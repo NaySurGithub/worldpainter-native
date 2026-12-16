@@ -132,6 +132,7 @@ TerrainMaterial readJavaMaterial(const java::Object &material) {
     if (properties) {
         const auto append = [&](const Object *key, const Object *value) {
             if (key && value && key->kind == Object::Kind::String && value->kind == Object::Kind::String) {
+                if (!result.properties.contains(key->text)) { result.propertyOrder.append(key->text); }
                 result.properties.insert(key->text, value->text);
             }
         };

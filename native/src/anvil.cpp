@@ -207,6 +207,13 @@ public:
         return builtIn[int(block)];
     }
 
+    bool containsWater(Block block) const {
+        if (block < Block::Count) { return wp::containsWater(block); }
+        const auto &state = material(block);
+        return info(block).watery || state.properties.value("waterlogged") == "true" ||
+               (state.id == "minecraft:water" && state.properties.value("level", "0") == "0");
+    }
+
     bool empty(Block block) const {
         if (block < Block::Count) { return block == Block::Air; }
         const auto &name = material(block).id;
@@ -221,8 +228,8 @@ public:
             auto properties = compound({});
             for (auto it = value.properties.cbegin(); it != value.properties.cend(); ++it) {
                 properties.fields.emplace(it.key(), string(it.value()));
-                properties.keyOrder.push_back(it.key());
             }
+            properties.keyOrder = value.orderedPropertyNames();
             if (referenceFormat) {
                 const auto capacity = std::max(16u, std::bit_ceil(unsigned((properties.fields.size() * 4 + 2) / 3)));
                 const auto bucket = [capacity](QStringView key) {
@@ -1186,6 +1193,7 @@ public:
         const int waterOpacity = edition >= Edition::Java112 ? 3 : 1;
         const bool mcregion = edition == Edition::McRegion;
         int lowestChanged = height_ - 1, highestChanged = 0;
+        std::vector<int> lightReceivers;
         for (int cx = chunks.left(); cx <= chunks.right(); ++cx) {
             for (int cz = chunks.top(); cz <= chunks.bottom(); ++cz) {
                 const auto &chunk = render(cx, cz);
@@ -1209,7 +1217,8 @@ public:
                         int pos = location(origin.x() + x, height_ - 1, origin.y() + z);
                         for (int y = height_ - 1; y >= 0; --y, pos -= plane_) {
                             const auto material = chunk.blocks[y / ChunkSize][(y % ChunkSize) * ChunkColumns + z * ChunkSize + x];
-                            const int loss = containsWater(material) ? waterOpacity : opacity(material, catalog);
+                            const int opacityValue = opacity(material, catalog);
+                            const int loss = opacityValue != 15 && catalog.containsWater(material) ? waterOpacity : opacityValue;
                             opacity_[pos] = loss;
                             if (mcregion && (y > highestInitial || highest < 0)) { continue; }
                             const bool litWaterSurface = waterOpacity == 1 && material == Block::Water && above == Block::Air;
@@ -1218,6 +1227,7 @@ public:
                             if (daylight && y <= highestInitial) { heights_[chunkId][z * ChunkSize + x] = y; }
                             block_[pos] = material >= Block::Count ? catalog.info(material).light :
                                 material == Block::Lava ? 15 : isLichen(material) ? 7 : material == Block::BrownMushroom ? 1 : 0;
+                            if (material >= Block::Count && catalog.info(material).receivesLight) { lightReceivers.push_back(pos); }
                             if (loss != 15 || block_[pos]) { lowestChanged = std::min(lowestChanged, y); }
                             if (loss != 0 || block_[pos]) { highestChanged = std::max(highestChanged, y); }
                             above = material;
@@ -1230,6 +1240,13 @@ public:
         else {
             spread(sky_);
             spread(block_);
+        }
+        // Some opaque blocks receive skylight from above while blocking its propagation.
+        for (const int pos : lightReceivers) {
+            const int y = pos / plane_;
+            if (y < lowestChanged || y > highestChanged) { continue; }
+            const int fromAbove = y == height_ - 1 ? 15 : sky_[pos + plane_];
+            sky_[pos] = fromAbove == 15 ? 15 : std::max(fromAbove - 1, 0);
         }
     }
 

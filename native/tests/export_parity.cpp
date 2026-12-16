@@ -21,7 +21,7 @@ int main(int argc, char **argv) {
         World world{.name = "Controlled Flat", .seed = 123, .seaLevel = MinY, .bounds = bounds, .spawn = {64, 64}};
         world.cells.fill(Cell{.height = 58, .terrain = Terrain::Stone}, 128 * 128);
         struct Fixture { const char *path; const char *sha256; };
-        enum class Pass { Terrain, Resources, Caverns, Chasms, Lighting, LegacyLighting, LitCaverns, Caves, Ceiling, Frost, FrozenLake, Selection };
+        enum class Pass { Terrain, Resources, Caverns, Chasms, Lighting, LegacyLighting, MaterialLighting, LitCaverns, Caves, Ceiling, Frost, FrozenLake, Selection };
         using Border = DimensionEdges::Border;
         using Boundary = DimensionEdges::Boundary;
         struct Case {
@@ -244,6 +244,10 @@ int main(int argc, char **argv) {
                 {"level.dat", "689b2f90c0ee77982183a05b40b3aa6fbcab1bbc7e90f83392bde6dc24da8054"},
                 {"session.lock", "121bd109d766c8df8316f3924cbb3023e02ae3d4e0fdd3174dd7736eba53ac0f"},
                 {"region/r.0.0.mcr", "dba80e7bb0f62544d9f5dc9bb87e04505f5a63dafca4713b23d8a57a4fb66bf5"}}, Pass::LegacyLighting},
+            {"1.21.11-material-lighting", ExportSettings::Edition::Java12111, {
+                {"level.dat", "4d7fa5c62b0ad396e66230c43ef62f8085e29767fff6255e05275165ee6592d1"},
+                {"session.lock", "121bd109d766c8df8316f3924cbb3023e02ae3d4e0fdd3174dd7736eba53ac0f"},
+                {"region/r.0.0.mca", "9bd4dbf82f2629bd424e16bad7008d971ad75cb14e41b4ca6dcac0dc54374b60"}}, Pass::MaterialLighting},
         };
         int failures = 0;
         int argument = 1;
@@ -255,7 +259,7 @@ int main(int argc, char **argv) {
                 .includeResources = test.pass == Pass::Resources,
                 .includeCaverns = test.pass == Pass::Caverns || test.pass == Pass::Chasms || test.pass == Pass::LitCaverns || test.pass == Pass::Caves,
                 .includeLighting = test.pass == Pass::Lighting || test.pass == Pass::LegacyLighting ||
-                    test.pass == Pass::LitCaverns || test.waterlogged,
+                    test.pass == Pass::MaterialLighting || test.pass == Pass::LitCaverns || test.waterlogged,
                 .scheduleFluids = test.pass == Pass::LitCaverns,
                 .selectedOverworldTiles = test.pass == Pass::Selection ? std::optional<QRect>(QRect(1, 0, 1, 1)) : std::nullopt,
                 .clockMillis = 1700000000000LL};
@@ -381,6 +385,35 @@ int main(int argc, char **argv) {
                         throw std::runtime_error("Cave decorations were lost during project round trip.");
                     }
                 }
+            }
+            if (test.pass == Pass::MaterialLighting) {
+                if (argc > argument) {
+                    const QFileInfo save(QString::fromLocal8Bit(argv[argument]));
+                    input = readLegacyWorld(save.dir().filePath(save.fileName() + ".world")).world;
+                } else {
+                    const auto cover = [&](QString name, TerrainMaterial material, QRect area) {
+                        GroundCoverSettings settings{.name = name, .material = {.name = name, .rows = {{material}}}};
+                        GroundCoverLayer layer{settings, QBitArray(input.cells.size())};
+                        for (int z = area.top(); z <= area.bottom(); ++z) {
+                            for (int x = area.left(); x <= area.right(); ++x) { layer.painted.setBit(input.index({x, z})); }
+                        }
+                        input.groundCover.insert(name, std::move(layer));
+                    };
+                    cover("Steps", {.id = "minecraft:oak_stairs", .properties = {{"facing", "east"}, {"half", "bottom"}, {"shape", "straight"},
+                        {"waterlogged", "false"}}, .propertyOrder = {"waterlogged", "half", "shape", "facing"}}, QRect(24, 7, 18, 4));
+                    cover("Torches", {"minecraft:torch"}, QRect(31, 23, 1, 1));
+                    cover("Chains", {"minecraft:chain", {{"axis", "y"}, {"waterlogged", "true"}}}, QRect(47, 43, 7, 9));
+                    for (int z = 43; z < 52; ++z) {
+                        for (int x = 46; x < 55; ++x) {
+                            auto &cell = input.at({x, z});
+                            cell.height = 53;
+                            cell.water = 56;
+                        }
+                    }
+                }
+                const auto project = path + ".wpnative";
+                writeProject(input, project);
+                input = readProject(project);
             }
             if (test.pass == Pass::LegacyLighting) {
                 for (int z = 25; z < 44; ++z) {

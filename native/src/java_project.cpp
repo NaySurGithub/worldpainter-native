@@ -303,9 +303,9 @@ private:
             auto &values = clone(field(properties, "values"));
             keys.children.clear();
             values.children.clear();
-            for (auto it = material.properties.cbegin(); it != material.properties.cend(); ++it) {
-                keys.children.push_back(&string(it.key()));
-                values.children.push_back(&string(it.value()));
+            for (const auto &key : material.orderedPropertyNames()) {
+                keys.children.push_back(&string(key));
+                values.children.push_back(&string(material.properties.value(key)));
             }
             properties.fields["keys"] = &keys;
             properties.fields["values"] = &values;

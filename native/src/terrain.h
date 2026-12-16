@@ -139,7 +139,9 @@ struct TerrainMaterial {
     QMap<QString, QString> properties;
     int blockType = -1;
     int blockData = 0;
-    bool operator==(const TerrainMaterial &) const = default;
+    QStringList propertyOrder;
+    QStringList orderedPropertyNames() const;
+    bool operator==(const TerrainMaterial &other) const;
 };
 
 struct CustomTerrain {

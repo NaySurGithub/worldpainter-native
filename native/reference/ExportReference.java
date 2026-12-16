@@ -195,7 +195,8 @@ public final class ExportReference {
         final boolean decorated = args[0].contains("Decorated");
         final boolean wetDecorations = args[0].equals("controlledCavernsDecoratedWet");
         final boolean legacyLights = args[0].startsWith("controlledLegacyLights");
-        final boolean lighting = wetDecorations || legacyLights || args[0].equals("controlledLights") || args[0].equals("controlledLightsCave");
+        final boolean materialLights = args[0].equals("controlledMaterialLights");
+        final boolean lighting = wetDecorations || legacyLights || materialLights || args[0].equals("controlledLights") || args[0].equals("controlledLightsCave");
         final boolean lightCave = args[0].equals("controlledLightsCave");
         final File folder = Files.createDirectories(Path.of(args[1])).toFile();
         final boolean legacy = platform == DefaultPlugin.JAVA_MCREGION || platform == DefaultPlugin.JAVA_ANVIL
@@ -233,6 +234,30 @@ public final class ExportReference {
             }
             for (int z = 66; z < 87; z++) {
                 for (int x = 72; x < 96; x++) { tile.setHeight(x, z, 86); }
+            }
+        }
+        if (materialLights) {
+            final var stairProperties = new java.util.LinkedHashMap<String, String>();
+            stairProperties.put("waterlogged", "false");
+            stairProperties.put("half", "bottom");
+            stairProperties.put("shape", "straight");
+            stairProperties.put("facing", "east");
+            final var stairs = Material.get("minecraft:oak_stairs", stairProperties);
+            final var chains = Material.get("minecraft:chain", Map.of("axis", "y", "waterlogged", "true"));
+            final var steps = new GroundCoverLayer("Steps", MixedMaterial.create("Steps", stairs), Color.ORANGE);
+            final var lamps = new GroundCoverLayer("Torches", MixedMaterial.create("Torches", Material.get("minecraft:torch")), Color.YELLOW);
+            final var submerged = new GroundCoverLayer("Chains", MixedMaterial.create("Chains", chains), Color.GRAY);
+            surface.setCustomLayers(List.of(steps, lamps, submerged));
+            for (int z = 7; z < 11; z++) {
+                for (int x = 24; x < 42; x++) { tile.setBitLayerValue(steps, x, z, true); }
+            }
+            tile.setBitLayerValue(lamps, 31, 23, true);
+            for (int z = 43; z < 52; z++) {
+                for (int x = 46; x < 55; x++) {
+                    tile.setHeight(x, z, 53);
+                    tile.setWaterLevel(x, z, 56);
+                    if (x != 46 && x != 54) { tile.setBitLayerValue(submerged, x, z, true); }
+                }
             }
         }
         if (args[0].startsWith("controlledAnnotations")) {

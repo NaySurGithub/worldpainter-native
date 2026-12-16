@@ -24,7 +24,9 @@ QJsonObject materialJson(const TerrainMaterial &material) {
     for (auto it = material.properties.cbegin(); it != material.properties.cend(); ++it) {
         properties.insert(it.key(), it.value());
     }
-    return {{"name", material.id}, {"properties", properties}, {"blockId", material.blockType}, {"dataValue", material.blockData}};
+    QJsonObject entry{{"name", material.id}, {"properties", properties}, {"blockId", material.blockType}, {"dataValue", material.blockData}};
+    if (!material.propertyOrder.isEmpty()) { entry["propertyOrder"] = QJsonArray::fromStringList(material.orderedPropertyNames()); }
+    return entry;
 }
 
 TerrainMaterial materialFromJson(const QJsonObject &object) {
@@ -33,6 +35,10 @@ TerrainMaterial materialFromJson(const QJsonObject &object) {
     for (auto it = properties.begin(); it != properties.end(); ++it) {
         check(it.value().isString());
         material.properties.insert(it.key(), it.value().toString());
+    }
+    for (const auto key : object["propertyOrder"].toArray()) {
+        const auto name = key.toString();
+        if (material.properties.contains(name) && !material.propertyOrder.contains(name)) { material.propertyOrder.append(name); }
     }
     return material;
 }
@@ -77,6 +83,22 @@ const QMap<int, TerrainMaterial> &legacyMaterials() {
 }
 
 } // namespace
+
+QStringList TerrainMaterial::orderedPropertyNames() const {
+    QStringList names;
+    names.reserve(properties.size());
+    for (const auto &name : propertyOrder) {
+        if (properties.contains(name) && !names.contains(name)) { names.append(name); }
+    }
+    for (auto it = properties.cbegin(); it != properties.cend(); ++it) {
+        if (!names.contains(it.key())) { names.append(it.key()); }
+    }
+    return names;
+}
+
+bool TerrainMaterial::operator==(const TerrainMaterial &other) const {
+    return id == other.id && properties == other.properties && blockType == other.blockType && blockData == other.blockData;
+}
 
 bool validCustomTerrain(const CustomTerrain &terrain) {
     if (terrain.mode > CustomTerrain::Mode::Layered || terrain.rows.size() > 1024 ||
@@ -369,7 +391,7 @@ TerrainMaterialInfo terrainMaterialInfo(const TerrainMaterial &material) {
             if (fields.size() < 18) { continue; }
             auto &rows = result[QString::fromUtf8(fields[0])];
             rows.append({QString::fromUtf8(fields[1]), {fields[3].toInt(), fields[13].toInt(), fields[6] == "true", fields[7] == "true",
-                fields[15] == "true", fields[0].endsWith("_leaves"), fields[16].toUInt(nullptr, 16)}});
+                fields[15] == "true", fields[0].endsWith("_leaves"), fields[16].toUInt(nullptr, 16), fields[4] == "true"}});
         }
         return result;
     }();
