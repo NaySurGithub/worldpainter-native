@@ -526,6 +526,7 @@ void Editor::buildMenus() {
     edit->addSeparator();
     edit->addAction("Resize dimension…", this, &Editor::resizeWorld);
     edit->addAction("Dimension border…", this, &Editor::editDimensionEdges);
+    edit->addAction("Underground biome…", this, &Editor::editUndergroundBiome);
     edit->addAction("Add dimension…", this, &Editor::newDimension);
     auto *selection = menuBar()->addMenu("&Selection");
     selection->addAction("Select all", QKeySequence::SelectAll, this, [this] { document_.setSelection(true); });
@@ -1106,6 +1107,22 @@ void Editor::editDimensionEdges() {
     if (accept(dialog, layout, "Apply")) {
         document_.setDimensionEdges({borderType(), width->value(), level->value(),
                                       Boundary(wall->currentIndex()), Boundary(roof->currentIndex())});
+    }
+}
+
+void Editor::editUndergroundBiome() {
+    if (busy_) { return; }
+    QDialog dialog(this);
+    auto *layout = form(dialog, "Underground biome");
+    auto *biome = new QComboBox(&dialog);
+    biome->addItem("Use surface biomes");
+    for (int i = 0; i < int(Biome::Count); ++i) { biome->addItem(QString::fromLatin1(name(Biome(i)))); }
+    const auto &settings = document_.world().surfaceSettings;
+    if (settings && settings->undergroundBiome) { biome->setCurrentIndex(int(*settings->undergroundBiome) + 1); }
+    layout->addRow("Biome below the terrain", biome);
+    if (accept(dialog, layout, "Apply")) {
+        const int index = biome->currentIndex();
+        document_.setUndergroundBiome(index > 0 ? std::optional<Biome>(Biome(index - 1)) : std::nullopt);
     }
 }
 

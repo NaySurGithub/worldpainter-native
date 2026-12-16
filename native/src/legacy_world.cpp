@@ -108,6 +108,8 @@ Biome convertBiome(int value, bool &converted) {
         case 30: return Biome::SnowyTaiga;
         case 37: return Biome::Badlands;
         case 127: return Biome::TheVoid;
+        case 174: return Biome::DripstoneCaves;
+        case 175: return Biome::LushCaves;
         default: converted = true; return Biome::Plains;
     }
 }
@@ -173,6 +175,11 @@ static SurfaceSettings surfaceSettings(const Object &dimension) {
     settings.topDepthVariation = std::clamp<qint64>(dimension.number("topLayerVariation", 4), 0, 2048);
     settings.coverSteepTerrain = dimension.number("coverSteepTerrain", 1);
     settings.bottomless = dimension.number("bottomless");
+    if (const auto *biome = dimension.get("undergroundBiome")) {
+        bool converted = false;
+        const auto value = convertBiome(int(biome->number("value", 255)), converted);
+        if (!converted) { settings.undergroundBiome = value; }
+    }
     if (const auto *terrain = dimension.get("subsurfaceMaterial")) {
         static constexpr const char *names[]{"GRASS", "SAND", "STONE", "DIRT", "GRAVEL", "SNOW",
             "HARDENED_CLAY", "DEEPSLATE", "MUD", "", "COARSE_DIRT", "STONE_MIX", "NETHERRACK", "END_STONE", "SANDSTONE"};
@@ -526,7 +533,7 @@ void writeLegacyCopy(QByteArrayView source, const Project &project, const QStrin
                     *offsetOf(materials, "Missing Java terrain buffer.", i, 1) = char(JavaTerrain[int(edited.terrain)]);
                 }
                 if (old.biome != edited.biome || old.biomeExplicit != edited.biomeExplicit) {
-                    static constexpr quint8 JavaBiome[]{1, 4, 2, 0, 12, 5, 37, 21, 6, 8, 9, 7, 10, 11, 24, 30, 127};
+                    static constexpr quint8 JavaBiome[]{1, 4, 2, 0, 12, 5, 37, 21, 6, 8, 9, 7, 10, 11, 24, 30, 127, 174, 175};
                     *offsetOf(masks.biomes, "The Java project has no writable biome array for an edited tile.", i, 1) =
                         char(edited.biomeExplicit || edited.biome != Biome::Plains ? JavaBiome[int(edited.biome)] : 255);
                 }

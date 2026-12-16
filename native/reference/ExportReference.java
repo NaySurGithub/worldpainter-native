@@ -172,6 +172,7 @@ public final class ExportReference {
                 : args[0].equals("controlledSandstoneSubsurface") ? Terrain.SANDSTONE : Terrain.STONE);
         surface.setTopLayerMinDepth(3);
         surface.setTopLayerVariation(0);
+        if (args[0].equals("controlledUndergroundBiome")) { surface.setUndergroundBiome(175); }
         final var tile = factory.createTile(0, 0);
         surface.addTile(tile);
         if (args[0].equals("controlledReadOnly")) {

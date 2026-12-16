@@ -186,7 +186,8 @@ const char *name(Terrain terrain) {
 }
 const char *name(Biome biome) {
     static constexpr const char *labels[]{"Plains", "Forest", "Desert", "Ocean", "Snowy plains", "Taiga",
-        "Badlands", "Jungle", "Swamp", "Nether wastes", "The End", "River", "Frozen ocean", "Frozen river", "Deep ocean", "Snowy taiga", "The Void"};
+        "Badlands", "Jungle", "Swamp", "Nether wastes", "The End", "River", "Frozen ocean", "Frozen river", "Deep ocean", "Snowy taiga",
+        "The Void", "Dripstone caves", "Lush caves"};
     return label(biome, labels);
 }
 const char *name(Layer layer) {
@@ -212,7 +213,8 @@ QColor color(Terrain terrain) {
 }
 QColor color(Biome biome) {
     static constexpr QRgb colors[]{0xa7be6d, 0x4d975d, 0xf0cd86, 0x5a87ca, 0xc3e6ee, 0x63968a,
-                                  0xda8464, 0x54a955, 0x829748, 0x9e5e56, 0xb9ae8b, 0x5f9acb, 0xa2c8e5, 0x8db7d7, 0x32578e, 0x85a69f, 0x242229};
+                                  0xda8464, 0x54a955, 0x829748, 0x9e5e56, 0xb9ae8b, 0x5f9acb, 0xa2c8e5, 0x8db7d7, 0x32578e, 0x85a69f,
+                                  0x242229, 0x8e6d54, 0x326645};
     return QColor::fromRgb(colors[static_cast<int>(biome)]);
 }
 QColor color(Layer layer) {
@@ -472,6 +474,19 @@ private:
     QBitArray changed_;
 };
 
+class UndergroundBiomeCommand : public QUndoCommand {
+public:
+    UndergroundBiomeCommand(Document &document, SurfaceSettings settings)
+        : QUndoCommand("Edit underground biome"), document_(document), dimension_(document.active_), alternate_(std::move(settings)) {}
+    void undo() override { std::swap(document_.worldFor(dimension_).surfaceSettings, alternate_); }
+    void redo() override { undo(); }
+
+private:
+    Document &document_;
+    DimensionKey dimension_;
+    std::optional<SurfaceSettings> alternate_;
+};
+
 Document::Document(QObject *parent) : QObject(parent) { history_.setUndoLimit(80); }
 
 void Document::replace(World world) {
@@ -625,6 +640,14 @@ void Document::setOverlays(QVector<MapOverlay> overlays, bool visible) {
 void Document::setDimensionEdges(DimensionEdges edges) {
     endStroke();
     if (world_.edges != edges) { history_.push(new DimensionEdgesCommand(*this, edges)); }
+}
+
+void Document::setUndergroundBiome(std::optional<Biome> biome) {
+    endStroke();
+    auto settings = world_.surfaceSettings.value_or(defaultSurfaceSettings(world_.seed, DimensionKey{.id = active_.id}));
+    if (settings.undergroundBiome == biome) { return; }
+    settings.undergroundBiome = biome;
+    history_.push(new UndergroundBiomeCommand(*this, std::move(settings)));
 }
 
 void Document::setSelection(bool selected) {
@@ -1103,7 +1126,7 @@ static void writeWorld(const World &world, QIODevice &file) {
     stream.setVersion(StreamVersion);
     stream.writeRawData(Magic, 8);
     // Store bounded byte lengths so file input never allocates through QDataStream's container deserializers.
-    stream << quint16(15) << world.seed << qint16(world.seaLevel) << world.bounds << world.spawn << quint16(title.size());
+    stream << quint16(16) << world.seed << qint16(world.seaLevel) << world.bounds << world.spawn << quint16(title.size());
     require(stream.writeRawData(title.constData(), title.size()) == title.size(), file.errorString());
     stream << quint8(world.surfaceSettings.has_value());
     if (world.surfaceSettings) {
@@ -1156,6 +1179,7 @@ static void writeWorld(const World &world, QIODevice &file) {
         }
     }
     stream << quint8(world.surfaceSettings ? world.surfaceSettings->subsurface.value_or(Terrain::Count) : Terrain::Count);
+    stream << quint8(world.surfaceSettings ? world.surfaceSettings->undergroundBiome.value_or(Biome::Count) : Biome::Count);
     require(file.write(payload) == payload.size() && stream.status() == QDataStream::Ok, file.errorString());
 }
 
@@ -1168,7 +1192,7 @@ static World readWorld(QIODevice &file, qint64 length) {
     quint16 version, titleSize;
     qint16 sea;
     stream >> version >> world.seed >> sea >> world.bounds >> world.spawn >> titleSize;
-    require(stream.status() == QDataStream::Ok && version >= 1 && version <= 15, "Unsupported Native project format.");
+    require(stream.status() == QDataStream::Ok && version >= 1 && version <= 16, "Unsupported Native project format.");
     validateBounds(world.bounds);
     require(sea >= MinY && sea <= MaxY && titleSize <= 4096 && world.bounds.contains(world.spawn),
             "Invalid project metadata.");
@@ -1312,6 +1336,12 @@ static World readWorld(QIODevice &file, qint64 length) {
         stream >> material;
         require(stream.status() == QDataStream::Ok && material <= quint8(Terrain::Count), "Invalid subsurface material.");
         if (world.surfaceSettings && material < quint8(Terrain::Count)) { world.surfaceSettings->subsurface = Terrain(material); }
+    }
+    if (version >= 16) {
+        quint8 biome;
+        stream >> biome;
+        require(stream.status() == QDataStream::Ok && biome <= quint8(Biome::Count), "Invalid underground biome.");
+        if (world.surfaceSettings && biome < quint8(Biome::Count)) { world.surfaceSettings->undergroundBiome = Biome(biome); }
     }
     const auto count = qsizetype(world.bounds.width()) * world.bounds.height();
     const int cellBytes = version == 1 ? FirstCellBytes : version == 2 ? SecondCellBytes : version < 5 ? ResourceCellBytes : CellBytes;

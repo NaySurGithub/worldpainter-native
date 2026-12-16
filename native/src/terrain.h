@@ -27,7 +27,7 @@ inline constexpr qsizetype MaxLegacyProjectBytes = 256 * 1024 * 1024;
 enum class Terrain : quint8 { Grass, Sand, Stone, Dirt, Gravel, Snow, Terracotta, Deepslate, Mud, Beach, CoarseDirt, StoneMix, Netherrack, EndStone, Sandstone, Count };
 enum class Biome : quint8 {
     Plains, Forest, Desert, Ocean, SnowyPlains, Taiga, Badlands, Jungle, Swamp, NetherWastes, TheEnd,
-    River, FrozenOcean, FrozenRiver, DeepOcean, SnowyTaiga, TheVoid, Count
+    River, FrozenOcean, FrozenRiver, DeepOcean, SnowyTaiga, TheVoid, DripstoneCaves, LushCaves, Count
 };
 enum class Layer : quint16 {
     Trees = 1, Snow = 2, Frost = 4, Sand = 8, Void = 16, Lava = 32, Resources = 64, Caverns = 128, Chasms = 256, Caves = 512,
@@ -105,6 +105,7 @@ struct SurfaceSettings {
     quint8 resourceMinimum = 0;
     QVector<ResourceDeposit> deposits;
     std::optional<Terrain> subsurface;
+    std::optional<Biome> undergroundBiome;
     bool operator==(const SurfaceSettings &) const = default;
 };
 
@@ -236,6 +237,7 @@ public:
     void resizeWorld(QRect bounds);
     void setOverlays(QVector<MapOverlay> overlays, bool visible);
     void setDimensionEdges(DimensionEdges edges);
+    void setUndergroundBiome(std::optional<Biome> biome);
     void setSelection(bool selected);
     QRect selectionBounds() const;
     void copySelection(QPoint destination, const SelectionCopy &options = {});
@@ -254,6 +256,7 @@ private:
     friend class AddDimensionCommand;
     friend class OverlayCommand;
     friend class DimensionEdgesCommand;
+    friend class UndergroundBiomeCommand;
     friend class SelectionCommand;
     void applyStamp(QPointF point);
     float filterStrength(QPoint point, float strength) const;

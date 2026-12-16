@@ -34,6 +34,7 @@ int main(int argc, char **argv) {
             bool waterlogged = false;
             std::optional<Terrain> subsurface;
             bool readOnly = false;
+            std::optional<Biome> undergroundBiome;
         };
         const Case cases[]{
             {"1.21.11", ExportSettings::Edition::Java12111, {
@@ -223,6 +224,10 @@ int main(int argc, char **argv) {
                 {"level.dat", "4d7fa5c62b0ad396e66230c43ef62f8085e29767fff6255e05275165ee6592d1"},
                 {"session.lock", "121bd109d766c8df8316f3924cbb3023e02ae3d4e0fdd3174dd7736eba53ac0f"},
                 {"region/r.0.0.mca", "4ea9463da5792a40b93aeafda655adb107387026bcc6e23f9335898ccc0a6015"}}, Pass::Terrain, {}, false, false, {}, true},
+            {"1.21.11-underground-biome", ExportSettings::Edition::Java12111, {
+                {"level.dat", "4d7fa5c62b0ad396e66230c43ef62f8085e29767fff6255e05275165ee6592d1"},
+                {"session.lock", "121bd109d766c8df8316f3924cbb3023e02ae3d4e0fdd3174dd7736eba53ac0f"},
+                {"region/r.0.0.mca", "656ac22fdf1e938a1e19cc8032ddcabb85522e0735a7cd52dda08efe6b3847d5"}}, Pass::Terrain, {}, false, false, {}, false, Biome::LushCaves},
         };
         int failures = 0;
         int argument = 1;
@@ -238,6 +243,24 @@ int main(int argc, char **argv) {
                 .selectedOverworldTiles = test.pass == Pass::Selection ? std::optional<QRect>(QRect(1, 0, 1, 1)) : std::nullopt,
                 .clockMillis = 1700000000000LL};
             auto input = world;
+            if (test.undergroundBiome) {
+                if (argc > argument) {
+                    const QFileInfo save(QString::fromLocal8Bit(argv[argument]));
+                    input = readLegacyWorld(save.dir().filePath(save.fileName() + ".world")).world;
+                } else {
+                    input.surfaceSettings = SurfaceSettings{.terrainSeed = 123, .minimumTopDepth = 3, .coverSteepTerrain = true};
+                    Document document;
+                    document.replace(input);
+                    document.setUndergroundBiome(test.undergroundBiome);
+                    input = document.world();
+                }
+                const auto projectPath = path + ".wpnative";
+                writeProject(input, projectPath);
+                input = readProject(projectPath);
+                if (!input.surfaceSettings || input.surfaceSettings->undergroundBiome != test.undergroundBiome) {
+                    throw std::runtime_error("Incorrect underground biome after project round trip.");
+                }
+            }
             if (test.readOnly) {
                 if (argc > argument) {
                     const QFileInfo save(QString::fromLocal8Bit(argv[argument]));

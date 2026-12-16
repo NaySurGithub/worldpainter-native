@@ -70,6 +70,7 @@ private:
     void exportHeight();
     void resizeWorld();
     void editDimensionEdges();
+    void editUndergroundBiome();
     void openMcp();
     void openRelief();
     void manageOverlays();

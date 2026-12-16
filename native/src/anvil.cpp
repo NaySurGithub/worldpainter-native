@@ -97,7 +97,8 @@ constexpr const char *blocks[]{"air", "grass_block", "sand", "stone", "dirt", "g
     "granite", "diorite", "andesite", "tuff", "deepslate", "deepslate"};
 static_assert(std::size(blocks) == int(Block::Count));
 constexpr const char *biomes[]{"plains", "forest", "desert", "ocean", "snowy_plains", "taiga", "badlands", "jungle",
-    "swamp", "nether_wastes", "the_end", "river", "frozen_ocean", "frozen_river", "deep_ocean", "snowy_taiga", "the_void"};
+    "swamp", "nether_wastes", "the_end", "river", "frozen_ocean", "frozen_river", "deep_ocean", "snowy_taiga", "the_void",
+    "dripstone_caves", "lush_caves"};
 
 using Border = DimensionEdges::Border;
 using Boundary = DimensionEdges::Boundary;
@@ -453,7 +454,7 @@ void setNibble(QByteArray &values, int index, quint8 value) {
 Tag byteArray(QByteArray values) { return Tag{.type = Type::Bytes, .bytes = std::move(values)}; }
 
 int legacyBiome(Biome biome) {
-    static constexpr int values[]{1, 4, 2, 0, 12, 5, 37, 21, 6, 8, 9, 7, 10, 11, 24, 30, 127};
+    static constexpr int values[]{1, 4, 2, 0, 12, 5, 37, 21, 6, 8, 9, 7, 10, 11, 24, 30, 127, 174, 175};
     return values[int(biome)];
 }
 
@@ -489,7 +490,7 @@ Biome quartBiome(const std::array<Cell, ChunkColumns> &columns, int firstX, int 
 
 QByteArray legacyChunkData(int x, int z, Edition edition, qint64 now, const std::array<Cell, ChunkColumns> &columns,
                            const std::array<int, ChunkColumns> &ground, std::span<SectionBlocks> sections, Tag::List blockEntities,
-                           bool covered) {
+                           bool covered, std::optional<Biome> undergroundBiome, int undergroundTop) {
     const int top = lastBuildHeight(edition);
     QVector<qint32> heights(ChunkColumns);
     QByteArray biomes2D(ChunkColumns, '\0');
@@ -548,7 +549,8 @@ QByteArray legacyChunkData(int x, int z, Edition edition, qint64 now, const std:
     QVector<qint32> biomes3D(64 * 16);
     for (int i = 0; i < biomes3D.size(); ++i) {
         const int row = i / 4 % 4 * 4, col = i % 4 * 4;
-        biomes3D[i] = legacyBiome(edition == Edition::Java115 ? columns[(row + 3) * ChunkSize + col + 3].biome : quartBiome(columns, col, row));
+        biomes3D[i] = legacyBiome(undergroundBiome && i / 16 * 4 < undergroundTop ? *undergroundBiome
+            : edition == Edition::Java115 ? columns[(row + 3) * ChunkSize + col + 3].biome : quartBiome(columns, col, row));
     }
     return zip(write(ordered({{"Level", ordered({
         {"Status", string("full")}, {"isLightOn", byte(1)}, {"zPos", integer(z)}, {"Sections", list(Type::Compound, std::move(sectionTags))},
@@ -621,6 +623,8 @@ struct RenderedChunk {
     Tag::List fluidTicks;
     int firstSection = 0;
     bool covered = false;
+    std::optional<Biome> undergroundBiome;
+    int undergroundTop = MinY;
 };
 
 struct SectionLight {
@@ -1114,6 +1118,18 @@ RenderedChunk renderChunk(const World &world, int chunkX, int chunkZ, const Expo
         }
     }
     if (!hasTerrain) { return {}; }
+    if (world.surfaceSettings && world.surfaceSettings->undergroundBiome) {
+        chunk.undergroundBiome = world.surfaceSettings->undergroundBiome;
+        int lowest = maximumY;
+        for (int z = 0; z < 4; ++z) {
+            for (int x = 0; x < 4; ++x) {
+                const int column = z * ChunkSize + x;
+                if (!columns[column].present) { continue; }
+                lowest = std::min(lowest, ground[column] - pattern.depth(world, origin + QPoint(x, z), ground[column], false));
+            }
+        }
+        chunk.undergroundTop = lowest / 4 * 4;
+    }
 
     chunk.blocks.resize(lastSection - firstSection + 1);
     auto &terrainSections = chunk.blocks;
@@ -1331,7 +1347,7 @@ QByteArray chunkData(RenderedChunk &chunk, int chunkX, int chunkZ, qint64 now, c
     auto &blockEntities = chunk.blockEntities;
     if (usesOldBuildHeight(settings.edition)) {
         return legacyChunkData(chunkX, chunkZ, settings.edition, now, chunk.columns, chunk.ground, chunk.blocks,
-                              std::move(blockEntities), chunk.covered);
+                              std::move(blockEntities), chunk.covered, chunk.undergroundBiome, chunk.undergroundTop);
     }
     const int firstSection = chunk.firstSection;
     const bool referenceFormat = usesWorldPainterCodec(settings);
@@ -1347,7 +1363,6 @@ QByteArray chunkData(RenderedChunk &chunk, int chunkX, int chunkZ, qint64 now, c
         const int row = i / 4 % 4 * 4, col = i % 4 * 4;
         climates[i] = referenceFormat ? quartBiome(chunk.columns, col, row) : chunk.columns[(row + 2) * ChunkSize + col + 2].biome;
     }
-    const bool hasBiomes = std::any_of(climates.begin(), climates.end(), [](Biome biome) { return biome != Biome::Plains; });
     for (int section = firstSection; section < firstSection + int(chunk.blocks.size()); ++section) {
         const auto &states = chunk.blocks[section - firstSection];
         for (int y = 0; y < ChunkSize; ++y) {
@@ -1364,10 +1379,16 @@ QByteArray chunkData(RenderedChunk &chunk, int chunkX, int chunkZ, qint64 now, c
         }
         const auto *light = lighting.empty() ? nullptr : &lighting[section - firstSection];
         const bool hasBlocks = std::any_of(states.begin(), states.end(), [](Block block) { return block != Block::Air; });
+        auto sectionBiomes = climates;
+        if (chunk.undergroundBiome) {
+            const int quartLayers = std::clamp((chunk.undergroundTop - section * ChunkSize) / 4, 0, 4);
+            std::fill_n(sectionBiomes.begin(), quartLayers * 16, *chunk.undergroundBiome);
+        }
+        const bool hasBiomes = std::any_of(sectionBiomes.begin(), sectionBiomes.end(), [](Biome biome) { return biome != Biome::Plains; });
         if (!referenceFormat || hasBlocks || hasBiomes || (light && (!light->sky.isEmpty() || !light->block.isEmpty()))) {
             auto blocksTag = palette<Block, int(Block::Count)>(states, 4, Type::Compound, referenceFormat && hasBlocks,
                 [referenceFormat](Block block) { return blockState(block, referenceFormat); });
-            auto biomeTag = palette<Biome, int(Biome::Count)>(climates, 1, Type::String, referenceFormat,
+            auto biomeTag = palette<Biome, int(Biome::Count)>(sectionBiomes, 1, Type::String, referenceFormat,
                                                              [](Biome biome) { return string(id(biomes[int(biome)])); });
             if (referenceFormat) {
                 sections.push_back(ordered({{"block_states", std::move(blocksTag)}, {"biomes", std::move(biomeTag)},
@@ -1775,6 +1796,8 @@ Biome oldBiome(const Tag &values, QPoint local, int elevation, Biome fallback) {
         case 30: case 31: return Biome::SnowyTaiga;
         case 37: case 38: case 39: return Biome::Badlands;
         case 127: return Biome::TheVoid;
+        case 174: return Biome::DripstoneCaves;
+        case 175: return Biome::LushCaves;
         default: return fallback;
     }
 }
