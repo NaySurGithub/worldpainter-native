@@ -55,30 +55,33 @@ The host can then inspect the map, paint with brushes, use undo and redo, save t
 
 ## Performance
 
-Measured against WorldPainter 2.27.1 on the same `.world` files, both exporting to Minecraft 1.21.11 with caves, resources
-and lighting. Hardware: Apple M4 (Mac16,12, 10 cores, 16 GB). Java runs on OpenJDK 17 with its default heap and its default
-thread count (10 threads for the large map, 1 for the small one, which is a single region). Times are medians of 3 runs and
-exclude process start.
+Measured against WorldPainter 2.27.1 on the same `.world` files, both exporting to Minecraft 1.21.11 with caves, resources,
+lighting and leaf distances. Hardware: Apple M4 (Mac16,12, 10 cores, 16 GB). Java runs on OpenJDK 17 with its default heap
+and its default thread count (10 threads for the large map, 1 for the small one, which is a single region). Times are
+medians of 3 runs and exclude process start.
 
 | | Native | Java 2.27.1 | |
 |---|---|---|---|
-| Export, 512 × 512 map | 2.1 s | 11.7 s | 5.6× faster |
-| Export, 2048 × 2048 map | 32.2 s | 68.1 s | 2.1× faster |
-| Peak memory, 2048 × 2048 export | 1.6 GB | 3.7 GB | 2.4× less |
-| Open the 2048 × 2048 `.world` | 0.21 s | 0.12 s | 1.7× slower |
-| Save it as `.world` | 0.22 s | 1.28 s | 5.8× faster |
+| Export, 512 × 512 map | 2.1 s | 11.7 s | 5.7× faster |
+| Export, 2048 × 2048 map | 26.5 s | 62.6 s | 2.4× faster |
+| Peak memory, 2048 × 2048 export | 1.65 GB | 3.89 GB | 2.4× less |
+| Open the 2048 × 2048 `.world` | 0.065 s | 0.113 s | 1.7× faster |
+| Save it as `.world` | 0.08 s | 1.30 s | 16× faster |
 | Launch to first window | about 0.5 s | about 1.0 s (splash) | |
 
 The maps are built by [bench/](bench/README.md): hills with six terrains, water, caves, a Plants layer and a Custom Objects
 layer. Caveats:
 
-- **Byte identity:** without caves, resources and lighting, both maps export byte for byte the same as Java run on one thread
-  (`bench_parity` checks the small one). With caves, resources and lighting the native export still differs from Java in
-  roughly half the chunks: leaf distances, lighting and some cave decorations are not ported exactly yet.
+- **Byte identity:** with caves, resources, lighting and leaf distances, both maps export byte for byte the same as Java run on
+  one thread. `bench_parity_full` checks the small map on every test run; the large map was compared by hand. Without
+  those steps, `bench_parity` checks the same. Two more maps cross region borders with Frost and objects, in 1.21.11 and 1.12
+  (`bench_parity_frost`, `bench_parity_frost_1_12`).
 - Java on several threads shares random generators between regions in an unpredictable order, so its own output changes from
   run to run; the native exporter always produces the single-threaded Java result.
 - Saving a `.world` patches the original file instead of writing the whole world again, which favours the native side.
-- Launch times are approximate: Java shows a splash screen first, and the native time is to its main window.
+- Launch times are approximate and were not measured again: Java shows a splash screen first, and the native time is to its
+  main window.
+- Runs of the large export vary by a few seconds (25 to 33 s natively, 54 to 64 s for Java).
 
 ## Status
 
