@@ -405,7 +405,7 @@ public:
     bool usesTerrain(Terrain terrain) const;
     void setSelection(bool selected);
     QRect selectionBounds() const;
-    void copySelection(QPoint destination, const SelectionCopy &options = {});
+    bool copySelection(QPoint destination, const SelectionCopy &options = {});
     void paintText(QPoint topLeft, const QImage &image, const Brush &paint, AnnotationSettings settings);
 
 signals:

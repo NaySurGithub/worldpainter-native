@@ -212,6 +212,7 @@ public:
 private:
     QJsonArray availableTools() const {
         const auto coordinate = integerSchema(-30000000, 30000000);
+        const QJsonObject flag{{"type", "boolean"}};
         QJsonArray tools{
             tool("world_info", "Describe the open terrain project, its bounds, custom materials, and custom layers.", schema(), true),
             tool("terrain_sample", "Read one terrain column at Minecraft X and Z.", schema({{"x", coordinate}, {"z", coordinate}},
@@ -230,6 +231,10 @@ private:
                         {"annotationColor", integerSchema(1, 15)},
                         {"pressure", QJsonObject{{"type", "number"}, {"minimum", 0}, {"maximum", 1}}},
                         {"invert", QJsonObject{{"type", "boolean"}}}}, {"x", "z", "tool"}), false),
+            tool("selection_copy", "Paste the current selection with its upper-left corner at X and Z as one undoable edit.",
+                schema({{"x", coordinate}, {"z", coordinate}, {"height", flag}, {"materials", flag}, {"fluids", flag},
+                        {"layers", flag}, {"biomes", flag}, {"replaceLayers", flag}, {"annotations", flag},
+                        {"createNewTiles", flag}, {"blendEdges", flag}}, {"x", "z"}), false),
             tool("dimension_select", "Switch to a playable dimension in the open project.",
                 schema({{"dimension", QJsonObject{{"type", "string"}, {"enum", QJsonArray{"overworld", "nether", "end"}}}}},
                        {"dimension"}), false),
@@ -238,7 +243,6 @@ private:
         };
         if (nativeTarget()) { tools.append(tool("project_save", "Save the current terrain to the configured native project.", schema(), false)); }
         if (!exportTarget_.isEmpty()) {
-            const QJsonObject flag{{"type", "boolean"}};
             tools.append(tool("minecraft_export", "Write a new Minecraft Java save to the configured destination.",
                 schema({{"version", QJsonObject{{"type", "string"}, {"enum", QJsonArray::fromStringList(editions)}}},
                         {"worldPainterEncoding", flag},
@@ -258,11 +262,14 @@ private:
             for (auto it = world.customTerrain.cbegin(); it != world.customTerrain.cend(); ++it) {
                 materials.append(QJsonObject{{"slot", int(it.key()) - int(Terrain::CustomFirst) + 1}, {"name", world.terrainName(it.key())}});
             }
+            const auto selection = document_.selectionBounds();
             return {{"name", world.name}, {"seed", QString::number(world.seed)}, {"seaLevel", world.seaLevel},
                 {"dimension", dimensionName(document_.activeDimension())}, {"dimensions", dimensions},
                 {"bounds", QJsonObject{{"x", world.bounds.x()}, {"z", world.bounds.y()},
                                        {"width", world.bounds.width()}, {"length", world.bounds.height()}}},
                 {"spawn", QJsonObject{{"x", world.spawn.x()}, {"z", world.spawn.y()}}},
+                {"selection", selection.isEmpty() ? QJsonValue(QJsonValue::Null) : QJsonValue(QJsonObject{
+                    {"x", selection.x()}, {"z", selection.y()}, {"width", selection.width()}, {"length", selection.height()}})},
                 {"customMaterials", materials}, {"customLayers", customLayers(world)},
                 {"modified", !document_.history().isClean()}};
         }
@@ -332,6 +339,16 @@ private:
             const auto step = document_.history().index();
             document_.applyBrush(brush, point, boolean(arguments, "invert"), float(pressure));
             return {{"changed", document_.history().index() != step}, {"height", world.at(point).height}};
+        }
+        if (tool == "selection_copy") {
+            const auto point = location(arguments);
+            const SelectionCopy options{
+                .height = boolean(arguments, "height", true), .material = boolean(arguments, "materials", true),
+                .fluids = boolean(arguments, "fluids", true), .layers = boolean(arguments, "layers", true),
+                .biomes = boolean(arguments, "biomes", true), .replaceLayers = boolean(arguments, "replaceLayers", true),
+                .annotations = boolean(arguments, "annotations"), .createNewTiles = boolean(arguments, "createNewTiles"),
+                .blendEdges = boolean(arguments, "blendEdges")};
+            return {{"changed", document_.copySelection(point, options)}};
         }
         if (tool == "terrain_undo" || tool == "terrain_redo") {
             auto &history = document_.history();

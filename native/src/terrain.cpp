@@ -1057,10 +1057,10 @@ QSet<QPoint> Document::missingSelectionTiles(QRect selection, QPoint offset) con
     return tiles;
 }
 
-void Document::copySelection(QPoint destination, const SelectionCopy &options) {
+bool Document::copySelection(QPoint destination, const SelectionCopy &options) {
     endStroke();
     const auto bounds = selectionBounds();
-    if (bounds.isEmpty() || bounds.topLeft() == destination) { return; }
+    if (bounds.isEmpty() || bounds.topLeft() == destination) { return false; }
     const auto offset = destination - bounds.topLeft();
     if (options.createNewTiles) {
         const auto tiles = missingSelectionTiles(bounds, offset);
@@ -1074,11 +1074,11 @@ void Document::copySelection(QPoint destination, const SelectionCopy &options) {
             history_.push(new ResizeCommand(*this, std::move(next)));
             copySelection(destination, paste);
             history_.endMacro();
-            return;
+            return true;
         }
     }
     const auto area = options.blendEdges ? bounds : bounds.intersected(world_.bounds.translated(-offset));
-    if (area.isEmpty()) { return; }
+    if (area.isEmpty()) { return false; }
     const auto source = world_.cells;
     const auto sourceGroundCover = options.layers ? world_.groundCover : QMap<QString, GroundCoverLayer>{};
     const auto sourcePockets = options.layers ? world_.undergroundPockets : QMap<QString, UndergroundPockets>{};
@@ -1292,7 +1292,9 @@ void Document::copySelection(QPoint destination, const SelectionCopy &options) {
         originalGroundCover_.clear();
         originalUndergroundPockets_.clear();
         emit changed(dirty);
+        return true;
     }
+    return false;
 }
 
 void Document::paintText(QPoint topLeft, const QImage &image, const Brush &paint, AnnotationSettings settings) {
