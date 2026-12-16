@@ -4,6 +4,9 @@
 #include "theme.h"
 
 #include <QApplication>
+#include <QDragEnterEvent>
+#include <QDropEvent>
+#include <QMimeData>
 #include <QPushButton>
 #include <QTest>
 #include <QTemporaryDir>
@@ -15,6 +18,7 @@ class DesktopChecks : public QObject {
 private slots:
     void paintUndoAndOpenMcp();
     void referenceImage();
+    void dropProject();
 };
 
 void DesktopChecks::paintUndoAndOpenMcp() {
@@ -91,6 +95,26 @@ void DesktopChecks::referenceImage() {
     QCOMPARE(sample(), without);
     document.history().undo();
     QCOMPARE(sample(), magenta);
+}
+
+void DesktopChecks::dropProject() {
+    using namespace wp;
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    const auto path = directory.filePath("Dropped map.wpnative");
+    writeProject(generate("Dropped map", {0, 0, 64, 64}, 9, 62, Landscape::Flat), path);
+    Editor editor;
+    editor.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&editor));
+    QMimeData mime;
+    mime.setUrls({QUrl::fromLocalFile(path)});
+    QDragEnterEvent enter(QPoint(300, 240), Qt::CopyAction, &mime, Qt::LeftButton, Qt::NoModifier);
+    QCoreApplication::sendEvent(&editor, &enter);
+    QVERIFY(enter.isAccepted());
+    QDropEvent drop(QPointF(300, 240), Qt::CopyAction, &mime, Qt::LeftButton, Qt::NoModifier);
+    QCoreApplication::sendEvent(&editor, &drop);
+    QVERIFY(drop.isAccepted());
+    QCOMPARE(editor.findChild<Document *>()->world().name, QStringLiteral("Dropped map"));
 }
 } // namespace
 

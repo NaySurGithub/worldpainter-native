@@ -14,6 +14,8 @@
 #include <QDialog>
 #include <QDialogButtonBox>
 #include <QDoubleSpinBox>
+#include <QDragEnterEvent>
+#include <QDropEvent>
 #include <QDir>
 #include <QFileDialog>
 #include <QFileInfo>
@@ -27,6 +29,7 @@
 #include <QLineEdit>
 #include <QMenuBar>
 #include <QMessageBox>
+#include <QMimeData>
 #include <QPainter>
 #include <QPainterPath>
 #include <QProgressDialog>
@@ -156,6 +159,16 @@ QString safeFolderName(QString name) {
     return name.isEmpty() || name == "." || name == ".." ? QStringLiteral("Painted World") : name;
 }
 
+QString droppedProject(const QMimeData &data) {
+    const auto urls = data.urls();
+    if (urls.size() != 1 || !urls.front().isLocalFile()) { return {}; }
+    const auto path = urls.front().toLocalFile();
+    const QFileInfo file(path);
+    if (!file.isFile()) { return {}; }
+    const auto suffix = file.suffix().toLower();
+    return suffix == "world" || suffix == "wpnative" ? path : QString{};
+}
+
 } // namespace
 
 Editor::Result::Result(World world, QString title, bool notice)
@@ -167,6 +180,7 @@ Editor::Result::Result(Project workspace, QString title, bool notice)
 Editor::Result::Result(std::nullopt_t, QString title, bool notice) : message(std::move(title)), explain(notice) {}
 
 Editor::Editor(QWidget *parent) : QMainWindow(parent), document_(this), canvas_(new Canvas(document_)) {
+    setAcceptDrops(true);
     setObjectName("Editor");
     setMinimumSize(1010, 620);
     resize(1390, 875);
@@ -715,7 +729,7 @@ void Editor::chooseOpen() {
 }
 
 bool Editor::open(const QString &path) {
-    if (!confirmDiscard()) { return false; }
+    if (busy_ || !confirmDiscard()) { return false; }
     if (path.endsWith(".world", Qt::CaseInsensitive)) {
         runTask("Importing WorldPainter project", [path](const Progress &) {
             auto result = readLegacyWorld(path);
@@ -737,6 +751,15 @@ bool Editor::open(const QString &path) {
         showError(QString::fromUtf8(error.what()));
         return false;
     }
+}
+
+void Editor::dragEnterEvent(QDragEnterEvent *event) {
+    if (!busy_ && !droppedProject(*event->mimeData()).isEmpty()) { event->acceptProposedAction(); }
+}
+
+void Editor::dropEvent(QDropEvent *event) {
+    const auto path = droppedProject(*event->mimeData());
+    if (!path.isEmpty() && open(path)) { event->acceptProposedAction(); }
 }
 
 void Editor::newWorld() {
