@@ -35,13 +35,8 @@ quint8 intensity(QByteArrayView paint, int x, int z) {
     return (quint8(paint[index / 2]) >> ((index & 1) * 4)) & 15;
 }
 
-void setIntensity(CombinedLayer &layer, QPoint origin, int x, int z, int value) {
-    auto &paint = layer.tiles[origin];
-    if (paint.isEmpty()) { paint = QByteArray(TilePaintBytes, 0); }
-    const int index = z * TileSize + x;
-    const int shift = (index & 1) * 4;
-    auto &byte = paint.data()[index / 2];
-    byte = char((quint8(byte) & ~(15 << shift)) | (value << shift));
+QPoint tileOrigin(QPoint point) {
+    return {point.x() & ~(TileSize - 1), point.y() & ~(TileSize - 1)};
 }
 
 template<typename Action>
@@ -135,7 +130,7 @@ public:
         const auto combined = world_.combinedLayers.find(id);
         if (combined != world_.combinedLayers.end()) {
             return paintNumber(component.factor, 15, [&](int x, int z, int value) {
-                setIntensity(combined.value(), origin_, x, z, value);
+                combined->setIntensityAt(origin_ + QPoint(x, z), value);
             });
         }
         using Size = CombinedLayer::Component::Size;
@@ -198,10 +193,24 @@ void verifyAcyclic(const QMap<QString, CombinedLayer> &layers, const QString &id
 } // namespace
 
 quint8 CombinedLayer::intensityAt(QPoint point) const {
-    const QPoint origin(point.x() & ~(TileSize - 1), point.y() & ~(TileSize - 1));
+    const auto origin = tileOrigin(point);
     const auto paint = tiles.constFind(origin);
     if (paint == tiles.cend()) { return 0; }
     return intensity(*paint, point.x() - origin.x(), point.y() - origin.y());
+}
+
+void CombinedLayer::setIntensityAt(QPoint point, quint8 value) {
+    const auto origin = tileOrigin(point);
+    auto tile = tiles.find(origin);
+    if (tile == tiles.end()) {
+        if (!value) { return; }
+        tile = tiles.insert(origin, QByteArray(TilePaintBytes, 0));
+    }
+    const auto local = point - origin;
+    const int index = local.y() * TileSize + local.x();
+    const int shift = (index & 1) * 4;
+    auto &byte = tile->data()[index / 2];
+    byte = char((quint8(byte) & ~(15 << shift)) | ((value & 15) << shift));
 }
 
 void expandCombinedLayers(World &world, JavaRandom &random, std::optional<QRect> selection) {

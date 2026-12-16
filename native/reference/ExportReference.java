@@ -57,6 +57,13 @@ import org.pepsoft.worldpainter.themes.SimpleTheme;
 public final class ExportReference {
     private static final long FIXED_TIME = 1700000000000L;
 
+    private static void seedCombinedRandom(long seed) throws Exception {
+        final var holder = Class.forName("java.lang.Math$RandomNumberGeneratorHolder");
+        final var rng = holder.getDeclaredField("randomNumberGenerator");
+        rng.setAccessible(true);
+        ((java.util.Random) rng.get(null)).setSeed(seed);
+    }
+
     private static void fixTimestamp(byte[] nbt, String tag) {
         final byte[] name = tag.getBytes(java.nio.charset.StandardCharsets.US_ASCII);
         final byte[] marker = ByteBuffer.allocate(3 + name.length).put((byte) 4).putShort((short) name.length).put(name).array();
@@ -135,6 +142,18 @@ public final class ExportReference {
         };
         Configuration.setInstance(new Configuration());
         WPPluginManager.initialise(UUID.fromString("315a64a1-1458-4b13-8a01-f4d95eae057c"), WPContext.INSTANCE);
+        if (args[0].equals("combined-copy")) {
+            final var io = new WorldIO();
+            try (var source = new FileInputStream(args[1])) { io.load(source); }
+            final var world = io.getWorld();
+            final var folder = Files.createDirectories(Path.of(args[2])).toFile();
+            seedCombinedRandom(world.getDimension(Dimension.Anchor.NORMAL_DETAIL).getSeed());
+            final var flags = new WorldExportSettings(null, null, Set.of(WorldExportSettings.Step.CAVES,
+                    WorldExportSettings.Step.LIGHTING, WorldExportSettings.Step.LEAVES));
+            new JavaWorldExporter(world, flags).export(folder, world.getName(), null, null);
+            normalizeClock(folder.toPath().resolve(world.getName()));
+            return;
+        }
         if (args[0].equals("pockets-copy")) {
             final var io = new WorldIO();
             io.load(new FileInputStream(args[1]));
@@ -231,8 +250,11 @@ public final class ExportReference {
             final var resourceSettings = (ResourcesExporterSettings) surface.getLayerSettings(Resources.INSTANCE);
             for (var material : resourceSettings.getMaterials()) { resourceSettings.setChance(material, 0); }
             final var cover = new GroundCoverLayer("Loose gravel", MixedMaterial.create("Gravel", Material.GRAVEL), Color.GRAY);
-            final var pockets = new UndergroundPocketsLayer("Clay seams", MixedMaterial.create("Clay", Material.CLAY),
-                    null, 450, -42, 52, 130, Color.BLUE);
+            final var clay = MixedMaterial.create("Clay", Material.CLAY);
+            final var materialId = MixedMaterial.class.getDeclaredField("id");
+            materialId.setAccessible(true);
+            materialId.set(clay, UUID.fromString("231ffd2a-e088-4134-a199-fa6ecbb76ac8"));
+            final var pockets = new UndergroundPocketsLayer("Clay seams", clay, null, 450, -42, 52, 130, Color.BLUE);
             final var outer = new CombinedLayer("Badlands mix", "Surface and subsurface", Color.ORANGE);
             final var inner = new CombinedLayer("Cold gravel", "Nested layers", Color.CYAN);
             final var disabled = new CombinedLayer("Preview only", "", Color.MAGENTA);
@@ -241,6 +263,8 @@ public final class ExportReference {
             id.set(outer, "Reference combined outer");
             id.set(inner, "Reference combined inner");
             id.set(disabled, "Reference combined disabled");
+            id.set(cover, "Reference combined gravel");
+            id.set(pockets, "Reference combined clay");
             outer.setTerrain(Terrain.SANDSTONE);
             outer.setBiome(37);
             outer.setLayers(new java.util.ArrayList<>(List.of(Frost.INSTANCE, inner, pockets, ReadOnly.INSTANCE)));
@@ -258,8 +282,8 @@ public final class ExportReference {
                         area.setLayerValue(outer, x, z, 1 + (x * 3 + z * 7) % 15);
                     }
                 }
-                area.setLayerValue(disabled, 75, 75, 15);
             }
+            tile.setLayerValue(disabled, 75, 75, 15);
             tile.setLayerValue(inner, 95, 92, 12);
             second.setLayerValue(inner, 60, 60, 1);
             second.setLayerValue(inner, 60, 60, 0);
@@ -663,12 +687,7 @@ public final class ExportReference {
             fluidRandom.setAccessible(true);
             ((java.util.Random) fluidRandom.get(null)).setSeed(FIXED_TIME);
         }
-        if (combined) {
-            final var holder = Class.forName("java.lang.Math$RandomNumberGeneratorHolder");
-            final var rng = holder.getDeclaredField("randomNumberGenerator");
-            rng.setAccessible(true);
-            ((java.util.Random) rng.get(null)).setSeed(surface.getSeed());
-        }
+        if (combined) { seedCombinedRandom(surface.getSeed()); }
         final var flags = selected ? new WorldExportSettings(Set.of(0), Set.of(new Point(1, 0)), skip)
                 : controlled ? new WorldExportSettings(null, null, skip) : WorldExportSettings.EXPORT_EVERYTHING;
         new JavaWorldExporter(world, flags).export(folder, world.getName(), null, null);

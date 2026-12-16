@@ -33,6 +33,7 @@ import org.pepsoft.worldpainter.Terrain;
 import org.pepsoft.worldpainter.TileFactoryFactory;
 import org.pepsoft.worldpainter.World2;
 import org.pepsoft.worldpainter.WorldIO;
+import org.pepsoft.worldpainter.brushes.SymmetricBrush;
 import org.pepsoft.worldpainter.heightMaps.ConstantHeightMap;
 import org.pepsoft.worldpainter.heightMaps.MaximisingHeightMap;
 import org.pepsoft.worldpainter.heightMaps.NoiseHeightMap;
@@ -43,6 +44,7 @@ import org.pepsoft.worldpainter.layers.Biome;
 import org.pepsoft.worldpainter.layers.Caverns;
 import org.pepsoft.worldpainter.layers.Caves;
 import org.pepsoft.worldpainter.layers.Chasms;
+import org.pepsoft.worldpainter.layers.CombinedLayer;
 import org.pepsoft.worldpainter.layers.DeciduousForest;
 import org.pepsoft.worldpainter.layers.FloodWithLava;
 import org.pepsoft.worldpainter.layers.Frost;
@@ -59,6 +61,7 @@ import org.pepsoft.worldpainter.layers.exporters.CavernsExporter.CavernsSettings
 import org.pepsoft.worldpainter.layers.exporters.CavesExporter.CavesSettings;
 import org.pepsoft.worldpainter.layers.exporters.ChasmsExporter.ChasmsSettings;
 import org.pepsoft.worldpainter.layers.exporters.FrostExporter.FrostSettings;
+import org.pepsoft.worldpainter.painting.NibbleLayerPaint;
 import org.pepsoft.worldpainter.selection.SelectionBlock;
 import org.pepsoft.worldpainter.selection.SelectionHelper;
 import org.pepsoft.worldpainter.selection.SelectionOptions;
@@ -383,6 +386,75 @@ public final class ProjectReference {
         return io.getWorld();
     }
 
+    private static CombinedLayer combinedLayer(Dimension dimension, String id) {
+        return (CombinedLayer) dimension.getCustomLayers().stream().filter(layer -> layer.getId().equals(id)).findFirst().orElseThrow();
+    }
+
+    private static void paintCombinedLayers(String source, String output) throws Exception {
+        final var world = load(source);
+        final var surface = world.getDimension(Dimension.Anchor.NORMAL_DETAIL);
+        final var brush = SymmetricBrush.CONSTANT_SQUARE.clone();
+        brush.setRadius(2);
+        brush.setLevel(0.5f);
+        final var outer = new NibbleLayerPaint(combinedLayer(surface, "Reference combined outer"));
+        outer.setBrush(brush);
+        outer.apply(surface, 14, 18, 1);
+        outer.remove(surface, 18, 25, 0.8f);
+        brush.setLevel(0.37f);
+        outer.apply(surface, 127, 52, 1);
+        final var soft = SymmetricBrush.COSINE_CIRCLE.clone();
+        soft.setRadius(5);
+        soft.setLevel(0.6f);
+        outer.setBrush(soft);
+        outer.apply(surface, 63, 76, 1);
+        final var disabled = new NibbleLayerPaint(combinedLayer(surface, "Reference combined disabled"));
+        disabled.setBrush(brush);
+        brush.setLevel(0.8f);
+        disabled.apply(surface, 156, 81, 1);
+        final var selection = new SelectionHelper(surface);
+        selection.addToSelection(new java.awt.Rectangle(94, 91, 3, 3));
+        final var options = new SelectionOptions();
+        options.setCopyHeights(false);
+        options.setCopyTerrain(false);
+        options.setCopyFluids(false);
+        options.setCopyBiomes(false);
+        options.setRemoveExistingLayers(false);
+        selection.setOptions(options);
+        selection.copySelection(142, 95, null);
+        write(output, world, null);
+    }
+
+    private static void checkCombinedLayerPaint(String expected, String edited) throws Exception {
+        final var reference = load(expected).getDimension(Dimension.Anchor.NORMAL_DETAIL);
+        final var nativeEdit = load(edited).getDimension(Dimension.Anchor.NORMAL_DETAIL);
+        for (String id : new String[]{"Reference combined outer", "Reference combined inner", "Reference combined disabled"}) {
+            final var referenceOuter = combinedLayer(reference, "Reference combined outer");
+            final var editedOuter = combinedLayer(nativeEdit, "Reference combined outer");
+            final var a = id.endsWith("inner") ? (CombinedLayer) referenceOuter.getLayers().get(1) : combinedLayer(reference, id);
+            final var b = id.endsWith("inner") ? (CombinedLayer) editedOuter.getLayers().get(1) : combinedLayer(nativeEdit, id);
+            if (!a.getId().equals(b.getId()) || a.getTerrain() != b.getTerrain() || a.getBiome() != b.getBiome() ||
+                    a.isExport() != b.isExport() || a.isApplyTerrainAndBiomeOnExport() != b.isApplyTerrainAndBiomeOnExport() ||
+                    !a.getLayers().equals(b.getLayers()) || !a.getFactors().equals(b.getFactors())) {
+                throw new IllegalStateException("Combined Layer configuration differs for " + id);
+            }
+            for (var tile : reference.getTiles()) {
+                final var other = nativeEdit.getTile(tile.getX(), tile.getY());
+                if (other == null || tile.hasLayer(a) != other.hasLayer(b)) {
+                    throw new IllegalStateException("Combined Layer buffer presence differs for " + id);
+                }
+                for (int x = 0; x < 128; x++) {
+                    for (int z = 0; z < 128; z++) {
+                        if (tile.getLayerValue(a, x, z) != other.getLayerValue(b, x, z)) {
+                            throw new IllegalStateException("Combined Layer intensity differs for " + id + " at " +
+                                    (tile.getX() * 128 + x) + ", " + (tile.getY() * 128 + z));
+                        }
+                    }
+                }
+            }
+        }
+        System.out.println("Java reopened both projects and verified the Combined Layer settings and every painted column.");
+    }
+
     private static void writeFactoryResize(String kind, String source, String resized) throws Exception {
         final int min = -64, max = 320;
         final HeightMapTileFactory factory;
@@ -509,6 +581,8 @@ public final class ProjectReference {
             case "authored-materials" -> authorMaterials(args[1], args[2], args.length > 3 ? args[3] : null);
             case "authored-ground-cover" -> authorGroundCover(args[1], args[2]);
             case "authored-underground-pockets" -> authorUndergroundPockets(args[1], args[2]);
+            case "paint-combined-layers" -> paintCombinedLayers(args[1], args[2]);
+            case "check-combined-layer-paint" -> checkCombinedLayerPaint(args[1], args[2]);
             case "authored-annotations" -> {
                 final var world = flatWorld("Created in C++ 🌍");
                 final var surface = world.getDimension(Dimension.Anchor.NORMAL_DETAIL);

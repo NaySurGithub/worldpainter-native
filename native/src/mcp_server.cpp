@@ -100,7 +100,7 @@ QJsonArray customLayers(const World &world, std::optional<QPoint> point = std::n
         layers.append(layer);
     }
     for (auto it = world.combinedLayers.cbegin(); it != world.combinedLayers.cend(); ++it) {
-        QJsonObject layer{{"id", it.key()}, {"name", it->name}, {"type", "Combined Layer"}, {"paintable", false},
+        QJsonObject layer{{"id", it.key()}, {"name", it->name}, {"type", "Combined Layer"}, {"paintable", true},
                           {"export", it->exportLayer}};
         if (point) { layer["value"] = it->intensityAt(*point); }
         layers.append(layer);
@@ -110,16 +110,18 @@ QJsonArray customLayers(const World &world, std::optional<QPoint> point = std::n
 
 CustomLayerTarget customLayerTarget(const World &world, const QJsonValue &value) {
     const auto id = value.toString();
-    const bool cover = world.groundCover.contains(id), pockets = world.undergroundPockets.contains(id);
-    if (cover == pockets) { throw std::invalid_argument("Choose a unique custom layer ID from world_info."); }
-    return {cover ? CustomLayerTarget::Type::GroundCover : CustomLayerTarget::Type::UndergroundPockets, id};
+    const bool cover = world.groundCover.contains(id), pockets = world.undergroundPockets.contains(id), combined = world.combinedLayers.contains(id);
+    if (int(cover) + int(pockets) + int(combined) != 1) { throw std::invalid_argument("Choose a unique custom layer ID from world_info."); }
+    using Type = CustomLayerTarget::Type;
+    return {cover ? Type::GroundCover : pockets ? Type::UndergroundPockets : Type::Combined, id};
 }
 
 void chooseBrushLayer(const World &world, Brush &brush, const QString &name, const QJsonValue &layerId) {
     if (!layerId.isUndefined()) {
         auto layer = customLayerTarget(world, layerId);
         if (layer.type == CustomLayerTarget::Type::GroundCover) { brush.groundCover = std::move(layer.id); }
-        else { brush.undergroundPockets = std::move(layer.id); }
+        else if (layer.type == CustomLayerTarget::Type::UndergroundPockets) { brush.undergroundPockets = std::move(layer.id); }
+        else { brush.combinedLayer = std::move(layer.id); }
         return;
     }
     if (name.isEmpty()) { throw std::invalid_argument("Supply a layer name or a layerId from world_info."); }
@@ -135,6 +137,9 @@ void chooseBrushLayer(const World &world, Brush &brush, const QString &name, con
     }
     for (auto it = world.undergroundPockets.cbegin(); it != world.undergroundPockets.cend(); ++it) {
         if (name.compare(it->name, Qt::CaseInsensitive) == 0) { brush.undergroundPockets = it.key(); ++matches; }
+    }
+    for (auto it = world.combinedLayers.cbegin(); it != world.combinedLayers.cend(); ++it) {
+        if (name.compare(it->name, Qt::CaseInsensitive) == 0) { brush.combinedLayer = it.key(); ++matches; }
     }
     if (matches == 0) { throw std::invalid_argument("Choose a known layer name for the layer brush."); }
     if (matches > 1) { throw std::invalid_argument("Several custom layers have that name. Supply a layerId from world_info."); }
@@ -248,7 +253,7 @@ private:
             tool("terrain_undo", "Undo the most recent terrain edit in this MCP session.", schema(), false),
             tool("terrain_redo", "Redo the most recently undone terrain edit in this MCP session.", schema(), false)
         };
-        if (nativeTarget()) { tools.append(tool("project_save", "Save the current terrain to the configured native project.", schema(), false)); }
+        if (!target_.isEmpty()) { tools.append(tool("project_save", "Save the current terrain to the configured project file.", schema(), false)); }
         if (!exportTarget_.isEmpty()) {
             tools.append(tool("minecraft_export", "Write a new Minecraft Java save to the configured destination.",
                 schema({{"version", QJsonObject{{"type", "string"}, {"enum", QJsonArray::fromStringList(editions)}}},
@@ -373,11 +378,13 @@ private:
             else { history.redo(); }
             return {{"changed", history.index() != previous}};
         }
-        if (tool == "project_save" && nativeTarget()) {
+        if (tool == "project_save" && !target_.isEmpty()) {
             QLockFile lock(target_ + ".mcp.lock");
             if (!lock.tryLock(0)) { throw std::runtime_error("Another MCP process is saving this project."); }
             if (fingerprint(target_) != version_) { throw std::runtime_error("The project file changed after it was opened. Restart this MCP session to load it."); }
-            writeWorkspace(document_.project(), target_);
+            const auto project = document_.project();
+            if (target_.endsWith(".world", Qt::CaseInsensitive)) { writeLegacyCopy(project.legacySource, project, target_); }
+            else { writeWorkspace(project, target_); }
             version_ = fingerprint(target_);
             document_.history().setClean();
             return {{"path", target_}};
@@ -405,7 +412,6 @@ private:
         throw std::invalid_argument("Unknown or unavailable tool.");
     }
 
-    bool nativeTarget() const { return target_.endsWith(".wpnative", Qt::CaseInsensitive); }
     Document document_;
     QString target_;
     QString exportTarget_;
@@ -422,7 +428,7 @@ int runMcpServer(int argc, char **argv) {
     QCommandLineParser parser;
     parser.addHelpOption();
     parser.addOption({"mcp", "Run the MCP server over standard input and output."});
-    parser.addOption({"project", "Open a .wpnative or .world project. Native paths also allow project_save.", "path"});
+    parser.addOption({"project", "Open a .wpnative or .world project and enable project_save.", "path"});
     parser.addOption({"export", "An optional new save folder available to minecraft_export.", "directory"});
     parser.process(app);
     try {

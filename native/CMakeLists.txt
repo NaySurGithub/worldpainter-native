@@ -74,6 +74,8 @@ if(BUILD_TESTING)
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/dripstone.world")
     add_test(NAME lush_cave_projects COMMAND worldpainter_checks --check-lush-cave-projects
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/lush-caves-1.17.world")
+    add_test(NAME combined_layer_paint COMMAND worldpainter_checks --check-combined-paint
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/combined-layers.world")
     add_test(NAME selection_new_tiles_parity COMMAND worldpainter_checks --check-selection-new-tiles
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/selection-new-tile.world")
     add_test(NAME selection_blending_parity COMMAND worldpainter_checks --check-blend-selection

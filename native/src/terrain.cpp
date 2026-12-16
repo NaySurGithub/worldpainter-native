@@ -79,6 +79,10 @@ bool matches(const World &world, const Cell &cell, QPoint point, const BrushTarg
             const auto cover = world.groundCover.constFind(layer->id);
             return cover != world.groundCover.cend() && world.hasGroundCover(*cover, point);
         }
+        if (layer->type == CustomLayerTarget::Type::Combined) {
+            const auto combined = world.combinedLayers.constFind(layer->id);
+            return combined != world.combinedLayers.cend() && combined->intensityAt(point) > 0;
+        }
         const auto pockets = world.undergroundPockets.constFind(layer->id);
         return pockets != world.undergroundPockets.cend() && world.pocketIntensity(*pockets, point) > 0;
     }
@@ -434,9 +438,11 @@ QString dimensionName(DimensionKey key) {
 class StrokeCommand : public QUndoCommand {
 public:
     StrokeCommand(Document &document, QRect bounds, std::unordered_map<qsizetype, Cell> original, QString label,
-                  QMap<QString, QBitArray> groundCover = {}, QMap<QString, QByteArray> undergroundPockets = {})
+                  QMap<QString, QBitArray> groundCover, QMap<QString, QByteArray> undergroundPockets,
+                  QMap<QString, QHash<QPoint, QByteArray>> combinedLayers)
         : QUndoCommand(label), document_(document), bounds_(bounds), alternate_(std::move(original)),
-          groundCover_(std::move(groundCover)), undergroundPockets_(std::move(undergroundPockets)), dimension_(document.active_) {}
+          groundCover_(std::move(groundCover)), undergroundPockets_(std::move(undergroundPockets)),
+          combinedLayers_(std::move(combinedLayers)), dimension_(document.active_) {}
     void undo() override { swap(); }
     void redo() override {
         if (std::exchange(first_, false)) { return; }
@@ -455,6 +461,9 @@ private:
         for (auto it = undergroundPockets_.begin(); it != undergroundPockets_.end(); ++it) {
             it.value().swap(world.undergroundPockets[it.key()].painted);
         }
+        for (auto it = combinedLayers_.begin(); it != combinedLayers_.end(); ++it) {
+            it.value().swap(world.combinedLayers[it.key()].tiles);
+        }
         if (document_.active_ == dimension_) { emit document_.changed(bounds_); }
     }
     Document &document_;
@@ -462,6 +471,7 @@ private:
     std::unordered_map<qsizetype, Cell> alternate_;
     QMap<QString, QBitArray> groundCover_;
     QMap<QString, QByteArray> undergroundPockets_;
+    QMap<QString, QHash<QPoint, QByteArray>> combinedLayers_;
     DimensionKey dimension_;
     bool first_ = true;
 };
@@ -771,13 +781,14 @@ void Document::tickStroke() {
 void Document::endStroke() {
     if (!std::exchange(stroking_, false)) { return; }
     std::erase_if(original_, [this](const auto &entry) { return world_.cells[entry.first] == entry.second; });
-    if (!original_.empty() || !originalGroundCover_.isEmpty() || !originalUndergroundPockets_.isEmpty()) {
+    if (!original_.empty() || !originalGroundCover_.isEmpty() || !originalUndergroundPockets_.isEmpty() || !originalCombinedLayers_.isEmpty()) {
         history_.push(new StrokeCommand(*this, strokeBounds_, std::move(original_), name(brush_.tool),
-                                       std::move(originalGroundCover_), std::move(originalUndergroundPockets_)));
+                                       std::move(originalGroundCover_), std::move(originalUndergroundPockets_), std::move(originalCombinedLayers_)));
     }
     original_.clear();
     originalGroundCover_.clear();
     originalUndergroundPockets_.clear();
+    originalCombinedLayers_.clear();
 }
 
 void Document::setSpawn(QPoint point) {
@@ -1143,6 +1154,7 @@ bool Document::copySelection(QPoint destination, const SelectionCopy &options) {
     const auto source = world_.cells;
     const auto sourceGroundCover = options.layers ? world_.groundCover : QMap<QString, GroundCoverLayer>{};
     const auto sourcePockets = options.layers ? world_.undergroundPockets : QMap<QString, UndergroundPockets>{};
+    const auto sourceCombined = options.layers ? world_.combinedLayers : QMap<QString, CombinedLayer>{};
     const auto selected = [&](QPoint point) {
         if (!bounds.contains(point)) { return false; }
         const auto &cell = source.at(world_.index(point));
@@ -1293,6 +1305,14 @@ bool Document::copySelection(QPoint destination, const SelectionCopy &options) {
                     changeUndergroundPockets(it.key(), point, quint8(interpolate(replace ? 0 : previous, value)), dirty);
                 }
             }
+            for (auto it = sourceCombined.cbegin(); it != sourceCombined.cend(); ++it) {
+                const auto value = it->intensityAt(location);
+                totalLayers += value != 0;
+                if (present && (replace || value)) {
+                    const int previous = world_.combinedLayers.constFind(it.key())->intensityAt(point);
+                    changeCombinedLayer(it.key(), point, quint8(interpolate(replace ? 0 : previous, value)), dirty);
+                }
+            }
             QVarLengthArray<DiscreteLayer, 8> discrete;
             for (const auto &[layer, id] : bitLayers) {
                 const bool painted = layer == Layer::ReadOnly ? std::as_const(world_).at(location).readOnly : hasLayer(from, layer);
@@ -1346,12 +1366,13 @@ bool Document::copySelection(QPoint destination, const SelectionCopy &options) {
             });
         });
     });
-    if (!original_.empty() || !originalGroundCover_.isEmpty() || !originalUndergroundPockets_.isEmpty()) {
+    if (!original_.empty() || !originalGroundCover_.isEmpty() || !originalUndergroundPockets_.isEmpty() || !originalCombinedLayers_.isEmpty()) {
         history_.push(new StrokeCommand(*this, dirty, std::move(original_), "Copy selection", std::move(originalGroundCover_),
-                                       std::move(originalUndergroundPockets_)));
+                                       std::move(originalUndergroundPockets_), std::move(originalCombinedLayers_)));
         original_.clear();
         originalGroundCover_.clear();
         originalUndergroundPockets_.clear();
+        originalCombinedLayers_.clear();
         emit changed(dirty);
         return true;
     }
@@ -1377,10 +1398,11 @@ void Document::paintText(QPoint topLeft, const QImage &image, const Brush &paint
     history_.beginMacro("Place text");
     setAnnotationSettings(std::move(settings));
     history_.push(new StrokeCommand(*this, dirty, std::move(original_), "Paint text", std::move(originalGroundCover_),
-                                   std::move(originalUndergroundPockets_)));
+                                   std::move(originalUndergroundPockets_), std::move(originalCombinedLayers_)));
     original_.clear();
     originalGroundCover_.clear();
     originalUndergroundPockets_.clear();
+    originalCombinedLayers_.clear();
     history_.endMacro();
     emit changed(dirty);
 }
@@ -1402,6 +1424,11 @@ void Document::paintPixel(QPoint point, Cell &cell, const Brush &paint, bool era
         const auto layer = world_.undergroundPockets.constFind(paint.undergroundPockets);
         if (layer != world_.undergroundPockets.cend()) {
             changeUndergroundPockets(paint.undergroundPockets, point, level(world_.pocketIntensity(*layer, point)), dirty);
+        }
+    } else if (!paint.combinedLayer.isEmpty()) {
+        const auto layer = world_.combinedLayers.constFind(paint.combinedLayer);
+        if (layer != world_.combinedLayers.cend()) {
+            changeCombinedLayer(paint.combinedLayer, point, level(layer->intensityAt(point)), dirty);
         }
     } else if (const auto intensity = intensityField(paint.layer)) {
         cell.*intensity = level(cell.*intensity);
@@ -1436,20 +1463,22 @@ void Document::fillArea(QPoint point) {
     const auto intensity = intensityField(brush_.layer);
     const auto cover = world_.groundCover.constFind(brush_.groundCover);
     const auto pockets = world_.undergroundPockets.constFind(brush_.undergroundPockets);
+    const auto combined = world_.combinedLayers.constFind(brush_.combinedLayer);
     const auto mask = [&](QPoint column, const Cell &cell) {
         if (brush_.tool == Tool::Paint) { return int(cell.terrain); }
         if (brush_.tool == Tool::Biome) { return cell.biomeExplicit ? int(cell.biome) : -1; }
         if (cover != world_.groundCover.cend()) { return int(world_.hasGroundCover(cover.value(), column)); }
         if (pockets != world_.undergroundPockets.cend()) { return int(world_.pocketIntensity(pockets.value(), column)); }
+        if (combined != world_.combinedLayers.cend()) { return int(combined->intensityAt(column)); }
         if (intensity) { return int(cell.*intensity); }
         if (brush_.layer == Layer::Annotations) { return int(cell.annotation); }
         return int(hasLayer(cell, brush_.layer));
     };
     const int from = mask(point, start);
-    const bool discrete = brush_.tool == Tool::Paint || brush_.tool == Tool::Biome ||
-                          (brush_.layer == Layer::Annotations && brush_.groundCover.isEmpty() && brush_.undergroundPockets.isEmpty());
+    const bool builtIn = brush_.groundCover.isEmpty() && brush_.undergroundPockets.isEmpty() && brush_.combinedLayer.isEmpty();
+    const bool discrete = brush_.tool == Tool::Paint || brush_.tool == Tool::Biome || (builtIn && brush_.layer == Layer::Annotations);
     const bool graded = brush_.tool == Tool::Layer && (pockets != world_.undergroundPockets.cend() ||
-                        (intensity && brush_.groundCover.isEmpty()));
+                        combined != world_.combinedLayers.cend() || (intensity && builtIn));
     const auto target = [&] {
         if (brush_.tool == Tool::Paint) { return int(brush_.terrain); }
         if (brush_.tool == Tool::Biome) { return inverted_ ? -1 : int(brush_.biome); }
@@ -1523,6 +1552,14 @@ void Document::changeUndergroundPockets(const QString &id, QPoint point, quint8 
     if (layer == world_.undergroundPockets.end() || world_.pocketIntensity(layer.value(), point) == value) { return; }
     if (!originalUndergroundPockets_.contains(id)) { originalUndergroundPockets_.insert(id, layer->painted); }
     world_.setPocketIntensity(layer.value(), point, value);
+    dirty |= QRect(point, QSize(1, 1));
+}
+
+void Document::changeCombinedLayer(const QString &id, QPoint point, quint8 value, QRect &dirty) {
+    auto layer = world_.combinedLayers.find(id);
+    if (layer == world_.combinedLayers.end() || layer->intensityAt(point) == value) { return; }
+    if (!originalCombinedLayers_.contains(id)) { originalCombinedLayers_.insert(id, layer->tiles); }
+    layer->setIntensityAt(point, value);
     dirty |= QRect(point, QSize(1, 1));
 }
 
@@ -1741,15 +1778,14 @@ void Document::applyStamp(QPointF point) {
     const int radius = brush_.radius;
     const bool timed = usesTimedBrush(brush_.tool);
     const bool pockets = brush_.tool == Tool::Layer && !brush_.undergroundPockets.isEmpty();
-    UndergroundPockets *pocketsLayer = nullptr;
-    if (pockets) {
-        const auto layer = world_.undergroundPockets.find(brush_.undergroundPockets);
-        if (layer != world_.undergroundPockets.end()) { pocketsLayer = &layer.value(); }
-    }
-    const bool builtInLayer = brush_.tool == Tool::Layer && brush_.groundCover.isEmpty() && !pockets;
+    const bool combined = brush_.tool == Tool::Layer && !brush_.combinedLayer.isEmpty();
+    const auto pocketsLayer = pockets ? world_.undergroundPockets.find(brush_.undergroundPockets) : QMap<QString, UndergroundPockets>::iterator{};
+    const auto combinedLayer = combined ? world_.combinedLayers.find(brush_.combinedLayer) : QMap<QString, CombinedLayer>::iterator{};
+    if ((pockets && pocketsLayer == world_.undergroundPockets.end()) || (combined && combinedLayer == world_.combinedLayers.end())) { return; }
+    const bool builtInLayer = brush_.tool == Tool::Layer && brush_.groundCover.isEmpty() && !pockets && !combined;
     const auto intensity = builtInLayer ? intensityField(brush_.layer) : nullptr;
     const bool chunkLayer = builtInLayer && brush_.layer == Layer::ReadOnly;
-    if (timed || intensity || pockets || chunkLayer) { point = point.toPoint(); }
+    if (timed || intensity || pockets || combined || chunkLayer) { point = point.toPoint(); }
     const QRect area = QRect(point.toPoint() - QPoint(radius, radius), QSize(radius * 2 + 1, radius * 2 + 1))
         .intersected(world_.bounds);
     if (area.isEmpty()) { return; }
@@ -1788,7 +1824,7 @@ void Document::applyStamp(QPointF point) {
                 }
                 continue;
             }
-            const float strength = !timed && !intensity && !pockets && !chunkLayer && brush_.shape == BrushShape::Soft ? 1 - distance * distance
+            const float strength = !timed && !intensity && !pockets && !combined && !chunkLayer && brush_.shape == BrushShape::Soft ? 1 - distance * distance
                 : radialStrength(brush_.shape, x - center.x(), z - center.y(), radius);
             const float weight = filterStrength({x, z}, strength);
             if (!(weight > 0)) { continue; }
@@ -1834,10 +1870,12 @@ void Document::applyStamp(QPointF point) {
                         }
                         break;
                     }
-                    if (intensity || pockets) {
-                        if (pockets && !pocketsLayer) { break; }
+                    if (intensity || pockets || combined) {
                         const QPoint column(x, z);
-                        const auto value = pockets ? world_.pocketIntensity(*pocketsLayer, column) : current.*intensity;
+                        quint8 value;
+                        if (pockets) { value = world_.pocketIntensity(pocketsLayer.value(), column); }
+                        else if (combined) { value = combinedLayer->intensityAt(column); }
+                        else { value = current.*intensity; }
                         int changed = value;
                         if (inverted_ && pressure_ > 0) {
                             const float scaled = (pressure_ * weight) * 14;
@@ -1848,6 +1886,7 @@ void Document::applyStamp(QPointF point) {
                             changed = std::max(int(value), target);
                         }
                         if (pockets) { changeUndergroundPockets(brush_.undergroundPockets, column, changed, dirty); }
+                        else if (combined) { changeCombinedLayer(brush_.combinedLayer, column, changed, dirty); }
                         else { next.*intensity = changed; }
                         break;
                     }

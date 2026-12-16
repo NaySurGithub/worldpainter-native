@@ -886,6 +886,7 @@ struct DeferredLayer {
     bool bitLayer;
     QByteArray bytes;
     bool custom = false;
+    bool remove = false;
 };
 
 struct DeferredTileMap {
@@ -1001,13 +1002,14 @@ void writeLegacyCopy(QByteArrayView source, const Project &project, const QStrin
         }
         const auto surface = surfaceOf(*root, key, dimensions.value(key));
         const auto initial = decode(surface).world;
-        auto combined = initial.combinedLayers;
-        for (auto &layer : combined) {
-            layer.tiles.removeIf([&](const std::pair<const QPoint &, QByteArray &> &entry) {
-                return !world.bounds.intersects(QRect(entry.first, QSize(TileSize, TileSize)));
-            });
+        require(world.combinedLayers.keys() == initial.combinedLayers.keys(),
+                "Save as .wpnative to preserve the added or removed Combined Layers.");
+        for (auto it = world.combinedLayers.cbegin(); it != world.combinedLayers.cend(); ++it) {
+            auto settings = it.value();
+            const auto &original = initial.combinedLayers.constFind(it.key()).value();
+            settings.tiles = original.tiles;
+            require(settings == original, "Save as .wpnative to preserve the changed Combined Layer settings.");
         }
-        require(world.combinedLayers == combined, "Save as .wpnative to preserve the changed Combined Layers.");
         if (world.annotationSettings != initial.annotationSettings) {
             annotationEdits.emplace_back(key, &world.annotationSettings);
             altered = true;
@@ -1072,7 +1074,8 @@ void writeLegacyCopy(QByteArrayView source, const Project &project, const QStrin
             if (!world.groundCover.contains(before.key())) { customLayerEdits.emplace_back(key, &world, before.key(), std::optional(before->settings)); }
         }
         if (world.bounds == initial.bounds && world.cells == initial.cells && world.spawn == initial.spawn &&
-            world.groundCover == initial.groundCover && world.undergroundPockets == initial.undergroundPockets) { continue; }
+            world.groundCover == initial.groundCover && world.undergroundPockets == initial.undergroundPockets &&
+            world.combinedLayers == initial.combinedLayers) { continue; }
         altered = true;
         if (surface.key == Overworld && world.spawn != initial.spawn) {
             const auto *spawn = surface.root->get("spawnPoint");
@@ -1140,6 +1143,21 @@ void writeLegacyCopy(QByteArrayView source, const Project &project, const QStrin
                     auto *byte = writableLayer(layer.key(), nibbles, i / 2, 1, TileArea / 2, false, true);
                     const int shift = i % 2 * 4;
                     *byte = char((quint8(*byte) & ~(15 << shift)) | (value << shift));
+                }
+            }
+            for (auto layer = world.combinedLayers.cbegin(); layer != world.combinedLayers.cend(); ++layer) {
+                const auto old = masks.combined.constFind(layer.key());
+                const auto current = layer->tiles.constFind(origin);
+                if (current == layer->tiles.cend()) {
+                    if (old != masks.combined.cend()) { deferred.push_back({key, tileIndex, layer.key(), false, {}, true, true}); }
+                    continue;
+                }
+                require(current->size() == TileArea / 2, "A Combined Layer has an invalid tile buffer.");
+                if (old == masks.combined.cend()) {
+                    deferred.push_back({key, tileIndex, layer.key(), false, *current, true});
+                } else if (QByteArrayView(*current) != old->second) {
+                    auto *target = offsetOf(old->second, "Missing Combined Layer buffer.", 0, current->size());
+                    std::copy(current->cbegin(), current->cend(), target);
                 }
             }
             const Cell cropped{.present = false};
@@ -1280,7 +1298,7 @@ void writeLegacyCopy(QByteArrayView source, const Project &project, const QStrin
                 surface = surfaces.insert(edit.dimension, surfaceOf(*structuralRoot, edit.dimension, structuralDimensions.value(edit.dimension)));
             }
             updates.push_back({surface->tiles.at(edit.tileIndex).tile, std::move(edit.layer), edit.bitLayer, std::move(edit.bytes),
-                               edit.custom, surface->dimension});
+                               edit.custom, surface->dimension, edit.remove});
         }
         std::vector<JavaTileMapEdit> tileMaps;
         for (auto &edit : deferredMaps) {

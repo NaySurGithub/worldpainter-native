@@ -38,7 +38,7 @@ On Linux or Windows, use the same CMake configure and build steps with `CMAKE_PR
 - **Edit → Custom terrain** creates, edits, duplicates, and removes material mixes. The material picker shows each mix by name. Both `.wpnative` and Java `.world` saves carry the definitions, including block states, property order, weights, noise, and layer variation. **Edit → Terrain layers** chooses the dimension's subsurface material and whether layers follow the terrain.
 - Import Java `.terrain` presets from the **Custom terrain** dialog, the **File** menu, or by dropping them on the editor. The dialog also exports presets, replaces a slot while preserving its painted columns, and imports selected presets from Java or native projects.
 - **Edit → Ground Cover** creates, edits, and removes Ground Cover layers in new and imported projects. Select a layer by name in the **Layer** brush. Paint with the primary button and erase with the secondary button. Native workspaces and Java projects retain the definitions and painted areas. Minecraft export applies the saved material, thickness, edge shape, layer anchor, and variation.
-- Imported Combined Layers display their paint on the map and retain their settings in native workspaces. Minecraft export expands them into supported component layers, including other Combined Layers, within the exported tiles. The native exporter seeds their randomized paint from the project's terrain seed.
+- Imported Combined Layers appear in the **Layer** brush and on the map. Paint, erase, filter, and copy their intensities using the same controls as Underground Pockets. Both project formats keep the edited paint. Minecraft export expands Combined Layers into their supported components within the exported tiles. The native exporter seeds their randomized paint from the project's terrain seed.
 - Import standalone Ground Cover and Underground Pockets `.layer` presets from either layer dialog, the **File** menu, or by dropping the files on the editor. Export a selected layer from its dialog. Presets carry the material, layer settings, icon, and map paint pattern.
 - **Edit → Underground biome** sets the biome beneath the terrain's top layer. The surface keeps its painted or automatic biome.
 - **Carve Caverns, Chasms and Caves** applies the painted layers with the depth limits and intensity from an imported Java project. The editor supports painting these layers and keeping their settings in a native project.
@@ -56,9 +56,9 @@ Open **MCP** in the header. Select **Streamable HTTP** and enter the server endp
 
 The client supports the `2026-07-28` discovery protocol and falls back to the initialization-based revisions supported by the selected transport. It discovers paginated tools and accepts JSON or SSE responses over Streamable HTTP. The token stays in the connection window's memory. The editor runs whichever tool you select with the arguments you provide.
 
-To let an MCP host operate the terrain engine, configure a local server with the native executable and arguments `--mcp --project /path/to/your.wpnative`. Add `--export /path/to/new-save` to expose Minecraft export, with optional format and generation settings. The server opens its own editing session and offers inspection, brush shapes and pressure, material, biome and layer painting, undo, redo, and an explicit save. The host can also inspect a Java `.world` project by supplying its path. On macOS, point the host to `WorldPainterNative.app/Contents/MacOS/WorldPainterNative` inside the build directory.
+To let an MCP host operate the terrain engine, configure a local server with the native executable and arguments `--mcp --project /path/to/your.wpnative` or pass a Java `.world` project. Add `--export /path/to/new-save` to expose Minecraft export, with optional format and generation settings. The server opens its own editing session and offers inspection, brush shapes and pressure, material, biome and layer painting, undo, redo, and an explicit save. On macOS, point the host to `WorldPainterNative.app/Contents/MacOS/WorldPainterNative` inside the build directory.
 
-`world_info` lists the active dimension's custom materials, Ground Cover, Underground Pockets, and Combined Layers. Pass a Ground Cover or Underground Pockets layer's `id` as `layerId` to `terrain_stamp` with `tool` set to `layer`, or use a unique layer name as `target`. Use `onlyOnLayerId` and `exceptOnLayerId` to filter brushes by Ground Cover or Underground Pockets paint. `terrain_sample` reports Ground Cover as a boolean and Underground Pockets and Combined Layers as intensities from 0 to 15. Use `selection_copy` with the destination's upper-left column to paste the selection reported by `world_info`. Optional `blendEdges`, `annotations`, and `createNewTiles` flags mirror the editor's paste options. With a material, biome, or layer stamp, set `fillMode` to fill connected columns or raise the area. Use `project_save` to persist edits to the configured native workspace.
+`world_info` lists the active dimension's custom materials, Ground Cover, Underground Pockets, and Combined Layers. Pass a custom layer's `id` as `layerId` to `terrain_stamp` with `tool` set to `layer`, or use a unique layer name as `target`. Use `onlyOnLayerId` and `exceptOnLayerId` to filter brushes by custom layer paint. `terrain_sample` reports Ground Cover as a boolean and Underground Pockets and Combined Layers as intensities from 0 to 15. Use `selection_copy` with the destination's upper-left column to paste the selection reported by `world_info`. Optional `blendEdges`, `annotations`, and `createNewTiles` flags mirror the editor's paste options. With a material, biome, or layer stamp, set `fillMode` to fill connected columns or raise the area. Use `project_save` to persist edits to the configured project.
 
 ## Parity checks
 
@@ -279,6 +279,17 @@ for mode in authored edited; do
   java -Djava.awt.headless=true -Duser.home="$ref" -cp '/path/to/worldpainter/lib/*' \
     native/reference/ProjectReference.java check-lush-cave-project "$ref/lush-$mode.world" "$mode"
 done
+```
+
+The `combined_layer_paint` test covers painting, erasing, undo, redo, selection copying, and project saves. Java WorldPainter can independently apply the same edits and compare every layer value in the saved projects.
+
+```sh
+fixture=native/tests/fixtures/combined-layers.world
+native/build/worldpainter_checks --paint-combined-layers "$fixture" "$ref/combined.wpnative" "$ref/combined-native.world"
+java -Djava.awt.headless=true -cp '/path/to/worldpainter/lib/*' \
+  native/reference/ProjectReference.java paint-combined-layers "$fixture" "$ref/combined-java.world"
+java -Djava.awt.headless=true -cp '/path/to/worldpainter/lib/*' \
+  native/reference/ProjectReference.java check-combined-layer-paint "$ref/combined-java.world" "$ref/combined-native.world"
 ```
 
 ## Remaining parity work

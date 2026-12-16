@@ -1,6 +1,7 @@
 #include "mcp.h"
 #include "anvil.h"
 #include "custom_terrain.h"
+#include "legacy_world.h"
 
 #include <QCoreApplication>
 #include <QJsonDocument>
@@ -62,6 +63,7 @@ private slots:
     void streamableHttp();
     void nativeServer();
     void nativeCustomLayers();
+    void editCombinedLayerInJavaProject();
 };
 
 void McpChecks::stdio() {
@@ -321,6 +323,38 @@ void McpChecks::nativeCustomLayers() {
 }
 
 } // namespace
+
+void McpChecks::editCombinedLayerInJavaProject() {
+    using namespace wp;
+    const auto fixturePath = QFINDTESTDATA("fixtures/combined-layers.world");
+    const auto paths = QCoreApplication::arguments();
+    QVERIFY(!fixturePath.isEmpty() && paths.size() >= 2);
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    const auto project = directory.filePath("Combined layers.world");
+    QVERIFY(QFile::copy(fixturePath, project));
+    QFile::setPermissions(project, QFileDevice::ReadOwner | QFileDevice::WriteOwner);
+    McpClient client;
+    QSignalSpy tools(&client, &McpClient::toolsChanged);
+    QSignalSpy results(&client, &McpClient::toolResult);
+    client.connectLocal(paths.at(1), {"--mcp", "--project", project});
+    QTRY_VERIFY_WITH_TIMEOUT(tools.size() >= 2, 4000);
+    const auto response = [&] { return results.last().first().toJsonObject(); };
+    const QString id = "Reference combined outer";
+    client.callTool("terrain_stamp", {{"x", 14}, {"z", 18}, {"tool", "layer"}, {"layerId", id},
+                                      {"shape", "Constant square"}, {"radius", 2}, {"strength", 50}});
+    QTRY_COMPARE_WITH_TIMEOUT(results.size(), 1, 4000);
+    QVERIFY(response()["structuredContent"].toObject()["changed"].toBool());
+    client.callTool("terrain_stamp", {{"x", 14}, {"z", 18}, {"tool", "layer"}, {"layerId", id}, {"exceptOnLayerId", id},
+                                      {"shape", "Constant square"}, {"radius", 1}, {"strength", 100}, {"invert", true}});
+    QTRY_COMPARE_WITH_TIMEOUT(results.size(), 2, 4000);
+    QVERIFY(!response()["structuredContent"].toObject()["changed"].toBool());
+    client.callTool("project_save", {});
+    QTRY_COMPARE_WITH_TIMEOUT(results.size(), 3, 4000);
+    QVERIFY(!response()["isError"].toBool());
+    const auto world = readLegacyWorld(project).world;
+    QCOMPARE(world.combinedLayers.value(id).intensityAt({14, 18}), 8);
+}
 
 int main(int argc, char **argv) {
     QCoreApplication app(argc, argv);

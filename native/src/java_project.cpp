@@ -27,6 +27,7 @@ constexpr int TileSize = 128;
 constexpr int TileArea = TileSize * TileSize;
 constexpr auto GroundCoverClass = "org.pepsoft.worldpainter.layers.groundcover.GroundCoverLayer";
 constexpr auto UndergroundPocketsClass = "org.pepsoft.worldpainter.layers.pockets.UndergroundPocketsLayer";
+constexpr auto CombinedLayerClass = "org.pepsoft.worldpainter.layers.CombinedLayer";
 
 const Object &field(const Object &object, const QString &name) {
     if (const auto *value = object.get(name)) { return *value; }
@@ -34,7 +35,9 @@ const Object &field(const Object &object, const QString &name) {
 }
 
 bool isCustomLayer(const Object *layer, QStringView id, bool bitLayer) {
-    if (!layer || !layer->is(bitLayer ? GroundCoverClass : UndergroundPocketsClass)) { return false; }
+    if (!layer || !(bitLayer ? layer->is(GroundCoverClass) : layer->is(UndergroundPocketsClass) || layer->is(CombinedLayerClass))) {
+        return false;
+    }
     const auto *identity = layer->get("id");
     if (!identity) { identity = layer->get("name"); }
     return identity && identity->text == id;
@@ -988,6 +991,9 @@ public:
                 } else if (value->is(UndergroundPocketsClass)) {
                     if (const auto *id = value->get("id")) { existingPockets_.try_emplace(id->text, value.get()); }
                     else if (const auto *name = value->get("name")) { existingPockets_.try_emplace(name->text, value.get()); }
+                } else if (value->is(CombinedLayerClass)) {
+                    if (const auto *id = value->get("id")) { existingCombined_.try_emplace(id->text, value.get()); }
+                    else if (const auto *name = value->get("name")) { existingCombined_.try_emplace(name->text, value.get()); }
                 }
             }
             if (value->kind == Object::Kind::Enum) {
@@ -1005,17 +1011,23 @@ public:
             throw std::runtime_error("This Java tile uses an unsupported layer map.");
         }
         Entries entries;
+        bool removed = false;
         for (std::size_t i = 0; i < map.children.size(); i += 2) {
             const auto *key = map.children[i];
             const auto *value = map.children[i + 1];
             if (buffer.custom ? isCustomLayer(key, buffer.layer, buffer.bitLayer) :
                                 key && key->descriptor && key->descriptor->text.section('.', -1) == buffer.layer) {
+                if (buffer.remove) { removed = true; continue; }
                 if (!value) { continue; }
                 auto &array = edit(buffer.bitLayer ? field(*value, "bits") : *value);
                 array.arrayBytes = std::move(buffer.bytes);
                 return;
             }
             entries.emplace_back(key, value);
+        }
+        if (buffer.remove) {
+            if (removed) { setHashMap(map, std::move(entries)); }
+            return;
         }
         const auto *custom = buffer.custom ? findCustomLayer(buffer.dimension, buffer.layer, buffer.bitLayer) : nullptr;
         if (buffer.custom && !custom) { throw std::runtime_error("The Java custom layer definition is missing."); }
@@ -1124,6 +1136,10 @@ public:
             for (auto layer = update.world->undergroundPockets.cbegin(); layer != update.world->undergroundPockets.cend(); ++layer) {
                 auto nibbles = pocketsNibbles(*update.world, layer.value(), origin);
                 if (!nibbles.isEmpty()) { put({added, layer.key(), false, std::move(nibbles), true, &dimension}); }
+            }
+            for (auto layer = update.world->combinedLayers.cbegin(); layer != update.world->combinedLayers.cend(); ++layer) {
+                const auto paint = layer->tiles.constFind(origin);
+                if (paint != layer->tiles.cend()) { put({added, layer.key(), false, *paint, true, &dimension}); }
             }
         }
         QRect bounds;
@@ -1310,7 +1326,12 @@ private:
         }
         const auto &layers = bitLayer ? existingGroundCover_ : existingPockets_;
         const auto found = layers.find(id);
-        return found == layers.end() ? nullptr : found->second;
+        if (found != layers.end()) { return found->second; }
+        if (!bitLayer) {
+            const auto combined = existingCombined_.find(id);
+            if (combined != existingCombined_.end()) { return combined->second; }
+        }
+        return nullptr;
     }
 
     Object &editGroundCover(const Object &original, const Object &source, const GroundCoverSettings &before, const GroundCoverSettings &after) {
@@ -1485,6 +1506,7 @@ private:
     std::map<QString, const Object *> existingLayers_;
     std::map<QString, const Object *> existingGroundCover_;
     std::map<QString, const Object *> existingPockets_;
+    std::map<QString, const Object *> existingCombined_;
     std::vector<std::pair<TerrainMaterial, const Object *>> existingMaterials_;
     std::map<std::pair<QString, QString>, const Object *> existingEnums_;
     std::multimap<QString, const Object *> descriptors_;

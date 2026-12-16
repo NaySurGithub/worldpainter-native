@@ -678,11 +678,72 @@ void authorUndergroundPockets(const QString &original, const QString &edited) {
 }
 }
 
+static void paintCombinedLayers(const QString &source, const QString &workspace, const QString &legacy, const QString &save = {}) {
+    using namespace wp;
+    const auto imported = readLegacyWorld(source);
+    Document document;
+    document.replace(imported.project());
+    const QString outer = "Reference combined outer", inner = "Reference combined inner", disabled = "Reference combined disabled";
+    const auto painted = [&](const QString &id, QPoint column) { return document.world().combinedLayers.constFind(id)->intensityAt(column); };
+    const auto unchanged = document.world().combinedLayers;
+    Brush brush{.tool = Tool::Layer, .shape = BrushShape::Square, .radius = 2, .strength = 50, .combinedLayer = outer};
+    document.applyBrush(brush, {14, 18});
+    require(painted(outer, {14, 18}) == 8, "Painting a Combined Layer applies the graded brush");
+    const auto firstStroke = document.world().combinedLayers;
+    document.history().undo();
+    require(document.world().combinedLayers == unchanged, "Undo restores all tile paint");
+    document.history().redo();
+    require(document.world().combinedLayers == firstStroke, "Redo restores the exact brush result");
+    document.applyBrush(brush, {18, 25}, true, 0.8f);
+    require(painted(outer, {18, 25}) == 3, "The Combined Layer brush erases by strength");
+    brush.strength = 37;
+    document.applyBrush(brush, {127, 52});
+    require(painted(outer, {129, 52}) == 6, "A Combined Layer brush spans Java tile boundaries");
+    const Brush soft{.tool = Tool::Layer, .shape = BrushShape::Soft, .radius = 5, .strength = 60, .combinedLayer = outer};
+    document.applyBrush(soft, {63, 76});
+    require(painted(outer, {65, 76}) == 6, "The Combined Layer brush uses the graded falloff");
+    brush.combinedLayer = disabled;
+    brush.strength = 80;
+    require(!document.world().combinedLayers.constFind(disabled)->tiles.contains({128, 0}), "The second tile has no initial disabled layer buffer");
+    document.applyBrush(brush, {156, 81});
+    require(painted(disabled, {156, 81}) == 12, "Painting creates a distinct custom tile buffer");
+    document.applyBrush(Brush{.tool = Tool::Select, .shape = BrushShape::Square, .radius = 1}, {95, 92});
+    const SelectionCopy copy{.height = false, .material = false, .fluids = false, .layers = true, .biomes = false, .replaceLayers = false};
+    require(document.copySelection({142, 95}, copy) && painted(inner, {143, 96}) == 12, "Copying the selection pastes Combined Layer intensity");
+    document.history().undo();
+    require(painted(inner, {143, 96}) == 0, "Undo removes pasted Combined Layer intensity");
+    document.history().redo();
+    require(painted(inner, {143, 96}) == 12, "Redo restores pasted Combined Layer intensity");
+    const auto project = document.project();
+    writeWorkspace(project, workspace);
+    writeLegacyCopy(imported.sourceBytes, project, legacy);
+    require(readWorkspace(workspace).dimensions.constFind(Overworld)->combinedLayers == document.world().combinedLayers,
+            "The native workspace retains edited Combined Layer paint");
+    const auto reopened = readLegacyWorld(legacy);
+    require(reopened.world.combinedLayers == document.world().combinedLayers, "The Java project retains edited Combined Layer paint and settings");
+    require(reopened.world.cells == document.world().cells, "The Java project retains the adjacent terrain and selection");
+    if (!save.isEmpty()) {
+        exportAnvil(reopened.project(), save, {.mode = ExportSettings::Mode::Survival, .allowCommands = false,
+            .layout = ExportSettings::Layout::WorldPainter, .subsurface = ExportSettings::Subsurface::Stone,
+            .starterChest = true, .includeResources = true, .clockMillis = 1700000000000LL});
+    }
+}
+
 int main(int argc, char **argv) {
     QCoreApplication app(argc, argv);
     try {
         using namespace wp;
         const auto arguments = app.arguments();
+        if (arguments.size() >= 5 && arguments[1] == "--paint-combined-layers") {
+            paintCombinedLayers(arguments[2], arguments[3], arguments[4], arguments.value(5));
+            return 0;
+        }
+        if (arguments.size() == 3 && arguments[1] == "--check-combined-paint") {
+            QTemporaryDir directory;
+            require(directory.isValid(), "Could not create a Combined Layer project directory");
+            paintCombinedLayers(arguments[2], directory.filePath("edited.wpnative"), directory.filePath("edited.world"));
+            return 0;
+        }
         if (arguments.size() >= 4 && arguments[1] == "--roundtrip-terrain-preset") {
             const auto material = readJavaTerrainPreset(arguments[2]);
             writeJavaTerrainPreset(material, arguments[3]);

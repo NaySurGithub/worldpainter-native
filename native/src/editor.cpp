@@ -466,13 +466,17 @@ QWidget *Editor::buildInspector() {
         auto &brush = canvas_->brush();
         brush.groundCover.clear();
         brush.undergroundPockets.clear();
+        brush.combinedLayer.clear();
         if (item.metaType().id() == QMetaType::QString) {
-            if (layers_->itemData(i, Qt::UserRole + 1).toBool()) { brush.undergroundPockets = item.toString(); }
-            else { brush.groundCover = item.toString(); }
+            switch (CustomLayerTarget::Type(layers_->itemData(i, Qt::UserRole + 1).toInt())) {
+                case CustomLayerTarget::Type::GroundCover: brush.groundCover = item.toString(); break;
+                case CustomLayerTarget::Type::UndergroundPockets: brush.undergroundPockets = item.toString(); break;
+                case CustomLayerTarget::Type::Combined: brush.combinedLayer = item.toString(); break;
+            }
         } else {
             brush.layer = Layer(item.toInt());
         }
-        annotationColors_->setVisible(brush.groundCover.isEmpty() && brush.undergroundPockets.isEmpty() && brush.layer == Layer::Annotations);
+        annotationColors_->setVisible(item.metaType().id() != QMetaType::QString && brush.layer == Layer::Annotations);
     });
     auto *layerPanel = new QWidget;
     auto *layerLayout = new QVBoxLayout(layerPanel);
@@ -736,20 +740,25 @@ void Editor::updateDocumentLabels() {
         }
         for (auto it = world.undergroundPockets.cbegin(); it != world.undergroundPockets.cend(); ++it) {
             layers_->addItem(swatch(QColor::fromRgb(it->color)), it->name, it.key());
-            layers_->setItemData(layers_->count() - 1, true, Qt::UserRole + 1);
+            layers_->setItemData(layers_->count() - 1, int(CustomLayerTarget::Type::UndergroundPockets), Qt::UserRole + 1);
         }
-        int custom = -1;
-        if (!brush.undergroundPockets.isEmpty()) {
+        for (auto it = world.combinedLayers.cbegin(); it != world.combinedLayers.cend(); ++it) {
+            layers_->addItem(swatch(QColor::fromRgb(it->color)), it->name, it.key());
+            layers_->setItemData(layers_->count() - 1, int(CustomLayerTarget::Type::Combined), Qt::UserRole + 1);
+        }
+        const auto findCustom = [&](const QString &id, CustomLayerTarget::Type type) {
+            if (id.isEmpty()) { return -1; }
             for (int i = 0; i < layers_->count(); ++i) {
-                if (layers_->itemData(i, Qt::UserRole + 1).toBool() && layers_->itemData(i).toString() == brush.undergroundPockets) {
-                    custom = i;
-                    break;
-                }
+                const auto data = layers_->itemData(i);
+                if (data.metaType().id() == QMetaType::QString && data.toString() == id &&
+                    layers_->itemData(i, Qt::UserRole + 1).toInt() == int(type)) { return i; }
             }
-        } else if (world.groundCover.contains(brush.groundCover)) {
-            custom = layers_->findData(brush.groundCover);
-        }
-        if (custom < 0) { brush.groundCover.clear(); brush.undergroundPockets.clear(); }
+            return -1;
+        };
+        const int custom = std::max({findCustom(brush.groundCover, CustomLayerTarget::Type::GroundCover),
+            findCustom(brush.undergroundPockets, CustomLayerTarget::Type::UndergroundPockets),
+            findCustom(brush.combinedLayer, CustomLayerTarget::Type::Combined)});
+        if (custom < 0) { brush.groundCover.clear(); brush.undergroundPockets.clear(); brush.combinedLayer.clear(); }
         layers_->setCurrentIndex(custom >= 0 ? custom : layers_->findData(int(brush.layer)));
         annotationColors_->setVisible(custom < 0 && brush.layer == Layer::Annotations);
     }
@@ -944,7 +953,8 @@ void Editor::manageUndergroundPockets() {
         try { document_.setUndergroundPockets(id, edited); }
         catch (const std::exception &error) { showError(QString::fromUtf8(error.what())); return; }
         for (int i = 0; i < layers_->count(); ++i) {
-            if (layers_->itemData(i, Qt::UserRole + 1).toBool() && layers_->itemData(i).toString() == id) {
+            if (layers_->itemData(i, Qt::UserRole + 1).toInt() == int(CustomLayerTarget::Type::UndergroundPockets) &&
+                layers_->itemData(i).toString() == id) {
                 layers_->setCurrentIndex(i);
                 break;
             }
@@ -961,6 +971,7 @@ void Editor::placeText() {
         paint.layer = Layer::Annotations;
         paint.groundCover.clear();
         paint.undergroundPockets.clear();
+        paint.combinedLayer.clear();
     }
     const auto &world = document_.world();
     auto settings = world.annotationSettings.value_or(AnnotationSettings{});
@@ -991,7 +1002,8 @@ void Editor::placeText() {
     rotation->addItems({"East", "North", "West", "South"});
     layout->addRow("Text direction", rotation);
     auto *annotation = new QComboBox(&dialog);
-    const bool notes = paint.tool == Tool::Layer && paint.layer == Layer::Annotations && paint.groundCover.isEmpty() && paint.undergroundPockets.isEmpty();
+    const bool notes = paint.tool == Tool::Layer && paint.layer == Layer::Annotations && paint.groundCover.isEmpty() &&
+                       paint.undergroundPockets.isEmpty() && paint.combinedLayer.isEmpty();
     if (notes) {
         for (int i = 1; i <= 15; ++i) { annotation->addItem(swatch(annotationColor(i)), QString::fromLatin1(annotationColorName(i)), i); }
         annotation->setCurrentIndex(annotation->findData(paint.annotation));
@@ -1002,6 +1014,7 @@ void Editor::placeText() {
         else if (paint.tool == Tool::Biome) { target = QString::fromLatin1(wp::name(paint.biome)); }
         else if (!paint.groundCover.isEmpty()) { target = world.groundCover.value(paint.groundCover).settings.name; }
         else if (!paint.undergroundPockets.isEmpty()) { target = world.undergroundPockets.value(paint.undergroundPockets).name; }
+        else if (!paint.combinedLayer.isEmpty()) { target = world.combinedLayers.value(paint.combinedLayer).name; }
         else { target = QString::fromLatin1(wp::name(paint.layer)); }
         layout->addRow("Paint", new QLabel(target, &dialog));
     }
@@ -1022,6 +1035,7 @@ void Editor::placeText() {
     else if (paint.tool == Tool::Biome) { preview = color(paint.biome); }
     else if (!paint.groundCover.isEmpty()) { preview = QColor::fromRgb(world.groundCover.value(paint.groundCover).settings.color); }
     else if (!paint.undergroundPockets.isEmpty()) { preview = QColor::fromRgb(world.undergroundPockets.value(paint.undergroundPockets).color); }
+    else if (!paint.combinedLayer.isEmpty()) { preview = QColor::fromRgb(world.combinedLayers.value(paint.combinedLayer).color); }
     else { preview = color(paint.layer); }
     auto image = textImage(text->toPlainText(), font, preview);
     if (image.isNull()) { return; }
@@ -2040,6 +2054,10 @@ void Editor::manageBrushFilters() {
     for (auto it = world.undergroundPockets.cbegin(); it != world.undergroundPockets.cend(); ++it) {
         targets.append(CustomLayerTarget{CustomLayerTarget::Type::UndergroundPockets, it.key()});
         names.append(QStringLiteral("Underground Pockets · %1").arg(it->name));
+    }
+    for (auto it = world.combinedLayers.cbegin(); it != world.combinedLayers.cend(); ++it) {
+        targets.append(CustomLayerTarget{CustomLayerTarget::Type::Combined, it.key()});
+        names.append(QStringLiteral("Combined Layer · %1").arg(it->name));
     }
     const auto target = [&](const BrushTarget &value) {
         auto *choice = new QComboBox(&dialog);

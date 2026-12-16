@@ -52,7 +52,7 @@ enum class FlattenMode { Both, RaiseOnly, LowerOnly };
 enum class SelectionFilter { Anywhere, Inside, Outside };
 enum class Landscape { Archipelago, Mountains, Hills, Flat };
 struct CustomLayerTarget {
-    enum class Type { GroundCover, UndergroundPockets };
+    enum class Type { GroundCover, UndergroundPockets, Combined };
     Type type;
     QString id;
     bool operator==(const CustomLayerTarget &) const = default;
@@ -106,6 +106,7 @@ struct Brush {
     SelectionFilter selection = SelectionFilter::Anywhere;
     QString groundCover;
     QString undergroundPockets;
+    QString combinedLayer;
     quint8 annotation = 14;
     FillMode fillMode = FillMode::Brush;
 };
@@ -262,6 +263,7 @@ struct CombinedLayer {
     QVector<Component> components;
     QHash<QPoint, QByteArray> tiles;
     quint8 intensityAt(QPoint point) const;
+    void setIntensityAt(QPoint point, quint8 value);
     bool operator==(const CombinedLayer &) const = default;
 };
 
@@ -490,6 +492,7 @@ private:
     void changeCell(QPoint point, const Cell &next, QRect &dirty);
     void changeGroundCover(const QString &id, QPoint point, bool painted, QRect &dirty);
     void changeUndergroundPockets(const QString &id, QPoint point, quint8 value, QRect &dirty);
+    void changeCombinedLayer(const QString &id, QPoint point, quint8 value, QRect &dirty);
     World &worldFor(DimensionKey key);
 
     World world_;
@@ -500,6 +503,7 @@ private:
     std::unordered_map<qsizetype, Cell> original_;
     QMap<QString, QBitArray> originalGroundCover_;
     QMap<QString, QByteArray> originalUndergroundPockets_;
+    QMap<QString, QHash<QPoint, QByteArray>> originalCombinedLayers_;
     QPointF lastStamp_;
     QRect strokeBounds_;
     float flattenHeight_ = 64;

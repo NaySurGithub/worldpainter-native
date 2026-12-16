@@ -36,6 +36,7 @@ private slots:
     void dropTerrainPresets();
     void paintGroundCover();
     void paintUndergroundPockets();
+    void paintCombinedLayer();
     void dropMixedLayerPresets();
     void paintAnnotations();
     void placeText();
@@ -364,6 +365,34 @@ void DesktopChecks::paintUndergroundPockets() {
     QVERIFY(document->world().undergroundPockets.constFind(id)->painted.isEmpty());
     document->history().undo();
     QVERIFY(document->world().undergroundPockets.isEmpty());
+}
+
+void DesktopChecks::paintCombinedLayer() {
+    using namespace wp;
+    const auto fixture = QFINDTESTDATA("fixtures/combined-layers.world");
+    QVERIFY(!fixture.isEmpty());
+    Editor editor;
+    editor.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&editor));
+    auto *canvas = editor.findChild<Canvas *>();
+    auto *document = editor.findChild<Document *>();
+    auto *layers = editor.findChild<QComboBox *>("PaintLayers");
+    QVERIFY(canvas && document && layers);
+    document->replace(readLegacyWorld(fixture).project());
+    canvas->fitWorld();
+    canvas->setFocus();
+    QTest::keyClick(canvas, Qt::Key_L);
+    const int row = layers->findText("Badlands mix");
+    QVERIFY(row >= 0);
+    layers->setCurrentIndex(row);
+    QCOMPARE(canvas->brush().combinedLayer, QStringLiteral("Reference combined outer"));
+    QVERIFY(canvas->brush().groundCover.isEmpty() && canvas->brush().undergroundPockets.isEmpty());
+    const auto original = document->world().combinedLayers;
+    canvas->brush().strength = 100;
+    QTest::mouseClick(canvas, Qt::LeftButton, Qt::NoModifier, canvas->rect().center());
+    QVERIFY(document->world().combinedLayers.value("Reference combined outer") != original.value("Reference combined outer"));
+    document->history().undo();
+    QCOMPARE(document->world().combinedLayers, original);
 }
 
 void DesktopChecks::dropMixedLayerPresets() {

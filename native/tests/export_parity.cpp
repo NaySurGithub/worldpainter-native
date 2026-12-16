@@ -271,7 +271,7 @@ int main(int argc, char **argv) {
             {"1.21.11-combined", ExportSettings::Edition::Java12111, {
                 {"level.dat", "4d7fa5c62b0ad396e66230c43ef62f8085e29767fff6255e05275165ee6592d1"},
                 {"session.lock", "121bd109d766c8df8316f3924cbb3023e02ae3d4e0fdd3174dd7736eba53ac0f"},
-                {"region/r.0.0.mca", "a3cff0230f048e9fb3f45efcc87f654d1e91e24c58db254b414b2c1abe4037d5"}}, Pass::Combined},
+                {"region/r.0.0.mca", "34f0338814376fc8cb62746db9851103a7e4c431d6b2ff9a8b84c55bec5052d4"}}, Pass::Combined},
             {"1.21.11-combined-selected", ExportSettings::Edition::Java12111, {
                 {"level.dat", "93b2751fd6547d07db2709faba828f643f899a7498650ba78e27ff78db88cf0f"},
                 {"session.lock", "121bd109d766c8df8316f3924cbb3023e02ae3d4e0fdd3174dd7736eba53ac0f"},

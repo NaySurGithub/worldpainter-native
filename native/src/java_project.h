@@ -55,6 +55,7 @@ struct JavaTileLayerBuffer {
     QByteArray bytes;
     bool custom = false;
     const java::Object *dimension = nullptr;
+    bool remove = false;
 };
 
 struct JavaTileMapEdit {
