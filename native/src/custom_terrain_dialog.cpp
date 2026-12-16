@@ -375,4 +375,93 @@ std::optional<GroundCoverSettings> editGroundCover(QWidget *parent, GroundCoverS
     return dialog.exec() == QDialog::Accepted ? std::optional(std::move(settings)) : std::nullopt;
 }
 
+std::optional<UndergroundPockets> editUndergroundPockets(QWidget *parent, UndergroundPockets settings, const World &world) {
+    QDialog dialog(parent);
+    dialog.setWindowTitle("Underground Pockets");
+    dialog.setObjectName("UndergroundPocketsDialog");
+    dialog.setMinimumWidth(420);
+    auto *layout = new QFormLayout(&dialog);
+    layout->setContentsMargins(23, 23, 23, 23);
+    auto *name = new QLineEdit(settings.name, &dialog);
+    name->setObjectName("UndergroundPocketsName");
+    name->setMaxLength(4096);
+    layout->addRow("Name", name);
+    auto *source = new QComboBox(&dialog);
+    source->addItem("Material mix", -1);
+    for (int i = 0; i < int(Terrain::Count); ++i) {
+        if (i < int(Terrain::CustomFirst) || world.customTerrain.contains(Terrain(i))) {
+            source->addItem(world.terrainName(Terrain(i)), i);
+        }
+    }
+    if (!settings.material && settings.terrain) {
+        if (source->findData(int(*settings.terrain)) < 0) { source->addItem(world.terrainName(*settings.terrain), int(*settings.terrain)); }
+        source->setCurrentIndex(source->findData(int(*settings.terrain)));
+    }
+    layout->addRow("Fill", source);
+    auto mix = settings.material.value_or(CustomTerrain{.name = "Iron ore", .rows = {{legacyTerrainMaterial(15, 0), 3}}});
+    auto *material = new QPushButton(mix.name, &dialog);
+    layout->addRow("Material mix", material);
+
+    const auto number = [&](const QString &label, int low, int high, int value, const QString &suffix = {}) {
+        auto *field = new QSpinBox(&dialog);
+        field->setRange(low, high);
+        field->setValue(value);
+        field->setSuffix(suffix);
+        layout->addRow(label, field);
+        return field;
+    };
+    auto *minimum = number("Minimum Y", std::min(MinY, settings.minimum), std::max(MaxY, settings.minimum), settings.minimum);
+    auto *maximum = number("Maximum Y", std::min(MinY, settings.maximum), std::max(MaxY, settings.maximum), settings.maximum);
+    auto *frequency = number("Frequency", 1, 1000, settings.frequency, "‰");
+    auto *scale = number("Pocket scale", 0, std::max(10000, settings.scale), settings.scale, "%");
+    auto *color = new QLineEdit(QColor::fromRgb(settings.color).name(), &dialog);
+    color->setMaxLength(7);
+    layout->addRow("Map colour", color);
+    auto *exportLayer = new QCheckBox("Include in Minecraft exports", &dialog);
+    exportLayer->setChecked(settings.exportLayer);
+    layout->addRow(exportLayer);
+    auto *error = new QLabel(&dialog);
+    error->setWordWrap(true);
+    layout->addRow(error);
+    auto *buttons = new QDialogButtonBox(QDialogButtonBox::Save | QDialogButtonBox::Cancel, &dialog);
+    layout->addRow(buttons);
+
+    const auto refresh = [&] { material->setEnabled(source->currentData().toInt() < 0); };
+    QObject::connect(source, &QComboBox::currentIndexChanged, &dialog, refresh);
+    QObject::connect(material, &QPushButton::clicked, &dialog, [&] {
+        const auto edited = editCustomTerrain(&dialog, mix);
+        if (!edited || *edited == mix) { return; }
+        mix = *edited;
+        mix.identity = {};
+        material->setText(mix.name);
+    });
+    QObject::connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+    QObject::connect(buttons, &QDialogButtonBox::accepted, &dialog, [&] {
+        const auto title = name->text().trimmed();
+        const QColor parsed(color->text());
+        if (title.isEmpty() || !parsed.isValid() || minimum->value() > maximum->value()) {
+            error->setText("Enter a name, a hexadecimal colour, and a valid elevation range.");
+            return;
+        }
+        settings.name = title;
+        if (source->currentData().toInt() < 0) {
+            settings.material = mix;
+            settings.terrain.reset();
+        } else {
+            settings.terrain = Terrain(source->currentData().toInt());
+            settings.material.reset();
+        }
+        settings.minimum = minimum->value();
+        settings.maximum = maximum->value();
+        settings.frequency = frequency->value();
+        settings.scale = scale->value();
+        settings.color = parsed.rgb();
+        settings.exportLayer = exportLayer->isChecked();
+        dialog.accept();
+    });
+    refresh();
+    name->selectAll();
+    return dialog.exec() == QDialog::Accepted ? std::optional(std::move(settings)) : std::nullopt;
+}
+
 } // namespace wp

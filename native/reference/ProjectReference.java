@@ -52,6 +52,7 @@ import org.pepsoft.worldpainter.layers.ReadOnly;
 import org.pepsoft.worldpainter.layers.Resources;
 import org.pepsoft.worldpainter.layers.Void;
 import org.pepsoft.worldpainter.layers.groundcover.GroundCoverLayer;
+import org.pepsoft.worldpainter.layers.pockets.UndergroundPocketsLayer;
 import org.pepsoft.worldpainter.layers.exporters.AbstractCavesExporter.CaveDecorationSettings;
 import org.pepsoft.worldpainter.layers.exporters.CavernsExporter.CavernsSettings;
 import org.pepsoft.worldpainter.layers.exporters.CavesExporter.CavesSettings;
@@ -269,6 +270,42 @@ public final class ProjectReference {
         writeGroundCoverPreset(patterned, path.resolve("patterned.layer"));
     }
 
+    private static void authorUndergroundPockets(String original, String edited) throws Exception {
+        final var world = flatWorld("Created in C++ 🌍");
+        final var surface = world.getDimension(Dimension.Anchor.NORMAL_DETAIL);
+        surface.setLayerSettings(Resources.INSTANCE, null);
+        final var tile = surface.getTile(0, 0);
+        final var layerId = org.pepsoft.worldpainter.layers.Layer.class.getDeclaredField("id");
+        layerId.setAccessible(true);
+        final var mixId = MixedMaterial.class.getDeclaredField("id");
+        mixId.setAccessible(true);
+        final var mix = MixedMaterial.create("Iron ore", Material.IRON_ORE);
+        mixId.set(mix, new UUID(0x456789abcd124000L, 0x8100000000000015L));
+        final var iron = new UndergroundPocketsLayer("Iron seams", mix, null, 220, -36, 40, 90, new Color(0x80483b));
+        layerId.set(iron, "iron-seams.2");
+        final var gravel = new UndergroundPocketsLayer("Gravel deposit", null, Terrain.GRAVEL, 1000, -40, 20, 100, new Color(0x7f7f7f));
+        layerId.set(gravel, "gravel-deposit.1");
+        surface.setCustomLayers(java.util.List.of(gravel, iron));
+        for (int z = 13; z <= 15; z++) {
+            for (int x = 11; x <= 13; x++) { surface.setLayerValueAt(iron, x, z, 15); }
+        }
+        surface.setLayerValueAt(gravel, 34, 52, 4);
+        write(original, world, null);
+
+        iron.setName("Deep iron seams");
+        iron.setFrequency(280);
+        iron.setMinLevel(-60);
+        iron.setPaint(new Color(0x4c715f));
+        final var clay = new UndergroundPocketsLayer("Clay bed", null, Terrain.SANDSTONE, 1000, -45, 50, 100, new Color(0xd0a675));
+        layerId.set(clay, "clay-bed.3");
+        tile.clearLayerData(gravel);
+        surface.setCustomLayers(java.util.List.of(iron, clay));
+        for (int z = 73; z <= 75; z++) {
+            for (int x = 71; x <= 73; x++) { surface.setLayerValueAt(clay, x, z, 15); }
+        }
+        write(edited, world, null);
+    }
+
     private static void writeGroundCoverPreset(GroundCoverLayer layer, Path path) throws Exception {
         try (var out = new ObjectOutputStream(new GZIPOutputStream(Files.newOutputStream(path)))) {
             out.writeObject(layer);
@@ -403,6 +440,8 @@ public final class ProjectReference {
         types.put("groundCover", new GroundCoverLayer("Schema cover", (MixedMaterial) types.get("customMaterial"), Color.ORANGE));
         types.put("groundCoverEdges", GroundCoverLayer.EdgeShape.values());
         types.put("groundCoverAnchors", GroundCoverLayer.LayerAnchor.values());
+        types.put("undergroundPockets", new UndergroundPocketsLayer("Schema deposit", (MixedMaterial) types.get("customMaterial"),
+                null, 100, -32, 24, 100, Color.ORANGE));
         types.put("generators", Generator.values());
         types.put("netherGenerator", new SeededGenerator(Generator.NETHER, SEED));
         types.put("endGenerator", new SeededGenerator(Generator.END, SEED));
@@ -433,6 +472,7 @@ public final class ProjectReference {
             case "check-authored-factory" -> checkAuthoredFactory(args[1], args[2]);
             case "authored-materials" -> authorMaterials(args[1], args[2], args.length > 3 ? args[3] : null);
             case "authored-ground-cover" -> authorGroundCover(args[1], args[2]);
+            case "authored-underground-pockets" -> authorUndergroundPockets(args[1], args[2]);
             case "ground-cover-presets" -> groundCoverPresets(args[1]);
             case "check-ground-cover-preset" -> {
                 try (var in = new ObjectInputStream(new GZIPInputStream(new FileInputStream(args[1])))) {

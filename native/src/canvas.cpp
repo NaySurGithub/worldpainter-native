@@ -51,7 +51,7 @@ Canvas::Canvas(Document &document, QWidget *parent) : QWidget(parent), document_
     connect(&document_, &Document::changed, this, [this](QRect area) { rebuild(area.adjusted(-2, -2, 2, 2)); });
     connect(&document_, &Document::spawnChanged, this, [this] { update(); });
     connect(&document_, &Document::overlaysChanged, this, &Canvas::loadOverlays);
-    connect(&document_, &Document::groundCoverChanged, this, &Canvas::loadGroundCoverPatterns);
+    connect(&document_, &Document::customLayersChanged, this, &Canvas::loadGroundCoverPatterns);
     connect(&document_.history(), &QUndoStack::indexChanged, this, &Canvas::endSelectionCopy);
 }
 

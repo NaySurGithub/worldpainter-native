@@ -465,6 +465,47 @@ void authorGroundCover(const QString &original, const QString &edited) {
     require(readLegacyWorld(edited).world.groundCover == project.dimensions.constFind(Overworld)->groundCover,
             "Edited Java project retained the added and edited Ground Cover layers");
 }
+
+void authorUndergroundPockets(const QString &original, const QString &edited) {
+    using namespace wp;
+    const QString gravelId = "gravel-deposit.1", ironId = "iron-seams.2", clayId = "clay-bed.3";
+    Document document;
+    document.replace(flatJavaProject());
+    auto iron = UndergroundPockets{.name = "Iron seams", .palette = "Custom Layers",
+        .material = CustomTerrain{.name = "Iron ore", .rows = {{legacyTerrainMaterial(15, 0), 3}},
+                                   .identity = QUuid("{456789ab-cd12-4000-8100-000000000015}")},
+        .color = qRgb(128, 72, 59), .frequency = 220, .minimum = -36, .maximum = 40, .scale = 90};
+    document.setUndergroundPockets(ironId, iron);
+    document.setUndergroundPockets(gravelId, UndergroundPockets{.name = "Gravel deposit", .palette = "Custom Layers", .terrain = Terrain::Gravel,
+        .color = qRgb(127, 127, 127), .frequency = 1000, .minimum = -40, .maximum = 20});
+    auto brush = Brush{.tool = Tool::Layer, .shape = BrushShape::Square, .radius = 1, .strength = 100, .undergroundPockets = ironId};
+    document.applyBrush(brush, {12, 14});
+    auto project = document.project();
+    auto &authored = project.dimensions[Overworld];
+    authored.setPocketIntensity(authored.undergroundPockets[gravelId], {34, 52}, 4);
+    writeJavaProject(project, original, 1700000000000LL);
+    const auto opened = readLegacyWorld(original);
+    require(opened.world.undergroundPockets == authored.undergroundPockets, "New Java project retained authored Underground Pockets");
+    document.replace(opened.project());
+    iron.name = "Deep iron seams";
+    iron.frequency = 280;
+    iron.minimum = -60;
+    iron.color = qRgb(76, 113, 95);
+    document.setUndergroundPockets(ironId, iron);
+    document.setUndergroundPockets(gravelId, std::nullopt);
+    document.history().undo();
+    require(document.world().pocketIntensity(*document.world().undergroundPockets.constFind(gravelId), {34, 52}) == 4,
+            "Undo restored the removed Underground Pockets layer");
+    document.history().redo();
+    document.setUndergroundPockets(clayId, UndergroundPockets{.name = "Clay bed", .palette = "Custom Layers", .terrain = Terrain::Sandstone,
+        .color = qRgb(208, 166, 117), .frequency = 1000, .minimum = -45, .maximum = 50});
+    brush.undergroundPockets = clayId;
+    document.applyBrush(brush, {72, 74});
+    project = document.project();
+    writeLegacyCopy(project.legacySource, project, edited);
+    require(readLegacyWorld(edited).world.undergroundPockets == project.dimensions.constFind(Overworld)->undergroundPockets,
+            "Edited Java project retained newly authored Underground Pockets");
+}
 }
 
 int main(int argc, char **argv) {
@@ -507,6 +548,25 @@ int main(int argc, char **argv) {
         if (arguments.size() >= 5 && arguments[1] == "--export-underground-pockets") {
             exportUndergroundPockets(arguments[2], arguments[3],
                 arguments[4] == "1.12" ? ExportSettings::Edition::Java112 : ExportSettings::Edition::Java12111, arguments.value(5));
+            return 0;
+        }
+        if (arguments.size() == 4 && arguments[1] == "--author-underground-pockets") {
+            authorUndergroundPockets(arguments[2], arguments[3]);
+            return 0;
+        }
+        if (arguments.size() == 2 && arguments[1] == "--check-underground-pockets-authoring") {
+            QTemporaryDir directory;
+            require(directory.isValid(), "Could not create an Underground Pockets authoring directory");
+            const auto original = directory.filePath("authored.world");
+            const auto edited = directory.filePath("edited.world");
+            authorUndergroundPockets(original, edited);
+            for (const auto &[path, digest] : {std::pair{original, "d57b5b8f19270e0526bbe04becc53acb41a53e3166662b1864e6b9c05fc2c748"},
+                                              {edited, "d522d0d3ae138eac8898638f72fb147f33fd56705c6680a785d7514418090af4"}}) {
+                QFile created(path);
+                require(created.open(QIODevice::ReadOnly) &&
+                    QCryptographicHash::hash(created.readAll(), QCryptographicHash::Sha256).toHex() == digest,
+                    "Authored Underground Pockets project differs from the Java reference");
+            }
             return 0;
         }
         if (arguments.size() == 4 && arguments[1] == "--check-underground-pockets") {

@@ -203,7 +203,7 @@ Editor::Editor(QWidget *parent) : QMainWindow(parent), document_(this), canvas_(
     connect(&document_.history(), &QUndoStack::cleanChanged, this, &Editor::updateDocumentLabels);
     connect(&document_, &Document::reset, this, &Editor::updateDocumentLabels);
     connect(&document_, &Document::customTerrainChanged, this, &Editor::updateDocumentLabels);
-    connect(&document_, &Document::groundCoverChanged, this, &Editor::updateDocumentLabels);
+    connect(&document_, &Document::customLayersChanged, this, &Editor::updateDocumentLabels);
     connect(&document_, &Document::dimensionsChanged, this, &Editor::updateDimensionChoices);
     adopt(generate("Alder Coast", QRect(-256, -256, 512, 512), 4242, 62, Landscape::Archipelago));
     selectTool(Tool::Raise);
@@ -447,6 +447,9 @@ QWidget *Editor::buildInspector() {
     auto *groundCover = new QPushButton("Ground Cover…", layerPanel);
     connect(groundCover, &QPushButton::clicked, this, &Editor::manageGroundCover);
     layerLayout->addWidget(groundCover);
+    auto *pockets = new QPushButton("Underground Pockets…", layerPanel);
+    connect(pockets, &QPushButton::clicked, this, &Editor::manageUndergroundPockets);
+    layerLayout->addWidget(pockets);
     paintPages_->addWidget(layerPanel);
     auto *fluid = new QComboBox;
     fluid->addItems({"Water", "Lava"});
@@ -567,6 +570,7 @@ void Editor::buildMenus() {
     customTerrain->setObjectName("CustomTerrainAction");
     edit->addAction("Terrain layers…", this, &Editor::editTerrainLayers);
     edit->addAction("Ground Cover…", this, &Editor::manageGroundCover)->setObjectName("GroundCoverAction");
+    edit->addAction("Underground Pockets…", this, &Editor::manageUndergroundPockets)->setObjectName("UndergroundPocketsAction");
     edit->addAction("Underground biome…", this, &Editor::editUndergroundBiome);
     edit->addAction("Add dimension…", this, &Editor::newDimension);
     auto *selection = menuBar()->addMenu("&Selection");
@@ -818,8 +822,57 @@ void Editor::manageGroundCover() {
                                  : layers.constFind(id)->settings;
     if (const auto edited = editGroundCover(this, std::move(settings))) {
         if (id.isEmpty()) { id = QUuid::createUuid().toString(QUuid::WithoutBraces); }
-        document_.setGroundCover(id, edited);
+        try { document_.setGroundCover(id, edited); }
+        catch (const std::exception &error) { showError(QString::fromUtf8(error.what())); return; }
         layers_->setCurrentIndex(layers_->findData(id));
+        selectTool(Tool::Layer);
+    }
+}
+
+void Editor::manageUndergroundPockets() {
+    const auto &world = document_.world();
+    const auto &layers = world.undergroundPockets;
+    QDialog picker(this);
+    picker.setObjectName("UndergroundPocketsPicker");
+    auto *layout = form(picker, "Underground Pockets");
+    auto *choices = new QComboBox(&picker);
+    choices->addItem("New Underground Pockets", QString());
+    for (auto it = layers.cbegin(); it != layers.cend(); ++it) { choices->addItem(swatch(QColor::fromRgb(it->color)), it->name, it.key()); }
+    choices->setCurrentIndex(std::max(0, choices->findData(canvas_->brush().undergroundPockets)));
+    layout->addRow("Layer", choices);
+    auto *buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &picker);
+    auto *edit = buttons->button(QDialogButtonBox::Ok);
+    auto *remove = buttons->addButton("Remove", QDialogButtonBox::ActionRole);
+    constexpr int Remove = 2;
+    const auto refresh = [&] {
+        const bool existing = choices->currentIndex() > 0;
+        edit->setText(existing ? "Edit" : "Create");
+        remove->setEnabled(existing);
+    };
+    connect(choices, &QComboBox::currentIndexChanged, &picker, refresh);
+    connect(buttons, &QDialogButtonBox::accepted, &picker, &QDialog::accept);
+    connect(buttons, &QDialogButtonBox::rejected, &picker, &QDialog::reject);
+    connect(remove, &QPushButton::clicked, &picker, [&] { picker.done(Remove); });
+    layout->addRow(buttons);
+    refresh();
+    const int result = picker.exec();
+    if (result == QDialog::Rejected) { return; }
+    auto id = choices->currentData().toString();
+    if (result == Remove) {
+        document_.setUndergroundPockets(id, std::nullopt);
+        return;
+    }
+    if (const auto edited = editUndergroundPockets(this, id.isEmpty()
+            ? UndergroundPockets{.palette = "Custom Layers", .minimum = world.heightMapBase + 1, .maximum = 48} : *layers.constFind(id), world)) {
+        if (id.isEmpty()) { id = QUuid::createUuid().toString(QUuid::WithoutBraces); }
+        try { document_.setUndergroundPockets(id, edited); }
+        catch (const std::exception &error) { showError(QString::fromUtf8(error.what())); return; }
+        for (int i = 0; i < layers_->count(); ++i) {
+            if (layers_->itemData(i, Qt::UserRole + 1).toBool() && layers_->itemData(i).toString() == id) {
+                layers_->setCurrentIndex(i);
+                break;
+            }
+        }
         selectTool(Tool::Layer);
     }
 }

@@ -73,6 +73,7 @@ private:
     void editUndergroundBiome();
     void manageCustomTerrain();
     void manageGroundCover();
+    void manageUndergroundPockets();
     bool importGroundCoverPresets(QStringList paths = {});
     void exportGroundCoverPreset(const QString &id);
     void editTerrainLayers();

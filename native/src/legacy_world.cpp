@@ -853,7 +853,7 @@ void writeLegacyCopy(QByteArrayView source, const Project &project, const QStrin
     std::vector<DeferredTileMap> deferredMaps;
     std::vector<JavaNewDimension> newDimensions;
     std::vector<std::tuple<DimensionKey, const SurfaceSettings *, bool>> layerEdits;
-    std::vector<std::tuple<DimensionKey, const World *, QString, std::optional<GroundCoverSettings>>> coverEdits;
+    std::vector<std::tuple<DimensionKey, const World *, QString, JavaLayerDefinition>> customLayerEdits;
     for (auto it = project.dimensions.cbegin(); it != project.dimensions.cend(); ++it) {
         const auto key = it.key();
         const auto &world = it.value();
@@ -888,22 +888,30 @@ void writeLegacyCopy(QByteArrayView source, const Project &project, const QStrin
                 world.frostSettings == initial.frostSettings && world.overlays == initial.overlays &&
                 world.showOverlays == initial.showOverlays && world.edges == initial.edges,
                 "Changed generator settings, borders, reference images or name cannot be written to this Java dimension yet.");
-        require(world.undergroundPockets.keys() == initial.undergroundPockets.keys(), "Java copies can paint existing Underground Pockets layers.");
         for (auto layer = world.undergroundPockets.cbegin(); layer != world.undergroundPockets.cend(); ++layer) {
             auto settings = layer.value();
-            const auto &before = *initial.undergroundPockets.constFind(layer.key());
-            settings.painted = before.painted;
-            require(settings == before, "Java copies preserve the Underground Pockets definitions.");
+            const auto before = initial.undergroundPockets.constFind(layer.key());
+            if (before == initial.undergroundPockets.cend()) {
+                customLayerEdits.emplace_back(key, &world, layer.key(), std::optional<UndergroundPockets>{});
+            } else {
+                settings.painted = before->painted;
+                if (settings != before.value()) { customLayerEdits.emplace_back(key, &world, layer.key(), std::optional(before.value())); }
+            }
+        }
+        for (auto before = initial.undergroundPockets.cbegin(); before != initial.undergroundPockets.cend(); ++before) {
+            if (!world.undergroundPockets.contains(before.key())) {
+                customLayerEdits.emplace_back(key, &world, before.key(), std::optional(before.value()));
+            }
         }
         for (auto after = world.groundCover.cbegin(); after != world.groundCover.cend(); ++after) {
             const auto before = initial.groundCover.constFind(after.key());
             if (before == initial.groundCover.cend() || before->settings != after->settings) {
-                coverEdits.emplace_back(key, &world, after.key(), before == initial.groundCover.cend()
+                customLayerEdits.emplace_back(key, &world, after.key(), before == initial.groundCover.cend()
                     ? std::nullopt : std::optional(before->settings));
             }
         }
         for (auto before = initial.groundCover.cbegin(); before != initial.groundCover.cend(); ++before) {
-            if (!world.groundCover.contains(before.key())) { coverEdits.emplace_back(key, &world, before.key(), before->settings); }
+            if (!world.groundCover.contains(before.key())) { customLayerEdits.emplace_back(key, &world, before.key(), std::optional(before->settings)); }
         }
         if (world.bounds == initial.bounds && world.cells == initial.cells && world.spawn == initial.spawn &&
             world.groundCover == initial.groundCover && world.undergroundPockets == initial.undergroundPockets) { continue; }
@@ -1099,7 +1107,8 @@ void writeLegacyCopy(QByteArrayView source, const Project &project, const QStrin
         }
         if (removedTiles || !addedTiles.empty()) { deferredMaps.push_back({key, &world, std::move(addedTiles)}); }
     }
-    if (!deferred.empty() || !deferredMaps.empty() || !newDimensions.empty() || !materialEdits.empty() || !layerEdits.empty() || !coverEdits.empty()) {
+    if (!deferred.empty() || !deferredMaps.empty() || !newDimensions.empty() || !materialEdits.empty() ||
+        !layerEdits.empty() || !customLayerEdits.empty()) {
         auto graph = java::read(std::move(data));
         const auto *structuralRoot = findWorld(graph);
         const auto structuralDimensions = findDimensions(*structuralRoot);
@@ -1122,11 +1131,11 @@ void writeLegacyCopy(QByteArrayView source, const Project &project, const QStrin
         for (const auto &[key, settings, subsurface] : layerEdits) {
             terrainLayers.push_back({structuralDimensions.value(key), settings, subsurface});
         }
-        std::vector<JavaGroundCoverEdit> groundCover;
-        for (auto &[key, world, id, original] : coverEdits) {
-            groundCover.push_back({structuralDimensions.value(key), world, std::move(id), std::move(original)});
+        std::vector<JavaCustomLayerEdit> customLayers;
+        for (auto &[key, world, id, original] : customLayerEdits) {
+            customLayers.push_back({structuralDimensions.value(key), world, std::move(id), std::move(original)});
         }
-        patchJavaProject(graph, *structuralRoot, std::move(updates), tileMaps, newDimensions, materialEdits, terrainLayers, groundCover);
+        patchJavaProject(graph, *structuralRoot, std::move(updates), tileMaps, newDimensions, materialEdits, terrainLayers, customLayers);
         data = java::write(graph);
     }
     const auto compressed = altered ? nbt::zip(data, true) : QByteArray{};

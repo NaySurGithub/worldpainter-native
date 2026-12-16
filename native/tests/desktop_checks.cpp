@@ -284,16 +284,34 @@ void DesktopChecks::paintUndergroundPockets() {
     auto *canvas = editor.findChild<Canvas *>();
     auto *document = editor.findChild<Document *>();
     auto *layers = editor.findChild<QComboBox *>("PaintLayers");
-    QVERIFY(canvas && document && layers);
-    auto world = generate("Ore field", {0, 0, 64, 64}, 9, 62, Landscape::Flat);
-    const QString id = "gravel-deposit";
-    world.undergroundPockets.insert(id, UndergroundPockets{.name = "Gravel deposit", .terrain = Terrain::Gravel});
-    document->replace(std::move(world));
+    auto *action = editor.findChild<QAction *>("UndergroundPocketsAction");
+    QVERIFY(canvas && document && layers && action);
+    document->replace(generate("Ore field", {0, 0, 64, 64}, 9, 62, Landscape::Flat));
+    QTimer watchdog;
+    watchdog.setSingleShot(true);
+    connect(&watchdog, &QTimer::timeout, &editor, [] {
+        while (auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget())) { dialog->reject(); }
+    });
+    watchdog.start(3000);
+    QTimer::singleShot(0, &editor, [&] {
+        auto *picker = editor.findChild<QDialog *>("UndergroundPocketsPicker");
+        QVERIFY(picker);
+        picker->accept();
+        QTimer::singleShot(0, &editor, [&] {
+            auto *dialog = editor.findChild<QDialog *>("UndergroundPocketsDialog");
+            QVERIFY(dialog);
+            dialog->findChild<QLineEdit *>("UndergroundPocketsName")->setText("Ore deposit");
+            dialog->findChild<QDialogButtonBox *>()->button(QDialogButtonBox::Save)->click();
+        });
+    });
+    action->trigger();
+    QCOMPARE(document->world().undergroundPockets.size(), 1);
+    const auto id = document->world().undergroundPockets.cbegin().key();
     canvas->fitWorld();
     canvas->setFocus();
     QTest::keyClick(canvas, Qt::Key_L);
     QCOMPARE(canvas->brush().tool, Tool::Layer);
-    const int custom = layers->findText("Gravel deposit");
+    const int custom = layers->findText("Ore deposit");
     QVERIFY(custom >= 0);
     layers->setCurrentIndex(custom);
     QCOMPARE(canvas->brush().undergroundPockets, id);
@@ -302,6 +320,8 @@ void DesktopChecks::paintUndergroundPockets() {
     QVERIFY(!document->world().undergroundPockets.constFind(id)->painted.isEmpty());
     document->history().undo();
     QVERIFY(document->world().undergroundPockets.constFind(id)->painted.isEmpty());
+    document->history().undo();
+    QVERIFY(document->world().undergroundPockets.isEmpty());
 }
 } // namespace
 

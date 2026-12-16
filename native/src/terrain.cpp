@@ -576,25 +576,27 @@ private:
     QMap<Terrain, CustomTerrain> alternate_;
 };
 
-class GroundCoverCommand : public QUndoCommand {
+template <typename Layer> class CustomLayerCommand : public QUndoCommand {
 public:
-    GroundCoverCommand(Document &document, QMap<QString, GroundCoverLayer> layers, QString text)
-        : QUndoCommand(std::move(text)), document_(document), dimension_(document.active_), alternate_(std::move(layers)) {}
+    using Layers = QMap<QString, Layer>;
+    CustomLayerCommand(Document &document, Layers World::* field, Layers layers, QString text)
+        : QUndoCommand(std::move(text)), document_(document), field_(field), dimension_(document.active_), alternate_(std::move(layers)) {}
     void undo() override { swap(); }
     void redo() override { swap(); }
 
 private:
     void swap() {
-        document_.worldFor(dimension_).groundCover.swap(alternate_);
+        (document_.worldFor(dimension_).*field_).swap(alternate_);
         if (document_.active_ == dimension_) {
-            emit document_.groundCoverChanged();
+            emit document_.customLayersChanged();
             emit document_.changed(document_.world_.bounds);
         }
     }
 
     Document &document_;
+    Layers World::* field_;
     DimensionKey dimension_;
-    QMap<QString, GroundCoverLayer> alternate_;
+    Layers alternate_;
 };
 
 Document::Document(QObject *parent) : QObject(parent) { history_.setUndoLimit(80); }
@@ -853,7 +855,28 @@ void Document::setGroundCover(QString id, std::optional<GroundCoverSettings> set
         layers.remove(id);
     }
     if (layers != world_.groundCover) {
-        history_.push(new GroundCoverCommand(*this, std::move(layers), settings ? "Edit Ground Cover" : "Remove Ground Cover"));
+        history_.push(new CustomLayerCommand(*this, &World::groundCover, std::move(layers),
+                                            settings ? "Edit Ground Cover" : "Remove Ground Cover"));
+    }
+}
+
+void Document::setUndergroundPockets(QString id, std::optional<UndergroundPockets> settings) {
+    endStroke();
+    auto layers = world_.undergroundPockets;
+    require(!id.isEmpty() && id.size() <= 4096, "Choose a valid Underground Pockets layer identity.");
+    if (settings) {
+        require(validUndergroundPockets(*settings), "The Underground Pockets layer has invalid settings.");
+        require(layers.contains(id) || layers.size() < 1024, "This dimension has reached the Underground Pockets layer limit.");
+        auto &layer = layers[id];
+        if (settings->material && settings->material->identity.isNull()) { settings->material->identity = QUuid::createUuid(); }
+        settings->painted = layer.painted;
+        layer = std::move(*settings);
+    } else {
+        layers.remove(id);
+    }
+    if (layers != world_.undergroundPockets) {
+        history_.push(new CustomLayerCommand(*this, &World::undergroundPockets, std::move(layers),
+                                            settings ? "Edit Underground Pockets" : "Remove Underground Pockets"));
     }
 }
 
@@ -867,7 +890,9 @@ void Document::importGroundCoverPresets(QMap<QString, GroundCoverSettings> prese
         if (it->material.identity.isNull()) { it->material.identity = QUuid::createUuid(); }
         layers.insert(it.key(), GroundCoverLayer{.settings = std::move(it.value())});
     }
-    if (!presets.isEmpty()) { history_.push(new GroundCoverCommand(*this, std::move(layers), "Import Ground Cover presets")); }
+    if (!presets.isEmpty()) {
+        history_.push(new CustomLayerCommand(*this, &World::groundCover, std::move(layers), "Import Ground Cover presets"));
+    }
 }
 
 QList<Terrain> Document::importCustomTerrains(QVector<CustomTerrain> definitions, bool duplicateIdentities) {
