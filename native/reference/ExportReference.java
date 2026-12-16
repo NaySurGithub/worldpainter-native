@@ -36,6 +36,7 @@ import org.pepsoft.worldpainter.layers.Annotations;
 import org.pepsoft.worldpainter.layers.Caverns;
 import org.pepsoft.worldpainter.layers.Caves;
 import org.pepsoft.worldpainter.layers.Chasms;
+import org.pepsoft.worldpainter.layers.CombinedLayer;
 import org.pepsoft.worldpainter.layers.Frost;
 import org.pepsoft.worldpainter.layers.FloodWithLava;
 import org.pepsoft.worldpainter.layers.ReadOnly;
@@ -187,6 +188,7 @@ public final class ExportReference {
             return;
         }
         final boolean controlled = args[0].startsWith("controlled");
+        final boolean combined = args[0].startsWith("controlledCombined");
         final boolean orderedPockets = args[0].equals("controlledPocketsOrder");
         final boolean mineral = args[0].equals("controlledOre") || orderedPockets;
         final boolean lush = args[0].startsWith("controlledLush");
@@ -223,6 +225,45 @@ public final class ExportReference {
         if (args[0].equals("controlledUndergroundBiome")) { surface.setUndergroundBiome(175); }
         final var tile = factory.createTile(0, 0);
         surface.addTile(tile);
+        if (combined) {
+            final var second = factory.createTile(1, 0);
+            surface.addTile(second);
+            final var resourceSettings = (ResourcesExporterSettings) surface.getLayerSettings(Resources.INSTANCE);
+            for (var material : resourceSettings.getMaterials()) { resourceSettings.setChance(material, 0); }
+            final var cover = new GroundCoverLayer("Loose gravel", MixedMaterial.create("Gravel", Material.GRAVEL), Color.GRAY);
+            final var pockets = new UndergroundPocketsLayer("Clay seams", MixedMaterial.create("Clay", Material.CLAY),
+                    null, 450, -42, 52, 130, Color.BLUE);
+            final var outer = new CombinedLayer("Badlands mix", "Surface and subsurface", Color.ORANGE);
+            final var inner = new CombinedLayer("Cold gravel", "Nested layers", Color.CYAN);
+            final var disabled = new CombinedLayer("Preview only", "", Color.MAGENTA);
+            final var id = org.pepsoft.worldpainter.layers.Layer.class.getDeclaredField("id");
+            id.setAccessible(true);
+            id.set(outer, "Reference combined outer");
+            id.set(inner, "Reference combined inner");
+            id.set(disabled, "Reference combined disabled");
+            outer.setTerrain(Terrain.SANDSTONE);
+            outer.setBiome(37);
+            outer.setLayers(new java.util.ArrayList<>(List.of(Frost.INSTANCE, inner, pockets, ReadOnly.INSTANCE)));
+            outer.setFactors(new java.util.HashMap<>(Map.of(Frost.INSTANCE, 0.6f, inner, 0.7f, pockets, 0.8f, ReadOnly.INSTANCE, 0.2f)));
+            inner.setTerrain(Terrain.GRASS);
+            inner.setApplyTerrainAndBiomeOnExport(false);
+            inner.setLayers(new java.util.ArrayList<>(List.of(cover, Frost.INSTANCE)));
+            inner.setFactors(new java.util.HashMap<>(Map.of(cover, 0.38f, Frost.INSTANCE, 0.35f)));
+            disabled.setTerrain(Terrain.DIRT);
+            disabled.setExport(false);
+            surface.setCustomLayers(new java.util.ArrayList<>(List.of(outer, disabled)));
+            for (var area : List.of(tile, second)) {
+                for (int x = 14; x < 42; x++) {
+                    for (int z = 18; z < 44; z++) {
+                        area.setLayerValue(outer, x, z, 1 + (x * 3 + z * 7) % 15);
+                    }
+                }
+                area.setLayerValue(disabled, 75, 75, 15);
+            }
+            tile.setLayerValue(inner, 95, 92, 12);
+            second.setLayerValue(inner, 60, 60, 1);
+            second.setLayerValue(inner, 60, 60, 0);
+        }
         if (legacyLights) {
             for (int z = 25; z < 44; z++) {
                 for (int x = 26; x < 42; x++) {
@@ -575,8 +616,8 @@ public final class ExportReference {
                 }
             }
         }
-        final boolean selected = args[0].equals("controlledSelection");
-        if (selected) { surface.addTile(factory.createTile(1, 0)); }
+        final boolean selected = args[0].equals("controlledSelection") || args[0].equals("controlledCombinedSelected");
+        if (selected && !combined) { surface.addTile(factory.createTile(1, 0)); }
         final var project = new File(folder, world.getName() + ".world");
         if (args[0].startsWith("controlledGroundCover") && args.length == 3) {
             writeGroundCoverProjects(world, project, new File(args[2]));
@@ -614,13 +655,19 @@ public final class ExportReference {
         if (args[0].equals("dimensions")) { return; }
         final var skip = new java.util.HashSet<>(Set.of(WorldExportSettings.Step.CAVES,
                 WorldExportSettings.Step.LIGHTING, WorldExportSettings.Step.LEAVES));
-        if (!mineral && !args[0].startsWith("controlledPockets")) { skip.add(WorldExportSettings.Step.RESOURCES); }
+        if (!mineral && !combined && !args[0].startsWith("controlledPockets")) { skip.add(WorldExportSettings.Step.RESOURCES); }
         if (cavern || chasm || tunnels || lightCave) { skip.remove(WorldExportSettings.Step.CAVES); }
         if (lighting) { skip.remove(WorldExportSettings.Step.LIGHTING); }
         if (lightCave) {
             final var fluidRandom = MC118AnvilChunk.class.getDeclaredField("RANDOM");
             fluidRandom.setAccessible(true);
             ((java.util.Random) fluidRandom.get(null)).setSeed(FIXED_TIME);
+        }
+        if (combined) {
+            final var holder = Class.forName("java.lang.Math$RandomNumberGeneratorHolder");
+            final var rng = holder.getDeclaredField("randomNumberGenerator");
+            rng.setAccessible(true);
+            ((java.util.Random) rng.get(null)).setSeed(surface.getSeed());
         }
         final var flags = selected ? new WorldExportSettings(Set.of(0), Set.of(new Point(1, 0)), skip)
                 : controlled ? new WorldExportSettings(null, null, skip) : WorldExportSettings.EXPORT_EVERYTHING;

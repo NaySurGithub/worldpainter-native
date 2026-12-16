@@ -241,6 +241,30 @@ struct UndergroundPockets {
 
 using CustomLayerPreset = std::variant<GroundCoverSettings, UndergroundPockets>;
 
+struct CombinedLayer {
+    struct Component {
+        enum class Size : quint8 { Nibble, Byte, Bit, ChunkBit };
+        QString id;
+        float factor = 1;
+        Size size = Size::Nibble;
+        bool operator==(const Component &) const = default;
+    };
+    QString name;
+    QString description;
+    QString palette;
+    QString terrain;
+    int biome = -1;
+    QRgb color = 0xffa68362;
+    float opacity = 1;
+    bool hidden = false;
+    bool exportLayer = true;
+    bool applyTerrainAndBiome = true;
+    QVector<Component> components;
+    QHash<QPoint, QByteArray> tiles;
+    quint8 intensityAt(QPoint point) const;
+    bool operator==(const CombinedLayer &) const = default;
+};
+
 bool groundCoverOrder(const GroundCoverSettings &a, const GroundCoverSettings &b);
 QString groundCoverDescription(const GroundCoverSettings &settings);
 QString undergroundPocketsDescription(const UndergroundPockets &settings);
@@ -343,6 +367,8 @@ struct World {
     QMap<Terrain, CustomTerrain> customTerrain;
     QMap<QString, GroundCoverLayer> groundCover;
     QMap<QString, UndergroundPockets> undergroundPockets;
+    QMap<QString, CombinedLayer> combinedLayers;
+    QVector<QPoint> combinedTileOrder;
     std::optional<AnnotationSettings> annotationSettings;
 
     qsizetype index(QPoint point) const;

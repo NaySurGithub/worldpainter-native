@@ -1503,6 +1503,11 @@ static void writeJavaFile(QByteArrayView data, const QString &path) {
 }
 
 void writeJavaProject(const Project &project, const QString &path, std::optional<qint64> clockMillis) {
+    if (std::any_of(project.dimensions.cbegin(), project.dimensions.cend(), [](const World &world) {
+        return !world.combinedLayers.isEmpty();
+    })) {
+        throw std::runtime_error("Save as .wpnative to preserve the Combined Layers from this workspace.");
+    }
     writeJavaFile(ProjectWriter(projectSchema(), clockMillis.value_or(QDateTime::currentMSecsSinceEpoch())).write(project), path);
 }
 

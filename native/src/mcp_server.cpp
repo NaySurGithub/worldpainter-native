@@ -99,6 +99,12 @@ QJsonArray customLayers(const World &world, std::optional<QPoint> point = std::n
         if (point) { layer["value"] = world.pocketIntensity(it.value(), *point); }
         layers.append(layer);
     }
+    for (auto it = world.combinedLayers.cbegin(); it != world.combinedLayers.cend(); ++it) {
+        QJsonObject layer{{"id", it.key()}, {"name", it->name}, {"type", "Combined Layer"}, {"paintable", false},
+                          {"export", it->exportLayer}};
+        if (point) { layer["value"] = it->intensityAt(*point); }
+        layers.append(layer);
+    }
     return layers;
 }
 

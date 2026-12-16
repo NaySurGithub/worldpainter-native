@@ -142,6 +142,7 @@ void Canvas::rebuild(QRect area) {
     std::vector<CoverPaint> covers;
     struct PocketPaint { const UndergroundPockets *layer; const QImage *pattern; };
     std::vector<PocketPaint> pockets;
+    std::vector<const CombinedLayer *> combined;
     if (layersVisible_ && view_ != View::Elevation && view_ != View::Biomes) {
         for (auto it = world.groundCover.cbegin(); it != world.groundCover.cend(); ++it) {
             if (it->settings.hidden || it->painted.isEmpty()) { continue; }
@@ -155,6 +156,9 @@ void Canvas::rebuild(QRect area) {
             if (it->hidden || it->painted.isEmpty()) { continue; }
             const auto pattern = pocketPatterns_.constFind(it.key());
             pockets.push_back({&it.value(), pattern == pocketPatterns_.cend() ? nullptr : &pattern.value()});
+        }
+        for (const auto &layer : world.combinedLayers) {
+            if (!layer.hidden && !layer.tiles.isEmpty()) { combined.push_back(&layer); }
         }
     }
     const auto surface = [&](int x, int z, float fallback) {
@@ -216,6 +220,11 @@ void Canvas::rebuild(QRect area) {
                 for (const auto &[layer, pattern] : covers) {
                     if (world.hasGroundCover(*layer, {x, z})) {
                         pixel = paintColumn(pixel, layer->settings.color, layer->settings.opacity, pattern, x, z);
+                    }
+                }
+                for (const auto *layer : combined) {
+                    if (const auto amount = layer->intensityAt({x, z})) {
+                        pixel = paintColumn(pixel, layer->color, amount / 15.f * layer->opacity, nullptr, x, z);
                     }
                 }
             }

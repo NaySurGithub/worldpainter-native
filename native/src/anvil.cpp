@@ -1,4 +1,5 @@
 #include "anvil.h"
+#include "combined_layers.h"
 #include "custom_terrain.h"
 #include "java_project.h"
 #include "nbt.h"
@@ -3298,16 +3299,28 @@ void exportAnvil(const Project &project, const QString &destination, const Expor
     const bool separated = settings.edition == ExportSettings::Edition::Java261;
     const auto selection = settings.selectedOverworldTiles ? std::optional<QRect>(tileBlockBounds(*settings.selectedOverworldTiles)) : std::nullopt;
     const int count = selection ? 1 : 1 + int(project.dimensions.contains(Nether)) + int(project.dimensions.contains(End));
+    JavaRandom combinedRandom(world.surfaceSettings ? world.surfaceSettings->terrainSeed : world.seed);
+    const auto expanded = [&](const World &source) -> std::optional<World> {
+        if (source.combinedLayers.isEmpty()) { return {}; }
+        auto copy = source;
+        expandCombinedLayers(copy, combinedRandom, selection);
+        return copy;
+    };
     std::optional<World> levelWorld;
     int completed = 0;
     for (const auto key : {Overworld, Nether, End}) {
         if (selection && key != Overworld) { continue; }
         const auto terrain = project.dimensions.constFind(key);
         if (terrain == project.dimensions.cend()) { continue; }
+        const auto expandedTerrain = expanded(terrain.value());
+        const auto &surface = expandedTerrain ? *expandedTerrain : terrain.value();
         const auto master = project.dimensions.constFind(DimensionKey{.id = key.id, .role = DimensionKey::Role::Master});
-        const auto flattened = master == project.dimensions.cend() ? std::optional<World>{}
-            : std::optional<World>(flattenMasterTerrain(terrain.value(), master.value()));
-        const auto &detail = flattened ? *flattened : terrain.value();
+        std::optional<World> flattened;
+        if (master != project.dimensions.cend()) {
+            const auto expandedMaster = expanded(master.value());
+            flattened = flattenMasterTerrain(surface, expandedMaster ? *expandedMaster : master.value());
+        }
+        const auto &detail = flattened ? *flattened : surface;
         if (selection && !selection->contains(world.spawn)) {
             const QPoint center((selection->left() + selection->right()) / 2, (selection->top() + selection->bottom()) / 2);
             const auto occupied = selection->intersected(detail.bounds);
@@ -3328,7 +3341,9 @@ void exportAnvil(const Project &project, const QString &destination, const Expor
             levelWorld->spawn = spawn;
         }
         const auto ceiling = project.dimensions.constFind(DimensionKey{.id = key.id, .inverted = true});
-        exportDimension(detail, ceiling == project.dimensions.cend() ? nullptr : &ceiling.value(), output, key, separated, now,
+        const auto expandedCeiling = ceiling == project.dimensions.cend() ? std::optional<World>{} : expanded(ceiling.value());
+        const auto *roof = expandedCeiling ? &*expandedCeiling : ceiling == project.dimensions.cend() ? nullptr : &ceiling.value();
+        exportDimension(detail, roof, output, key, separated, now,
                         settings, selection, [&](int percent) {
             return !progress || progress((completed * 99 + percent) / count);
         });

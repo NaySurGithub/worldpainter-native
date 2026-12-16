@@ -235,6 +235,10 @@ bool isUndergroundPockets(const Object &layer) {
     return layer.is("org.pepsoft.worldpainter.layers.pockets.UndergroundPocketsLayer");
 }
 
+bool isCombinedLayer(const Object &layer) {
+    return layer.is("org.pepsoft.worldpainter.layers.CombinedLayer");
+}
+
 std::optional<UndergroundPockets> readUndergroundPockets(const Object &layer) {
     UndergroundPockets result;
     if (const auto *name = layer.get("name")) { result.name = name->text; }
@@ -343,6 +347,7 @@ struct Masks {
     std::vector<QByteArrayView> forests;
     QMap<QString, std::pair<const Object *, QByteArrayView>> groundCover;
     QMap<QString, std::pair<const Object *, QByteArrayView>> undergroundPockets;
+    QMap<QString, std::pair<const Object *, QByteArrayView>> combined;
 };
 
 Masks layers(const Object &tile, bool &converted) {
@@ -378,6 +383,8 @@ Masks layers(const Object &tile, bool &converted) {
                 masks.groundCover.insert(customLayerId(*key), {key, array(*value, "bits")});
             } else if (isUndergroundPockets(*key)) {
                 masks.undergroundPockets.insert(customLayerId(*key), {key, value->data});
+            } else if (isCombinedLayer(*key)) {
+                masks.combined.insert(customLayerId(*key), {key, value->data});
             } else {
                 converted = true;
             }
@@ -628,11 +635,72 @@ static LegacyImport decode(const Surface &surface) {
         if (pockets && !id.isEmpty()) { world.undergroundPockets.insert(id, std::move(*pockets)); }
         else { result.convertedLayers = true; }
     };
+    const std::function<void(const Object &)> addLayer = [&](const Object &definition) {
+        const auto id = customLayerId(definition);
+        if (isGroundCover(definition)) { addGroundCover(definition, id); }
+        else if (isUndergroundPockets(definition)) { addPockets(definition, id); }
+        else if (isCombinedLayer(definition) && !world.combinedLayers.contains(id)) {
+            CombinedLayer combined;
+            if (const auto *name = definition.get("name")) { combined.name = name->text; }
+            if (const auto *description = definition.get("description")) { combined.description = description->text; }
+            if (const auto *palette = definition.get("palette")) { combined.palette = palette->text; }
+            if (const auto *terrain = definition.get("terrain")) { combined.terrain = terrain->text; }
+            combined.biome = int(definition.number("biome", -1));
+            combined.color = QRgb(definition.number("colour", combined.color));
+            const auto opacity = std::bit_cast<float>(quint32(definition.number("opacity", 0x3f800000)));
+            if (std::isfinite(opacity)) { combined.opacity = std::clamp(opacity, 0.f, 1.f); }
+            combined.hidden = definition.number("hide");
+            combined.exportLayer = definition.number("export", 1);
+            combined.applyTerrainAndBiome = definition.number("applyTerrainAndBiomeOnExport", 1);
+            const auto *components = definition.get("layers");
+            const auto *factors = definition.get("factors");
+            QMap<QString, float> weights;
+            if (factors) {
+                for (std::size_t i = 1; i < factors->children.size(); i += 2) {
+                    const auto *key = factors->children[i - 1];
+                    const auto *value = factors->children[i];
+                    if (key && value) { weights.insert(customLayerId(*key), std::bit_cast<float>(quint32(value->number("value")))); }
+                }
+            }
+            if (components) {
+                for (const auto *component : components->children) {
+                    if (component) {
+                        const auto componentId = customLayerId(*component);
+                        const float weight = weights.value(componentId, 1);
+                        if (!std::isfinite(weight)) { result.convertedLayers = true; continue; }
+                        using Size = CombinedLayer::Component::Size;
+                        auto size = Size::Nibble;
+                        if (const auto *value = component->get("dataSize")) {
+                            if (value->text == "BIT") { size = Size::Bit; }
+                            else if (value->text == "BIT_PER_CHUNK") { size = Size::ChunkBit; }
+                            else if (value->text == "BYTE") { size = Size::Byte; }
+                        }
+                        combined.components.push_back({componentId, weight, size});
+                    }
+                }
+            }
+            world.combinedLayers.insert(id, std::move(combined));
+            if (components) {
+                for (const auto *component : components->children) {
+                    if (component) { addLayer(*component); }
+                }
+            }
+            if (definition.number("customTerrainPresent") && !definition.children.empty() && definition.children.back()) {
+                const auto &material = *definition.children.back();
+                const auto &terrainName = world.combinedLayers.constFind(id)->terrain;
+                for (int i = int(Terrain::CustomFirst); i < int(Terrain::Count); ++i) {
+                    const auto slot = Terrain(i);
+                    if (javaTerrainName(slot) == terrainName && !world.customTerrain.contains(slot)) {
+                        if (auto mixed = decodeMixedMaterial(material)) { world.customTerrain.insert(slot, std::move(*mixed)); }
+                        break;
+                    }
+                }
+            }
+        }
+    };
     if (const auto *custom = surface.dimension->get("customLayers")) {
         for (const auto *definition : custom->children) {
-            if (!definition) { continue; }
-            if (isGroundCover(*definition)) { addGroundCover(*definition, customLayerId(*definition)); }
-            else if (isUndergroundPockets(*definition)) { addPockets(*definition, customLayerId(*definition)); }
+            if (definition) { addLayer(*definition); }
         }
     }
     for (const auto &[origin, tile] : surface.tiles) {
@@ -644,6 +712,11 @@ static LegacyImport decode(const Surface &surface) {
         require(heights.size() == TileArea * (tall ? 4 : 2) && waters.size() == TileArea * (tall ? 2 : 1) &&
                 materials.size() == TileArea, "A WorldPainter tile has invalid terrain buffers.");
         const auto masks = layers(*tile, result.convertedLayers);
+        for (auto it = masks.combined.cbegin(); it != masks.combined.cend(); ++it) {
+            addLayer(*it->first);
+            require(it->second.size() == TileArea / 2, "A Combined Layer has an invalid tile buffer.");
+            world.combinedLayers[it.key()].tiles.insert(origin, it->second.toByteArray());
+        }
         for (auto it = masks.undergroundPockets.cbegin(); it != masks.undergroundPockets.cend(); ++it) {
             addPockets(*it->first, it.key());
             auto imported = world.undergroundPockets.find(it.key());
@@ -708,6 +781,9 @@ static LegacyImport decode(const Surface &surface) {
             else if (surface.key.id == End.id) { cell.biome = Biome::TheEnd; }
             else { cell.biome = cell.height < cell.water ? Biome::Ocean : Biome::Plains; }
         }
+    }
+    if (!world.combinedLayers.isEmpty()) {
+        for (const auto &tile : surface.tiles) { world.combinedTileOrder.push_back(tile.origin); }
     }
     const auto *spawn = surface.key == Overworld ? surface.root->get("spawnPoint") : nullptr;
     const QPoint requested = spawn ? QPoint(spawn->number("x"), spawn->number("y")) : world.bounds.center();
@@ -918,12 +994,20 @@ void writeLegacyCopy(QByteArrayView source, const Project &project, const QStrin
                 "The edited Java dimension has invalid terrain bounds.");
         if (!dimensions.contains(key)) {
             require(root->get("dimensionsByAnchor"), "This historical Java project cannot store added dimensions.");
+            require(world.combinedLayers.isEmpty(), "Save as .wpnative to preserve the Combined Layers in the added dimension.");
             newDimensions.push_back({key, &world});
             altered = true;
             continue;
         }
         const auto surface = surfaceOf(*root, key, dimensions.value(key));
         const auto initial = decode(surface).world;
+        auto combined = initial.combinedLayers;
+        for (auto &layer : combined) {
+            layer.tiles.removeIf([&](const std::pair<const QPoint &, QByteArray &> &entry) {
+                return !world.bounds.intersects(QRect(entry.first, QSize(TileSize, TileSize)));
+            });
+        }
+        require(world.combinedLayers == combined, "Save as .wpnative to preserve the changed Combined Layers.");
         if (world.annotationSettings != initial.annotationSettings) {
             annotationEdits.emplace_back(key, &world.annotationSettings);
             altered = true;

@@ -157,6 +157,7 @@ constexpr auto ResourceCellBytes = 15;
 constexpr auto CellBytes = 16;
 constexpr auto AnnotatedCellBytes = 17;
 constexpr auto StreamVersion = QDataStream::Qt_6_5;
+constexpr int WorldTileSize = 128;
 
 quint8 Cell::* intensityField(Layer layer) {
     switch (layer) {
@@ -848,6 +849,11 @@ World Document::resizedWorld(QRect bounds, const QSet<QPoint> &newTiles) const {
             }
         }
     }
+    const auto outside = [&](QPoint origin) { return !bounds.intersects(QRect(origin, QSize(WorldTileSize, WorldTileSize))); };
+    for (auto &layer : next.combinedLayers) {
+        layer.tiles.removeIf([&](const std::pair<const QPoint &, QByteArray &> &entry) { return outside(entry.first); });
+    }
+    next.combinedTileOrder.removeIf(outside);
     if (next.contains(world_.spawn)) { next.spawn = world_.spawn; }
     return next;
 }
@@ -1986,6 +1992,110 @@ bool CaveLayerSettings::Patch::valid() const {
            noise.roughness >= 0 && noise.roughness <= 9 && std::isfinite(noise.scale) && noise.scale / 5.f > 0;
 }
 
+static void writeCombinedLayers(const World &world, QDataStream &stream) {
+    const auto writeText = [&](const QString &value) {
+        const auto bytes = value.toUtf8();
+        require(bytes.size() <= 32768, "Combined Layer text exceeds the supported size.");
+        stream << quint16(bytes.size());
+        require(stream.writeRawData(bytes.constData(), bytes.size()) == bytes.size(), "Could not write Combined Layer text.");
+    };
+    require(world.combinedLayers.size() <= 4096 && world.combinedTileOrder.size() <= 1089, "Too many Combined Layers or tiles.");
+    stream << quint16(world.combinedLayers.size()) << quint16(world.combinedTileOrder.size());
+    for (const auto origin : world.combinedTileOrder) { stream << origin; }
+    for (auto it = world.combinedLayers.cbegin(); it != world.combinedLayers.cend(); ++it) {
+        const auto &layer = it.value();
+        writeText(it.key());
+        writeText(layer.name);
+        writeText(layer.description);
+        writeText(layer.palette);
+        writeText(layer.terrain);
+        const quint8 flags = quint8(layer.exportLayer) | (quint8(layer.applyTerrainAndBiome) << 1) | (quint8(layer.hidden) << 2);
+        require(layer.components.size() <= 4096 && layer.tiles.size() <= 1089, "A Combined Layer contains too many components or tiles.");
+        stream << qint32(layer.biome) << quint32(layer.color) << double(layer.opacity) << flags
+               << quint16(layer.components.size()) << quint16(layer.tiles.size());
+        for (const auto &component : layer.components) {
+            writeText(component.id);
+            stream << double(component.factor) << quint8(component.size);
+        }
+        auto origins = layer.tiles.keys();
+        std::sort(origins.begin(), origins.end(), [](QPoint a, QPoint b) { return std::pair(a.y(), a.x()) < std::pair(b.y(), b.x()); });
+        for (const auto origin : origins) {
+            const auto &paint = *layer.tiles.constFind(origin);
+            require(paint.size() == WorldTileSize * WorldTileSize / 2, "A Combined Layer has an invalid paint buffer.");
+            stream << origin;
+            require(stream.writeRawData(paint.constData(), paint.size()) == paint.size(), "Could not write Combined Layer paint.");
+        }
+    }
+}
+
+static void readCombinedLayers(World &world, QDataStream &stream, QIODevice &file, qint64 end) {
+    const auto readText = [&] {
+        quint16 length;
+        stream >> length;
+        require(stream.status() == QDataStream::Ok && length <= 32768 && length < end - file.pos(), "Invalid Combined Layer text.");
+        const auto bytes = file.read(length);
+        require(bytes.size() == length, "Incomplete Combined Layer text.");
+        return QString::fromUtf8(bytes);
+    };
+    const auto readOrigin = [&] {
+        QPoint origin;
+        stream >> origin;
+        require(stream.status() == QDataStream::Ok && origin.x() % WorldTileSize == 0 && origin.y() % WorldTileSize == 0 &&
+                qint64(origin.x()) >= qint64(world.bounds.left()) - WorldTileSize + 1 && origin.x() <= world.bounds.right() &&
+                qint64(origin.y()) >= qint64(world.bounds.top()) - WorldTileSize + 1 && origin.y() <= world.bounds.bottom(),
+                "A Combined Layer tile is outside the dimension.");
+        return origin;
+    };
+    quint16 layers, origins;
+    stream >> layers >> origins;
+    require(stream.status() == QDataStream::Ok && layers <= 4096 && origins <= 1089, "Invalid Combined Layer counts.");
+    QSet<QPoint> used;
+    for (int i = 0; i < origins; ++i) {
+        const auto origin = readOrigin();
+        require(!used.contains(origin), "Duplicate Combined Layer tile.");
+        used.insert(origin);
+        world.combinedTileOrder.push_back(origin);
+    }
+    for (int i = 0; i < layers; ++i) {
+        const auto id = readText();
+        require(!id.isEmpty() && !world.combinedLayers.contains(id), "Invalid Combined Layer identity.");
+        CombinedLayer layer;
+        layer.name = readText();
+        layer.description = readText();
+        layer.palette = readText();
+        layer.terrain = readText();
+        double opacity;
+        quint8 flags;
+        quint16 components, tiles;
+        stream >> layer.biome >> layer.color >> opacity >> flags >> components >> tiles;
+        require(stream.status() == QDataStream::Ok && opacity >= 0 && opacity <= 1 && flags <= 7 && components <= 4096 && tiles <= 1089,
+                "Invalid Combined Layer metadata.");
+        layer.opacity = float(opacity);
+        layer.exportLayer = flags & 1;
+        layer.applyTerrainAndBiome = flags & 2;
+        layer.hidden = flags & 4;
+        for (int component = 0; component < components; ++component) {
+            const auto componentId = readText();
+            double factor;
+            quint8 size;
+            stream >> factor >> size;
+            require(stream.status() == QDataStream::Ok && !componentId.isEmpty() && std::isfinite(float(factor)) &&
+                    size <= quint8(CombinedLayer::Component::Size::ChunkBit),
+                    "Invalid Combined Layer component.");
+            layer.components.push_back({componentId, float(factor), CombinedLayer::Component::Size(size)});
+        }
+        for (int tile = 0; tile < tiles; ++tile) {
+            const auto origin = readOrigin();
+            constexpr int length = WorldTileSize * WorldTileSize / 2;
+            require(!layer.tiles.contains(origin) && length < end - file.pos(), "Invalid Combined Layer paint.");
+            auto paint = file.read(length);
+            require(paint.size() == length, "Incomplete Combined Layer paint.");
+            layer.tiles.insert(origin, std::move(paint));
+        }
+        world.combinedLayers.insert(id, std::move(layer));
+    }
+}
+
 static void writeWorld(const World &world, QIODevice &file) {
     validateBounds(world.bounds);
     const auto title = world.name.toUtf8();
@@ -1997,7 +2107,7 @@ static void writeWorld(const World &world, QIODevice &file) {
     const bool cavePatches = lushPatches || std::any_of(caves.cbegin(), caves.cend(), [](const auto *settings) {
         return *settings && settings->value().dripstone.has_value();
     });
-    const bool annotations = cavePatches || world.annotationSettings || std::any_of(world.cells.cbegin(), world.cells.cend(), [](const auto &cell) {
+    const bool annotations = !world.combinedLayers.isEmpty() || cavePatches || world.annotationSettings || std::any_of(world.cells.cbegin(), world.cells.cend(), [](const auto &cell) {
         return cell.annotation != 0;
     });
     QByteArray data;
@@ -2023,7 +2133,7 @@ static void writeWorld(const World &world, QIODevice &file) {
     // Store bounded byte lengths so file input never allocates through QDataStream's container deserializers.
     const quint8 anchors = world.surfaceSettings ?
         quint8(world.surfaceSettings->topLayersFollowTerrain) | (quint8(world.surfaceSettings->subsurfaceLayersFollowTerrain) << 1) : 0;
-    const quint16 version = lushPatches ? 23 : cavePatches ? 22 : annotations ? 21 : !world.undergroundPockets.isEmpty() ? 20 : !world.groundCover.isEmpty() ? 19
+    const quint16 version = !world.combinedLayers.isEmpty() ? 24 : lushPatches ? 23 : cavePatches ? 22 : annotations ? 21 : !world.undergroundPockets.isEmpty() ? 20 : !world.groundCover.isEmpty() ? 19
         : !world.customTerrain.isEmpty() || anchors ? 18 : world.tileFactory ? 17 : 16;
     stream << version << world.seed << qint16(world.seaLevel) << world.bounds << world.spawn << quint16(title.size());
     require(stream.writeRawData(title.constData(), title.size()) == title.size(), file.errorString());
@@ -2131,6 +2241,7 @@ static void writeWorld(const World &world, QIODevice &file) {
             if (version >= 23) { writePatch(settings->value().lush); }
         }
     }
+    if (version >= 24) { writeCombinedLayers(world, stream); }
     require(file.write(payload) == payload.size() && stream.status() == QDataStream::Ok, file.errorString());
 }
 
@@ -2143,7 +2254,7 @@ static World readWorld(QIODevice &file, qint64 length) {
     quint16 version, titleSize;
     qint16 sea;
     stream >> version >> world.seed >> sea >> world.bounds >> world.spawn >> titleSize;
-    require(stream.status() == QDataStream::Ok && version >= 1 && version <= 23, "Unsupported Native project format.");
+    require(stream.status() == QDataStream::Ok && version >= 1 && version <= 24, "Unsupported Native project format.");
     validateBounds(world.bounds);
     require(sea >= MinY && sea <= MaxY && titleSize <= 4096 && world.bounds.contains(world.spawn),
             "Invalid project metadata.");
@@ -2379,6 +2490,7 @@ static World readWorld(QIODevice &file, qint64 length) {
             if (version >= 23) { readPatch(settings->value().lush); }
         }
     }
+    if (version >= 24) { readCombinedLayers(world, stream, file, end); }
     const int cellBytes = version == 1 ? FirstCellBytes : version == 2 ? SecondCellBytes : version < 5 ? ResourceCellBytes
         : version >= 21 ? AnnotatedCellBytes : CellBytes;
     const auto remaining = end - file.pos();

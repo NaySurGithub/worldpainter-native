@@ -21,7 +21,7 @@ int main(int argc, char **argv) {
         World world{.name = "Controlled Flat", .seed = 123, .seaLevel = MinY, .bounds = bounds, .spawn = {64, 64}};
         world.cells.fill(Cell{.height = 58, .terrain = Terrain::Stone}, 128 * 128);
         struct Fixture { const char *path; const char *sha256; };
-        enum class Pass { Terrain, Resources, Caverns, Chasms, Lighting, LegacyLighting, MaterialLighting, Dripstone, Lush, LitLush, LitCaverns, Caves, Ceiling, Frost, FrozenLake, Selection };
+        enum class Pass { Terrain, Resources, Caverns, Chasms, Lighting, LegacyLighting, MaterialLighting, Dripstone, Lush, LitLush, LitCaverns, Caves, Ceiling, Frost, FrozenLake, Selection, Combined, SelectedCombined };
         using Border = DimensionEdges::Border;
         using Boundary = DimensionEdges::Boundary;
         struct Case {
@@ -268,23 +268,62 @@ int main(int argc, char **argv) {
                 {"level.dat", "4d7fa5c62b0ad396e66230c43ef62f8085e29767fff6255e05275165ee6592d1"},
                 {"session.lock", "121bd109d766c8df8316f3924cbb3023e02ae3d4e0fdd3174dd7736eba53ac0f"},
                 {"region/r.0.0.mca", "a7eed521b103487e706d5d0d0ae81bf7544446849163f32d385c389be13c6f21"}}, Pass::LitLush},
+            {"1.21.11-combined", ExportSettings::Edition::Java12111, {
+                {"level.dat", "4d7fa5c62b0ad396e66230c43ef62f8085e29767fff6255e05275165ee6592d1"},
+                {"session.lock", "121bd109d766c8df8316f3924cbb3023e02ae3d4e0fdd3174dd7736eba53ac0f"},
+                {"region/r.0.0.mca", "a3cff0230f048e9fb3f45efcc87f654d1e91e24c58db254b414b2c1abe4037d5"}}, Pass::Combined},
+            {"1.21.11-combined-selected", ExportSettings::Edition::Java12111, {
+                {"level.dat", "93b2751fd6547d07db2709faba828f643f899a7498650ba78e27ff78db88cf0f"},
+                {"session.lock", "121bd109d766c8df8316f3924cbb3023e02ae3d4e0fdd3174dd7736eba53ac0f"},
+                {"region/r.0.0.mca", "24a81301c940349f07652d05901c1d499d71e825dea500862940aa5ac368f8f9"}}, Pass::SelectedCombined},
         };
         int failures = 0;
         int argument = 1;
         for (const auto &test : cases) {
             const auto path = QDir(directory.path()).filePath(QString::fromLatin1(test.directory));
+            const bool combined = test.pass == Pass::Combined || test.pass == Pass::SelectedCombined;
             const ExportSettings options{.mode = ExportSettings::Mode::Survival, .allowCommands = false,
                 .edition = test.edition, .layout = ExportSettings::Layout::WorldPainter,
                 .subsurface = test.subsurface ? ExportSettings::Subsurface::Project : ExportSettings::Subsurface::Stone, .starterChest = true,
-                .includeResources = test.pass == Pass::Resources,
+                .includeResources = test.pass == Pass::Resources || combined,
                 .includeCaverns = test.pass == Pass::Caverns || test.pass == Pass::Chasms || test.pass == Pass::LitCaverns ||
                     test.pass == Pass::Caves || test.pass == Pass::Dripstone || test.pass == Pass::Lush || test.pass == Pass::LitLush,
                 .includeLighting = test.pass == Pass::Lighting || test.pass == Pass::LegacyLighting ||
                     test.pass == Pass::MaterialLighting || test.pass == Pass::LitCaverns || test.pass == Pass::LitLush || test.waterlogged,
                 .scheduleFluids = test.pass == Pass::LitCaverns,
-                .selectedOverworldTiles = test.pass == Pass::Selection ? std::optional<QRect>(QRect(1, 0, 1, 1)) : std::nullopt,
+                .selectedOverworldTiles = test.pass == Pass::Selection || test.pass == Pass::SelectedCombined
+                    ? std::optional<QRect>(QRect(1, 0, 1, 1)) : std::nullopt,
                 .clockMillis = 1700000000000LL};
             auto input = world;
+            if (combined) {
+                QString source = QStringLiteral(WP_FIXTURES_DIR "/combined-layers.world");
+                if (argc > argument) {
+                    const QFileInfo save(QString::fromLocal8Bit(argv[argument]));
+                    source = save.dir().filePath(save.fileName() + ".world");
+                }
+                const auto imported = readLegacyWorld(source);
+                const auto &original = imported.world;
+                const auto outer = original.combinedLayers.value("Reference combined outer");
+                const auto inner = original.combinedLayers.value("Reference combined inner");
+                if (original.combinedLayers.size() != 3 || outer.tiles.size() != 2 || outer.terrain != "SANDSTONE" ||
+                    outer.biome != 37 || outer.components.size() != 4 || outer.components[1].factor != 0.7f ||
+                    inner.components.size() != 2 || inner.applyTerrainAndBiome || original.groundCover.size() != 1 ||
+                    original.undergroundPockets.size() != 1 || original.combinedLayers.value("Reference combined disabled").exportLayer) {
+                    throw std::runtime_error("Combined Layer configuration changed during Java project import.");
+                }
+                const auto projectPath = path + ".wpnative";
+                writeProject(original, projectPath);
+                input = readProject(projectPath);
+                if (input.combinedLayers != original.combinedLayers || input.combinedTileOrder != original.combinedTileOrder) {
+                    throw std::runtime_error("Combined Layers changed during the native project round trip.");
+                }
+                const auto unchanged = path + ".world";
+                writeLegacyCopy(imported.sourceBytes, imported.project(), unchanged);
+                QFile copy(unchanged);
+                if (!copy.open(QIODevice::ReadOnly) || copy.readAll() != imported.sourceBytes) {
+                    throw std::runtime_error("Unedited Combined Layers changed the original Java project bytes.");
+                }
+            }
             if (test.undergroundBiome) {
                 if (argc > argument) {
                     const QFileInfo save(QString::fromLocal8Bit(argv[argument]));
