@@ -29,14 +29,31 @@ inline constexpr int MaxExtent = 4096;
 inline constexpr qsizetype MaxLegacyProjectBytes = 256 * 1024 * 1024;
 
 inline constexpr int CustomTerrainCount = 96;
+// The first fifteen built-in terrains come before the custom slots for compatibility with existing native projects;
+// the other WorldPainter terrains follow them in Java ordinal order. Count also marks "no terrain".
 enum class Terrain : quint8 {
     Grass, Sand, Stone, Dirt, Gravel, Snow, Terracotta, Deepslate, Mud, Beach, CoarseDirt, StoneMix, Netherrack, EndStone, Sandstone,
-    CustomFirst, Count = int(CustomFirst) + CustomTerrainCount
+    CustomFirst, CustomEnd = int(CustomFirst) + CustomTerrainCount,
+    Rock = int(CustomEnd), Water, Lava, SnowOnRock, Clay, Cobblestone, MossyCobblestone, SoulSand, Obsidian,
+    Bedrock, Desert, Netherlike, Resources, Mycelium, BareGrass, Podzol, RedSand, WhiteTerracotta, OrangeTerracotta,
+    MagentaTerracotta, LightBlueTerracotta, YellowTerracotta, LimeTerracotta, PinkTerracotta, GreyTerracotta,
+    LightGreyTerracotta, CyanTerracotta, PurpleTerracotta, BlueTerracotta, BrownTerracotta, GreenTerracotta,
+    RedTerracotta, BlackTerracotta, Mesa, RedDesert, RedSandstone, Granite, Diorite, Andesite, DirtPath, Magma,
+    Tuff, Basalt, Blackstone, SoulSoil, WarpedNylium, CrimsonNylium, Calcite, BareBeaches, Moss, PaleMoss,
+    Count
 };
-inline bool isCustomTerrain(Terrain terrain) { return terrain >= Terrain::CustomFirst && terrain < Terrain::Count; }
+inline bool isCustomTerrain(Terrain terrain) { return terrain >= Terrain::CustomFirst && terrain < Terrain::CustomEnd; }
+inline constexpr int BuiltinTerrainCount = int(Terrain::CustomFirst) + int(Terrain::Count) - int(Terrain::CustomEnd);
+// Index of a built-in terrain in the built-in tables, which skip the custom slots.
+inline int builtinTerrainIndex(Terrain terrain) {
+    return terrain < Terrain::CustomFirst ? int(terrain) : int(terrain) - CustomTerrainCount;
+}
+inline Terrain builtinTerrain(int index) {
+    return index < int(Terrain::CustomFirst) ? Terrain(index) : Terrain(index + CustomTerrainCount);
+}
 enum class Biome : quint8 {
     Plains, Forest, Desert, Ocean, SnowyPlains, Taiga, Badlands, Jungle, Swamp, NetherWastes, TheEnd,
-    River, FrozenOcean, FrozenRiver, DeepOcean, SnowyTaiga, TheVoid, DripstoneCaves, LushCaves, Beach, Count
+    River, FrozenOcean, FrozenRiver, DeepOcean, SnowyTaiga, TheVoid, DripstoneCaves, LushCaves, Beach, MushroomFields, Count
 };
 enum class Layer : quint16 {
     Trees = 1, Snow = 2, Frost = 4, Sand = 8, Void = 16, Lava = 32, Resources = 64, Caverns = 128, Chasms = 256, Caves = 512,

@@ -129,7 +129,7 @@ TerrainTheme javaFactoryTheme(const Object &factory, const World &world) {
         const auto material = std::find_if(std::begin(JavaTerrainNames), std::end(JavaTerrainNames), [&](const char *candidate) {
             return entry && entry->text == QLatin1String(candidate);
         });
-        auto terrain = material != std::end(JavaTerrainNames) ? Terrain(material - std::begin(JavaTerrainNames)) : Terrain::Count;
+        auto terrain = material != std::end(JavaTerrainNames) ? builtinTerrain(int(material - std::begin(JavaTerrainNames))) : Terrain::Count;
         if (entry && entry->text.startsWith("CUSTOM_")) {
             const int slot = entry->text.sliced(7).toInt() - 1;
             if (slot >= 0 && slot < CustomTerrainCount) {

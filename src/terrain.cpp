@@ -1,3 +1,4 @@
+#include "builtin_terrain.h"
 #include <QRandomGenerator>
 #include <QDateTime>
 #include "terrain.h"
@@ -166,6 +167,12 @@ constexpr auto AnnotatedCellBytes = 17;
 constexpr auto StreamVersion = QDataStream::Qt_6_5;
 constexpr int WorldTileSize = 128;
 
+// Native project versions before 26 knew fewer terrains and biomes and used the next value as "none".
+quint8 terrainLimit(int version) { return version >= 26 ? quint8(Terrain::Count) : version >= 18 ? quint8(Terrain::CustomEnd) : quint8(Terrain::CustomFirst); }
+quint8 noTerrainMarker(int version) { return version >= 26 ? 255 : terrainLimit(version); }
+quint8 biomeLimit(int version) { return version >= 26 ? quint8(Biome::Count) : quint8(Biome::MushroomFields); }
+quint8 noBiomeMarker(int version) { return version >= 26 ? 255 : biomeLimit(version); }
+
 quint8 Cell::* intensityField(Layer layer) {
     switch (layer) {
         case Layer::Resources: return &Cell::resourceLevel;
@@ -201,9 +208,7 @@ const char *name(Tool tool) {
     return label(tool, labels);
 }
 const char *name(Terrain terrain) {
-    static constexpr const char *labels[]{"Grass", "Sand", "Stone", "Dirt", "Gravel", "Snow", "Terracotta",
-        "Deepslate", "Mud", "Beach", "Coarse dirt", "Stone mix", "Netherrack", "End stone", "Sandstone"};
-    if (!isCustomTerrain(terrain)) { return label(terrain, labels); }
+    if (!isCustomTerrain(terrain)) { return builtinTerrainSpec(terrain).label; }
     static const auto custom = [] {
         std::array<QByteArray, CustomTerrainCount> result;
         for (int i = 0; i < CustomTerrainCount; ++i) { result[i] = "Custom " + QByteArray::number(i + 1); }
@@ -214,7 +219,7 @@ const char *name(Terrain terrain) {
 const char *name(Biome biome) {
     static constexpr const char *labels[]{"Plains", "Forest", "Desert", "Ocean", "Snowy plains", "Taiga",
         "Badlands", "Jungle", "Swamp", "Nether wastes", "The End", "River", "Frozen ocean", "Frozen river", "Deep ocean", "Snowy taiga",
-        "The Void", "Dripstone caves", "Lush caves", "Beach"};
+        "The Void", "Dripstone caves", "Lush caves", "Beach", "Mushroom fields"};
     return label(biome, labels);
 }
 const char *name(Layer layer) {
@@ -234,15 +239,11 @@ const char *name(Layer layer) {
     }
     Q_UNREACHABLE();
 }
-QColor color(Terrain terrain) {
-    static constexpr QRgb colors[]{0x6b8c5c, 0xd5be87, 0x92908a, 0x957052, 0x8e8576, 0xe7eeed,
-                                  0xbc7657, 0x5a5a64, 0x61514b, 0xc2b285, 0x91674f, 0x8c8a83, 0x874946, 0xd1c797, 0xc9ae73};
-    return QColor::fromRgb(isCustomTerrain(terrain) ? 0xb05eb5 : colors[static_cast<int>(terrain)]);
-}
+QColor color(Terrain terrain) { return QColor::fromRgb(builtinTerrainColor(terrain)); }
 QColor color(Biome biome) {
     static constexpr QRgb colors[]{0xa7be6d, 0x4d975d, 0xf0cd86, 0x5a87ca, 0xc3e6ee, 0x63968a,
                                   0xda8464, 0x54a955, 0x829748, 0x9e5e56, 0xb9ae8b, 0x5f9acb, 0xa2c8e5, 0x8db7d7, 0x32578e, 0x85a69f,
-                                  0x242229, 0x8e6d54, 0x326645, 0xfade55};
+                                  0x242229, 0x8e6d54, 0x326645, 0xfade55, 0xa95b9c};
     return QColor::fromRgb(colors[static_cast<int>(biome)]);
 }
 QColor color(Layer layer) {
@@ -1190,7 +1191,7 @@ void Document::importLayerPresets(QMap<QString, CustomLayerPreset> presets) {
             QMap<QString, QString> terrainNames;
             for (auto material = combined.customTerrain.cbegin(); material != combined.customTerrain.cend(); ++material) {
                 std::optional<Terrain> slot;
-                for (int i = int(Terrain::CustomFirst); i < int(Terrain::Count); ++i) {
+                for (int i = int(Terrain::CustomFirst); i < int(Terrain::CustomEnd); ++i) {
                     const auto candidate = next.customTerrain.constFind(Terrain(i));
                     if (candidate != next.customTerrain.cend() && *candidate == *material) { slot = Terrain(i); break; }
                     if (!slot && candidate == next.customTerrain.cend()) { slot = Terrain(i); }
@@ -2414,7 +2415,20 @@ static void writeWorld(const World &world, QIODevice &file) {
     const bool cavePatches = lushPatches || std::any_of(caves.cbegin(), caves.cend(), [](const auto *settings) {
         return *settings && settings->value().dripstone.has_value();
     });
-    const bool annotations = !world.plantLayers.isEmpty() || !world.combinedLayers.isEmpty() || cavePatches || world.annotationSettings || std::any_of(world.cells.cbegin(), world.cells.cend(), [](const auto &cell) {
+    // Version 26 adds the remaining WorldPainter terrains and the mushroom fields biome, with new "none" markers.
+    const auto newTerrain = [](Terrain terrain) { return terrain >= Terrain::CustomEnd; };
+    const bool extended = std::any_of(world.cells.cbegin(), world.cells.cend(), [&](const auto &cell) {
+            return newTerrain(cell.terrain) || cell.biome == Biome::MushroomFields;
+        }) || (world.surfaceSettings && ((world.surfaceSettings->subsurface && newTerrain(*world.surfaceSettings->subsurface)) ||
+                                         world.surfaceSettings->undergroundBiome == Biome::MushroomFields)) ||
+        (world.tileFactory && newTerrain(world.tileFactory->topTerrain)) ||
+        std::any_of(world.undergroundPockets.cbegin(), world.undergroundPockets.cend(), [&](const auto &pockets) {
+            return pockets.terrain && newTerrain(*pockets.terrain);
+        }) ||
+        std::any_of(world.customTerrain.cbegin(), world.customTerrain.cend(), [](const auto &material) {
+            return material.biome == Biome::MushroomFields;
+        });
+    const bool annotations = extended || !world.plantLayers.isEmpty() || !world.combinedLayers.isEmpty() || cavePatches || world.annotationSettings || std::any_of(world.cells.cbegin(), world.cells.cend(), [](const auto &cell) {
         return cell.annotation != 0;
     });
     QByteArray data;
@@ -2440,7 +2454,7 @@ static void writeWorld(const World &world, QIODevice &file) {
     // Store bounded byte lengths so file input never allocates through QDataStream's container deserializers.
     const quint8 anchors = world.surfaceSettings ?
         quint8(world.surfaceSettings->topLayersFollowTerrain) | (quint8(world.surfaceSettings->subsurfaceLayersFollowTerrain) << 1) : 0;
-    const quint16 version = !world.plantLayers.isEmpty() ? 25 : !world.combinedLayers.isEmpty() ? 24 : lushPatches ? 23 : cavePatches ? 22 : annotations ? 21 : !world.undergroundPockets.isEmpty() ? 20 : !world.groundCover.isEmpty() ? 19
+    const quint16 version = extended ? 26 : !world.plantLayers.isEmpty() ? 25 : !world.combinedLayers.isEmpty() ? 24 : lushPatches ? 23 : cavePatches ? 22 : annotations ? 21 : !world.undergroundPockets.isEmpty() ? 20 : !world.groundCover.isEmpty() ? 19
         : !world.customTerrain.isEmpty() || anchors ? 18 : world.tileFactory ? 17 : 16;
     stream << version << world.seed << qint16(world.seaLevel) << world.bounds << world.spawn << quint16(title.size());
     require(stream.writeRawData(title.constData(), title.size()) == title.size(), file.errorString());
@@ -2494,9 +2508,9 @@ static void writeWorld(const World &world, QIODevice &file) {
             if (*decoration) { stream << qint32(decoration->value().bottom) << qint32(decoration->value().top); }
         }
     }
-    const auto noMaterial = version >= 18 ? Terrain::Count : Terrain::CustomFirst;
-    stream << quint8(world.surfaceSettings ? world.surfaceSettings->subsurface.value_or(noMaterial) : noMaterial);
-    stream << quint8(world.surfaceSettings ? world.surfaceSettings->undergroundBiome.value_or(Biome::Count) : Biome::Count);
+    const quint8 noMaterial = noTerrainMarker(version), noBiome = noBiomeMarker(version);
+    stream << (world.surfaceSettings && world.surfaceSettings->subsurface ? quint8(*world.surfaceSettings->subsurface) : noMaterial);
+    stream << (world.surfaceSettings && world.surfaceSettings->undergroundBiome ? quint8(*world.surfaceSettings->undergroundBiome) : noBiome);
     if (version >= 18) { stream << quint8(world.tileFactory.has_value()); }
     if (world.tileFactory) {
         const auto &settings = *world.tileFactory;
@@ -2562,7 +2576,7 @@ static World readWorld(QIODevice &file, qint64 length) {
     quint16 version, titleSize;
     qint16 sea;
     stream >> version >> world.seed >> sea >> world.bounds >> world.spawn >> titleSize;
-    require(stream.status() == QDataStream::Ok && version >= 1 && version <= 25, "Unsupported Native project format.");
+    require(stream.status() == QDataStream::Ok && version >= 1 && version <= 26, "Unsupported Native project format.");
     validateBounds(world.bounds);
     require(sea >= MinY && sea <= MaxY && titleSize <= 4096 && world.bounds.contains(world.spawn),
             "Invalid project metadata.");
@@ -2704,15 +2718,16 @@ static World readWorld(QIODevice &file, qint64 length) {
     if (version >= 14) {
         quint8 material;
         stream >> material;
-        const auto noMaterial = version >= 18 ? Terrain::Count : Terrain::CustomFirst;
-        require(stream.status() == QDataStream::Ok && material <= quint8(noMaterial), "Invalid subsurface material.");
-        if (world.surfaceSettings && material < quint8(noMaterial)) { world.surfaceSettings->subsurface = Terrain(material); }
+        const quint8 noMaterial = noTerrainMarker(version);
+        require(stream.status() == QDataStream::Ok && (material == noMaterial || material < terrainLimit(version)), "Invalid subsurface material.");
+        if (world.surfaceSettings && material != noMaterial) { world.surfaceSettings->subsurface = Terrain(material); }
     }
     if (version >= 16) {
         quint8 biome;
         stream >> biome;
-        require(stream.status() == QDataStream::Ok && biome <= quint8(Biome::Count), "Invalid underground biome.");
-        if (world.surfaceSettings && biome < quint8(Biome::Count)) { world.surfaceSettings->undergroundBiome = Biome(biome); }
+        const quint8 noBiome = noBiomeMarker(version);
+        require(stream.status() == QDataStream::Ok && (biome == noBiome || biome < biomeLimit(version)), "Invalid underground biome.");
+        if (world.surfaceSettings && biome != noBiome) { world.surfaceSettings->undergroundBiome = Biome(biome); }
     }
     quint8 hasFactory = version == 17;
     if (version >= 18) {
@@ -2833,8 +2848,8 @@ static World readWorld(QIODevice &file, qint64 length) {
         }
         if (version >= 21) { cells >> cell.annotation; }
         require(std::isfinite(cell.height) && cell.height >= MinY && cell.height <= MaxY &&
-                cell.water >= MinY && cell.water <= MaxY && material < quint8(version >= 18 ? Terrain::Count : Terrain::CustomFirst) &&
-                biome < quint8(Biome::Count) && present <= (version >= 15 ? 30 : version >= 13 ? 14 : version >= 9 ? 6 : version >= 4 ? 2 : 1) &&
+                cell.water >= MinY && cell.water <= MaxY && material < terrainLimit(version) &&
+                biome < biomeLimit(version) && present <= (version >= 15 ? 30 : version >= 13 ? 14 : version >= 9 ? 6 : version >= 4 ? 2 : 1) &&
                 (present & 3) <= 2 &&
                 cell.resourceLevel <= 15 && cell.chasmLevel <= 15 && cell.annotation <= 15,
                 "Project contains an invalid terrain column.");

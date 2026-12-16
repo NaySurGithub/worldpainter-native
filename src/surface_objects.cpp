@@ -35,7 +35,8 @@ int plantIndex(const char *name) {
 struct Indices {
     int grass = plantIndex("Short Grass"), fern = plantIndex("Fern"), tallGrass = plantIndex("Tall Grass"),
         largeFern = plantIndex("Large Fern"), seagrass = plantIndex("Seagrass"), tallSeagrass = plantIndex("Tall Seagrass"),
-        kelp = plantIndex("Kelp"), sugarCane = plantIndex("Sugar Cane");
+        kelp = plantIndex("Kelp"), sugarCane = plantIndex("Sugar Cane"), deadShrub = plantIndex("Dead Shrub"),
+        cactus = plantIndex("Cactus");
     std::array<int, 16> flowers{
         plantIndex("Dandelion"), plantIndex("Poppy"), plantIndex("Blue Orchid"), plantIndex("Allium"), plantIndex("Azure Bluet"),
         plantIndex("Red Tulip"), plantIndex("Orange Tulip"), plantIndex("White Tulip"), plantIndex("Pink Tulip"),
@@ -46,6 +47,14 @@ struct Indices {
 const Indices &indices() {
     static const Indices value;
     return value;
+}
+
+// A GenericObject of one block, like the fire of Netherlike and the snow of Snow on Rock.
+RealisedPlant singleBlock(TerrainMaterial material) {
+    RealisedPlant result;
+    result.index = -1;
+    result.material = [material = std::move(material)](int) { return material; };
+    return result;
 }
 
 float blobNoise(const PerlinNoise &noise, int x, int y) {
@@ -78,6 +87,26 @@ std::optional<RealisedPlant> SurfaceObjects::object(Terrain terrain, int x, int 
         if (grassValue > FernChance && waterBlocksAbove >= 2) { return realise(plants.tallSeagrass, 1); }
         return realise(plants.seagrass, 1);
     };
+    if (terrain == Terrain::Desert || terrain == Terrain::RedDesert || terrain == Terrain::Mesa ||
+        terrain == Terrain::Netherlike || terrain == Terrain::SnowOnRock) {
+        if (waterBlocksAbove > 0) { return std::nullopt; }
+        if (terrain == Terrain::SnowOnRock) {
+            return singleBlock(plantMaterial(PlantMaterial{"minecraft:snow", {{"layers", "1"}}, 78, 0}));
+        }
+        if (terrain == Terrain::Netherlike) {
+            if (rnd.nextInt(150) == 0) { return singleBlock(plantMaterial(PlantMaterial{"minecraft:fire", {{"age", "0"}}, 51, 0})); }
+            return std::nullopt;
+        }
+        if (terrain == Terrain::Mesa) {
+            if (rnd.nextInt(500) < 3) { return realise(plants.deadShrub, 1); }
+            return std::nullopt;
+        }
+        const bool red = terrain == Terrain::RedDesert;
+        const int roll = rnd.nextInt(red ? 2000 : 1000);
+        if (roll < 3) { return realise(plants.cactus, roll + 1); }
+        if (roll < (red ? 12 : 6)) { return realise(plants.deadShrub, 1); }
+        return std::nullopt;
+    }
     if (terrain == Terrain::Beach) {
         // Beaches only grow seagrass and kelp, and only in formats with those blocks.
         if (nameBased_ && waterBlocksAbove > 0) { return underWater(); }

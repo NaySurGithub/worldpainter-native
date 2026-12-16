@@ -876,10 +876,45 @@ int main(int argc, char **argv) {
             writeLegacyCopy(imported.sourceBytes, edited, arguments[3]);
             return 0;
         }
-        if ((arguments.size() == 5 || arguments.size() == 6) && arguments[1] == "--export-region") {
-            // --export-region <project.world> <12111|112> <output> [Java region or SHA-256 digest]
+        if ((arguments.size() == 4 || arguments.size() == 5) && arguments[1] == "--terrains-roundtrip") {
+            // --terrains-roundtrip <project.world> <expected built-in terrain count> [Java project to write]
             const auto imported = readLegacyWorld(arguments[2]);
-            const auto edition = arguments[3] == "112" ? ExportSettings::Edition::Java112 : ExportSettings::Edition::Java12111;
+            require(!imported.convertedMaterials, "Every built-in Java terrain imports without conversion");
+            QSet<Terrain> terrains;
+            for (const auto &cell : imported.world.cells) {
+                if (cell.present) { terrains.insert(cell.terrain); }
+            }
+            require(terrains.size() == arguments[3].toInt(), "The fixture paints the expected built-in terrains");
+            require(imported.world.surfaceSettings && imported.world.surfaceSettings->subsurface == Terrain::Rock,
+                    "The Rock subsurface material imports");
+            for (const auto terrain : terrains) {
+                require(QString::fromLatin1(name(terrain)).compare(imported.world.terrainName(terrain)) == 0 &&
+                        javaTerrainName(terrain) == QLatin1String(JavaTerrainNames[builtinTerrainIndex(terrain)]),
+                        "Every terrain keeps its palette and Java names");
+            }
+            QTemporaryDir directory;
+            require(directory.isValid(), "Could not create a terrain round trip directory");
+            const auto workspace = directory.filePath("terrains.wpnative");
+            writeWorkspace(imported.project(), workspace);
+            const auto reread = readWorkspace(workspace).dimensions.value(Overworld);
+            require(reread.cells == imported.world.cells && reread.surfaceSettings->subsurface == Terrain::Rock,
+                    "A native project keeps every built-in terrain");
+            const auto java = arguments.size() == 5 ? arguments[4] : directory.filePath("terrains.world");
+            auto project = imported.project();
+            project.legacySource.clear();
+            writeJavaProject(project, java, 1700000000000LL);
+            const auto authored = readLegacyWorld(java);
+            require(!authored.convertedMaterials, "A Java project written natively keeps every terrain");
+            for (qsizetype i = 0; i < authored.world.cells.size(); ++i) {
+                require(authored.world.cells[i].terrain == imported.world.cells[i].terrain, "A Java project written natively keeps every terrain");
+            }
+            return 0;
+        }
+        if ((arguments.size() == 5 || arguments.size() == 6) && arguments[1] == "--export-region") {
+            // --export-region <project.world> <12111|117|115|112> <output> [Java region or SHA-256 digest]
+            const auto imported = readLegacyWorld(arguments[2]);
+            const auto edition = arguments[3] == "112" ? ExportSettings::Edition::Java112 : arguments[3] == "115" ? ExportSettings::Edition::Java115
+                               : arguments[3] == "117" ? ExportSettings::Edition::Java117 : ExportSettings::Edition::Java12111;
             const ExportSettings options{.mode = ExportSettings::Mode::Survival, .allowCommands = false, .edition = edition,
                 .layout = ExportSettings::Layout::WorldPainter, .subsurface = ExportSettings::Subsurface::Project,
                 .scheduleFluids = true, .clockMillis = 1700000000000LL, .plantSeed = imported.world.seed};

@@ -792,13 +792,13 @@ void Editor::updateDocumentLabels() {
 void Editor::manageCustomTerrain() {
     const auto &definitions = document_.world().customTerrain;
     int empty = int(Terrain::CustomFirst);
-    while (empty < int(Terrain::Count) && definitions.contains(Terrain(empty))) { ++empty; }
+    while (empty < int(Terrain::CustomEnd) && definitions.contains(Terrain(empty))) { ++empty; }
     QDialog picker(this);
     picker.setObjectName("CustomTerrainPicker");
     auto *layout = form(picker, "Custom terrain");
     auto *choices = new QComboBox(&picker);
     choices->setObjectName("CustomTerrainSlots");
-    if (empty < int(Terrain::Count)) { choices->addItem("New material", -1); }
+    if (empty < int(Terrain::CustomEnd)) { choices->addItem("New material", -1); }
     for (auto it = definitions.cbegin(); it != definitions.cend(); ++it) {
         choices->addItem(swatch(document_.world().terrainColor(it.key())), document_.world().terrainName(it.key()), int(it.key()));
     }
@@ -826,10 +826,10 @@ void Editor::manageCustomTerrain() {
         const int chosen = choices->currentData().toInt();
         const bool existing = chosen >= int(Terrain::CustomFirst);
         edit->setText(existing ? "Edit" : "Create");
-        duplicate->setEnabled(existing && empty < int(Terrain::Count));
+        duplicate->setEnabled(existing && empty < int(Terrain::CustomEnd));
         remove->setEnabled(existing && !document_.usesTerrain(Terrain(chosen)));
-        importPresets->setEnabled(empty < int(Terrain::Count));
-        importProject->setEnabled(empty < int(Terrain::Count));
+        importPresets->setEnabled(empty < int(Terrain::CustomEnd));
+        importProject->setEnabled(empty < int(Terrain::CustomEnd));
         replace->setEnabled(existing);
         exportPreset->setEnabled(existing);
     };

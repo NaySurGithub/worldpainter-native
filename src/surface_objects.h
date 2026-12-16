@@ -15,9 +15,14 @@ public:
     SurfaceObjects(qint64 seed, bool nameBased);
 
     // Whether this terrain can place surface objects at all.
-    static bool places(Terrain terrain) { return terrain == Terrain::Grass || terrain == Terrain::Beach; }
+    static bool places(Terrain terrain) {
+        return terrain == Terrain::Grass || terrain == Terrain::Beach || terrain == Terrain::Desert || terrain == Terrain::RedDesert ||
+               terrain == Terrain::Mesa || terrain == Terrain::Netherlike || terrain == Terrain::SnowOnRock;
+    }
     // Whether this terrain can grow sugar cane at the water's edge.
-    static bool growsSugarCane(Terrain terrain) { return terrain == Terrain::Grass || terrain == Terrain::Beach; }
+    static bool growsSugarCane(Terrain terrain) {
+        return terrain == Terrain::Grass || terrain == Terrain::Beach || terrain == Terrain::Desert || terrain == Terrain::RedDesert;
+    }
 
     // Terrain.getSurfaceObject. plantsRandom stands in for Java's shared Plants.RANDOM (used by kelp).
     std::optional<RealisedPlant> object(Terrain terrain, int x, int y, int waterBlocksAbove, JavaRandom &plantsRandom) const;
