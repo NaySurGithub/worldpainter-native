@@ -69,10 +69,18 @@ float quantizedHeight(float height) {
 
 int blockHeight(const Cell &cell) { return int(std::floor(double(cell.height) + 0.5)); }
 
-bool matches(const Cell &cell, const BrushTarget &target) {
+bool matches(const World &world, const Cell &cell, QPoint point, const BrushTarget &target) {
     if (const auto *material = std::get_if<Terrain>(&target)) { return cell.terrain == *material; }
     if (const auto *biome = std::get_if<Biome>(&target)) { return cell.biome == *biome; }
     if (const auto *layer = std::get_if<Layer>(&target)) { return hasLayer(cell, *layer); }
+    if (const auto *layer = std::get_if<CustomLayerTarget>(&target)) {
+        if (layer->type == CustomLayerTarget::Type::GroundCover) {
+            const auto cover = world.groundCover.constFind(layer->id);
+            return cover != world.groundCover.cend() && world.hasGroundCover(*cover, point);
+        }
+        const auto pockets = world.undergroundPockets.constFind(layer->id);
+        return pockets != world.undergroundPockets.cend() && world.pocketIntensity(*pockets, point) > 0;
+    }
     return false;
 }
 
@@ -1476,8 +1484,8 @@ float Document::filterStrength(QPoint point, float strength) const {
     if (brush_.selection != SelectionFilter::Anywhere &&
         cell.selected != (brush_.selection == SelectionFilter::Inside)) { return 0; }
     const int height = blockHeight(cell);
-    if ((brush_.onlyLand && height < cell.water) || matches(cell, brush_.exceptOn) ||
-        (!std::holds_alternative<std::monostate>(brush_.onlyOn) && !matches(cell, brush_.onlyOn))) { return 0; }
+    if ((brush_.onlyLand && height < cell.water) || matches(world_, cell, point, brush_.exceptOn) ||
+        (!std::holds_alternative<std::monostate>(brush_.onlyOn) && !matches(world_, cell, point, brush_.onlyOn))) { return 0; }
     int distance = 0;
     if (brush_.outsideElevation) {
         if (height > brush_.minHeight && height < brush_.maxHeight) { distance = std::min(height - brush_.minHeight, brush_.maxHeight - height); }

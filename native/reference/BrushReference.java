@@ -1,9 +1,12 @@
 import java.io.BufferedOutputStream;
 import java.io.DataOutputStream;
 import java.io.FileOutputStream;
+import java.awt.Color;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import org.pepsoft.worldpainter.Configuration;
+import org.pepsoft.worldpainter.MixedMaterial;
+import org.pepsoft.minecraft.Material;
 import org.pepsoft.worldpainter.DefaultPlugin;
 import org.pepsoft.worldpainter.Dimension;
 import org.pepsoft.worldpainter.Terrain;
@@ -31,6 +34,9 @@ import org.pepsoft.worldpainter.layers.Chasms;
 import org.pepsoft.worldpainter.layers.Resources;
 import org.pepsoft.worldpainter.layers.Layer;
 import org.pepsoft.worldpainter.layers.Biome;
+import org.pepsoft.worldpainter.layers.Annotations;
+import org.pepsoft.worldpainter.layers.groundcover.GroundCoverLayer;
+import org.pepsoft.worldpainter.layers.pockets.UndergroundPocketsLayer;
 import org.pepsoft.worldpainter.painting.NibbleLayerPaint;
 import org.pepsoft.worldpainter.panels.DefaultFilter;
 import org.pepsoft.worldpainter.BrushControl;
@@ -254,6 +260,34 @@ public final class BrushReference {
                 for (int x = 0; x < 128; x++) { out.writeInt(tile.getRawHeight(x, z)); }
             }
         }
+        final var cover = new GroundCoverLayer("Filter cover", MixedMaterial.create("Gravel", Material.GRAVEL), Color.GRAY);
+        final var pockets = new UndergroundPocketsLayer("Filter pockets", null, Terrain.STONE, 100, -35, 40, 100, Color.ORANGE);
+        for (int z = 0; z < 128; z++) {
+            for (int x = 0; x < 128; x++) {
+                tile.setHeight(x, z, 68 + (x % 9 - z % 11) * 0.125f);
+                tile.setBitLayerValue(cover, x, z, (x ^ z) % 3 != 0);
+                tile.setLayerValue(pockets, x, z, (x + 2 * z) % 7 == 0 ? 1 + x % 15 : 0);
+                tile.setLayerValue(Annotations.INSTANCE, x, z, (x * 3 + z) % 11 == 0 ? 14 : 0);
+            }
+        }
+        operation.setBrush(SymmetricBrush.CONSTANT_SQUARE.clone());
+        operation.setRadius(16);
+        operation.setLevel(0.82f);
+        operation.setFilter(DefaultFilter.buildForDimension(surface).betweenLevels(-64, 319).slopeIsAbove(-1)
+                .onlyOn(cover).exceptOn(pockets).build());
+        tick.invoke(operation, -68, 51, false, true, 0.89f);
+        operation.setLevel(0.61f);
+        operation.setFilter(DefaultFilter.buildForDimension(surface).betweenLevels(-64, 319).slopeIsAbove(-1)
+                .onlyOn(pockets).exceptOn(Annotations.INSTANCE).build());
+        tick.invoke(operation, -62, 55, true, true, 0.73f);
+        try (var out = new DataOutputStream(new BufferedOutputStream(Files.newOutputStream(directory.resolve("custom-filtered-height.bin"))))) {
+            for (int z = 0; z < 128; z++) {
+                for (int x = 0; x < 128; x++) { out.writeInt(tile.getRawHeight(x, z)); }
+            }
+        }
+        tile.clearLayerData(cover);
+        tile.clearLayerData(pockets);
+        tile.clearLayerData(Annotations.INSTANCE);
         for (int z = 0; z < 128; z++) {
             for (int x = 0; x < 128; x++) { tile.setHeight(x, z, 68); }
         }

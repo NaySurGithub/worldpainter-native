@@ -102,13 +102,18 @@ QJsonArray customLayers(const World &world, std::optional<QPoint> point = std::n
     return layers;
 }
 
+CustomLayerTarget customLayerTarget(const World &world, const QJsonValue &value) {
+    const auto id = value.toString();
+    const bool cover = world.groundCover.contains(id), pockets = world.undergroundPockets.contains(id);
+    if (cover == pockets) { throw std::invalid_argument("Choose a unique custom layer ID from world_info."); }
+    return {cover ? CustomLayerTarget::Type::GroundCover : CustomLayerTarget::Type::UndergroundPockets, id};
+}
+
 void chooseBrushLayer(const World &world, Brush &brush, const QString &name, const QJsonValue &layerId) {
     if (!layerId.isUndefined()) {
-        const auto id = layerId.toString();
-        const bool cover = world.groundCover.contains(id), pockets = world.undergroundPockets.contains(id);
-        if (cover == pockets) { throw std::invalid_argument("Choose a unique custom layer ID from world_info."); }
-        if (cover) { brush.groundCover = id; }
-        else { brush.undergroundPockets = id; }
+        auto layer = customLayerTarget(world, layerId);
+        if (layer.type == CustomLayerTarget::Type::GroundCover) { brush.groundCover = std::move(layer.id); }
+        else { brush.undergroundPockets = std::move(layer.id); }
         return;
     }
     if (name.isEmpty()) { throw std::invalid_argument("Supply a layer name or a layerId from world_info."); }
@@ -220,6 +225,8 @@ private:
                         {"selection", QJsonObject{{"type", "string"}, {"enum", QJsonArray{"anywhere", "inside", "outside"}}}},
                         {"target", QJsonObject{{"type", "string"}, {"description", "The WorldPainter palette name for material, biome, or layer painting."}}},
                         {"layerId", QJsonObject{{"type", "string"}, {"description", "A custom layer ID from world_info for the layer brush."}}},
+                        {"onlyOnLayerId", QJsonObject{{"type", "string"}, {"description", "Only edit columns painted with this custom layer."}}},
+                        {"exceptOnLayerId", QJsonObject{{"type", "string"}, {"description", "Skip columns painted with this custom layer."}}},
                         {"annotationColor", integerSchema(1, 15)},
                         {"pressure", QJsonObject{{"type", "number"}, {"minimum", 0}, {"maximum", 1}}},
                         {"invert", QJsonObject{{"type", "boolean"}}}}, {"x", "z", "tool"}), false),
@@ -303,6 +310,8 @@ private:
                 brush.selection = SelectionFilter(filter);
             }
             const auto target = arguments.value("target").toString();
+            if (arguments.contains("onlyOnLayerId")) { brush.onlyOn = customLayerTarget(world, arguments.value("onlyOnLayerId")); }
+            if (arguments.contains("exceptOnLayerId")) { brush.exceptOn = customLayerTarget(world, arguments.value("exceptOnLayerId")); }
             if (brush.tool == Tool::Paint) {
                 const auto custom = std::find_if(world.customTerrain.cbegin(), world.customTerrain.cend(), [&](const auto &material) {
                     return !material.name.isEmpty() && target.compare(material.name, Qt::CaseInsensitive) == 0;

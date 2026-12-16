@@ -280,11 +280,22 @@ void McpChecks::nativeCustomLayers() {
     QCOMPARE(sample.size(), 2);
     QVERIFY(sample.at(0).toObject().value("value").toBool());
     QCOMPARE(sample.at(1).toObject().value("value").toInt(), 12);
-    client.callTool("project_save", {});
+    QJsonObject filtered{{"x", -12}, {"z", 4}, {"tool", "raise"}, {"shape", "Constant square"}, {"radius", 3}, {"strength", 100},
+                         {"onlyOnLayerId", "test-cover"}, {"exceptOnLayerId", "test-deposit"}};
+    client.callTool("terrain_stamp", filtered);
     QTRY_COMPARE_WITH_TIMEOUT(results.size(), 6, 4000);
+    QVERIFY(!content().value("changed").toBool());
+    filtered.remove("exceptOnLayerId");
+    client.callTool("terrain_stamp", filtered);
+    QTRY_COMPARE_WITH_TIMEOUT(results.size(), 7, 4000);
+    QVERIFY(content().value("changed").toBool());
+    client.callTool("project_save", {});
+    QTRY_COMPARE_WITH_TIMEOUT(results.size(), 8, 4000);
     const auto reopened = readProject(project);
     QVERIFY(reopened.hasGroundCover(reopened.groundCover.value("test-cover"), {-12, 4}));
     QCOMPARE(reopened.pocketIntensity(reopened.undergroundPockets.value("test-deposit"), {-12, 4}), 12);
+    QCOMPARE(reopened.at({-12, 4}).height, world.at({-12, 4}).height + 4);
+    QCOMPARE(reopened.at({-9, 4}).height, world.at({-9, 4}).height);
     QCOMPARE(errors.size(), 0);
     client.disconnectServer();
     QTest::qWait(100);

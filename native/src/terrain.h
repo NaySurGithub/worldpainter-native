@@ -48,7 +48,13 @@ enum class BrushShape {
 enum class FlattenMode { Both, RaiseOnly, LowerOnly };
 enum class SelectionFilter { Anywhere, Inside, Outside };
 enum class Landscape { Archipelago, Mountains, Hills, Flat };
-using BrushTarget = std::variant<std::monostate, Terrain, Biome, Layer>;
+struct CustomLayerTarget {
+    enum class Type { GroundCover, UndergroundPockets };
+    Type type;
+    QString id;
+    bool operator==(const CustomLayerTarget &) const = default;
+};
+using BrushTarget = std::variant<std::monostate, Terrain, Biome, Layer, CustomLayerTarget>;
 
 struct Cell {
     float height = 64;

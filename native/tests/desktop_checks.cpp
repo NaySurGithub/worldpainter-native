@@ -358,6 +358,28 @@ void DesktopChecks::dropMixedLayerPresets() {
     QCOMPARE(document->world().groundCover.constFind("surface-id")->settings, groundCover);
     QCOMPARE(document->world().undergroundPockets.constFind("deposit-id")->name, QStringLiteral("Coal seam"));
     QCOMPARE(document->history().count(), 1);
+    auto *filters = editor.findChild<QPushButton *>("BrushFiltersButton");
+    auto *canvas = editor.findChild<Canvas *>();
+    QVERIFY(filters && canvas);
+    QTimer watchdog;
+    watchdog.setSingleShot(true);
+    connect(&watchdog, &QTimer::timeout, &editor, [] {
+        if (auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget())) { dialog->reject(); }
+    });
+    watchdog.start(3000);
+    QTimer::singleShot(0, &editor, [&] {
+        auto *dialog = editor.findChild<QDialog *>("BrushFiltersDialog");
+        QVERIFY(dialog);
+        auto *only = dialog->findChild<QComboBox *>("BrushOnlyOn");
+        auto *except = dialog->findChild<QComboBox *>("BrushExceptOn");
+        QVERIFY(only && except);
+        only->setCurrentIndex(only->findText("Ground Cover · Gravel surface"));
+        except->setCurrentIndex(except->findText("Underground Pockets · Coal seam"));
+        dialog->accept();
+    });
+    filters->click();
+    QVERIFY(canvas->brush().onlyOn == BrushTarget(CustomLayerTarget{CustomLayerTarget::Type::GroundCover, "surface-id"}));
+    QVERIFY(canvas->brush().exceptOn == BrushTarget(CustomLayerTarget{CustomLayerTarget::Type::UndergroundPockets, "deposit-id"}));
     document->history().undo();
     QVERIFY(document->world().groundCover.isEmpty());
     QVERIFY(document->world().undergroundPockets.isEmpty());

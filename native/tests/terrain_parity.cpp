@@ -212,6 +212,37 @@ QByteArray filteredBrushSnapshot() {
     return bytes;
 }
 
+QByteArray customFilteredBrushSnapshot() {
+    auto world = generateUpstreamTerrain("Parity", QRect(-1, 0, 1, 1), -567,
+        {.shape = Shape::Flat, .baseHeight = 68, .beaches = false});
+    auto &cover = world.groundCover["filter-cover"];
+    cover.painted.resize(world.cells.size());
+    auto &pockets = world.undergroundPockets["filter-pockets"];
+    pockets.terrain = Terrain::Stone;
+    for (int z = 0; z < 128; ++z) {
+        for (int x = 0; x < 128; ++x) {
+            const QPoint point(x - 128, z);
+            auto &cell = world.at(point);
+            cell.height = 68 + (x % 9 - z % 11) * 0.125f;
+            cover.painted.setBit(world.index(point), (x ^ z) % 3 != 0);
+            world.setPocketIntensity(pockets, point, (x + 2 * z) % 7 == 0 ? 1 + x % 15 : 0);
+            cell.annotation = (x * 3 + z) % 11 == 0 ? 14 : 0;
+        }
+    }
+    Document document;
+    document.replace(std::move(world));
+    const CustomLayerTarget coverFilter{CustomLayerTarget::Type::GroundCover, "filter-cover"};
+    const CustomLayerTarget pocketFilter{CustomLayerTarget::Type::UndergroundPockets, "filter-pockets"};
+    document.applyBrush({.shape = BrushShape::Square, .radius = 16, .strength = 82, .onlyOn = coverFilter, .exceptOn = pocketFilter},
+                        {-68, 51}, false, 0.89f);
+    document.applyBrush({.shape = BrushShape::Square, .radius = 16, .strength = 61, .onlyOn = pocketFilter, .exceptOn = Layer::Annotations},
+                        {-62, 55}, true, 0.73f);
+    QByteArray bytes;
+    QDataStream out(&bytes, QIODevice::WriteOnly);
+    for (const auto &cell : document.world().cells) { out << cell.rawHeight(); }
+    return bytes;
+}
+
 QByteArray sculptSnapshot(bool mountains) {
     auto world = generateUpstreamTerrain("Parity", QRect(-1, 0, 1, 1), -567,
         {.shape = Shape::Flat, .baseHeight = 68, .beaches = false});
@@ -391,9 +422,11 @@ int main(int argc, char **argv) {
           paintedLayerSnapshot(), 3);
     check("filtered-height.bin", "18c2c69da25329deedae3260c52c4cb31e834558b72386983f926790db2b2a2e",
           filteredBrushSnapshot(), 4);
+    check("custom-filtered-height.bin", "d1e75df71978102693fcd0530726cbc672cfeef09313e4658be6688df9cf79c6",
+          customFilteredBrushSnapshot(), 4);
     check("selected-terrain.bin", "41be802bd3f2df370cd4f6c1fd504465e41bac8ba205c5d3266c539d2a05e119",
           selectionSnapshot(argc > 1 ? QDir(QString::fromLocal8Bit(argv[1])).filePath("selected-terrain.world") : QString()), 5);
     check("copied-selection.bin", "ba140588f850faf36bc055b3cfbee927d6fe1d2cd879760874be5e7c38b66a4f", selectionSnapshot({}, true), 11);
-    if (!failures) { std::cout << "Seven terrain fixtures and ten brush and selection fixtures match Java byte for byte.\n"; }
+    if (!failures) { std::cout << "Seven terrain fixtures and eleven brush and selection fixtures match Java byte for byte.\n"; }
     return failures ? 1 : 0;
 }

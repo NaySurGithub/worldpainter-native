@@ -525,6 +525,7 @@ QWidget *Editor::buildInspector() {
     connect(dry, &QCheckBox::toggled, this, [this](bool on) { canvas_->brush().onlyLand = on; });
     layout->addWidget(dry);
     auto *filters = new QPushButton("Brush filters…", panel);
+    filters->setObjectName("BrushFiltersButton");
     connect(filters, &QPushButton::clicked, this, &Editor::manageBrushFilters);
     layout->addWidget(filters);
 
@@ -1880,6 +1881,7 @@ void Editor::manageOverlays() {
 void Editor::manageBrushFilters() {
     auto &brush = canvas_->brush();
     QDialog dialog(this);
+    dialog.setObjectName("BrushFiltersDialog");
     auto *layout = form(dialog, "Brush filters");
     auto *selection = new QComboBox(&dialog);
     selection->addItems({"Ignore selection", "Inside selection", "Outside selection"});
@@ -1913,9 +1915,18 @@ void Editor::manageBrushFilters() {
         names.append(QStringLiteral("Biome · %1").arg(QString::fromLatin1(name(Biome(i)))));
     }
     for (const auto layer : {Layer::Trees, Layer::Snow, Layer::Frost, Layer::Sand, Layer::Void, Layer::Lava, Layer::Resources,
-                            Layer::Caverns, Layer::Chasms, Layer::Caves, Layer::ReadOnly}) {
+                            Layer::Caverns, Layer::Chasms, Layer::Caves, Layer::ReadOnly, Layer::Annotations}) {
         targets.append(layer);
         names.append(QStringLiteral("Layer · %1").arg(QString::fromLatin1(name(layer))));
+    }
+    const auto &world = document_.world();
+    for (auto it = world.groundCover.cbegin(); it != world.groundCover.cend(); ++it) {
+        targets.append(CustomLayerTarget{CustomLayerTarget::Type::GroundCover, it.key()});
+        names.append(QStringLiteral("Ground Cover · %1").arg(it->settings.name));
+    }
+    for (auto it = world.undergroundPockets.cbegin(); it != world.undergroundPockets.cend(); ++it) {
+        targets.append(CustomLayerTarget{CustomLayerTarget::Type::UndergroundPockets, it.key()});
+        names.append(QStringLiteral("Underground Pockets · %1").arg(it->name));
     }
     const auto target = [&](const BrushTarget &value) {
         auto *choice = new QComboBox(&dialog);
@@ -1924,6 +1935,8 @@ void Editor::manageBrushFilters() {
         return choice;
     };
     auto *include = target(brush.onlyOn), *exclude = target(brush.exceptOn);
+    include->setObjectName("BrushOnlyOn");
+    exclude->setObjectName("BrushExceptOn");
     layout->addRow("Only on", include);
     layout->addRow("Except on", exclude);
     if (!accept(dialog, layout, "Apply filters")) { return; }
