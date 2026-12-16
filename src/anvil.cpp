@@ -1479,15 +1479,55 @@ int opacity(Block block, const BlockCatalog &catalog) {
 
 class LightVolume {
 public:
+    // Above the highest block of the volume the sky is fully lit, and block light reaches at most 14 levels higher, so
+    // the volume stops 15 levels above it (except for McRegion, whose arrays depend on the full height).
+    template <class Render>
+    static int litHeight(QRect chunks, int sections, Edition edition, const Render &render) {
+        if (edition == Edition::McRegion) { return sections * ChunkSize; }
+        int highest = -1;
+        for (int cx = chunks.left(); cx <= chunks.right(); ++cx) {
+            for (int cz = chunks.top(); cz <= chunks.bottom(); ++cz) {
+                const auto &chunk = render(cx, cz);
+                for (int y = int(chunk.blocks.size()) * ChunkSize - 1; y > highest; --y) {
+                    const auto &section = chunk.blocks[y / ChunkSize];
+                    const auto begin = section.cbegin() + y % ChunkSize * ChunkColumns;
+                    if (std::any_of(begin, begin + ChunkColumns, [](Block block) { return block != Block::Air; })) {
+                        highest = y;
+                        break;
+                    }
+                }
+            }
+        }
+        return std::clamp(highest + 16, 1, sections * ChunkSize);
+    }
+
     template <class Render>
     LightVolume(QRect chunks, int sections, Edition edition, const BlockCatalog &catalog, const Render &render)
         : chunks_(chunks), width_(chunks.width() * ChunkSize), plane_(width_ * chunks.height() * ChunkSize),
-          height_(sections * ChunkSize), edition_(edition), opacity_(plane_ * height_, 15), sky_(opacity_.size()),
+          height_(litHeight(chunks, sections, edition, render)), fullHeight_(sections * ChunkSize), edition_(edition),
+          opacity_(plane_ * height_, 15), sky_(opacity_.size()),
           block_(opacity_.size()), tops_(chunks.width() * chunks.height(), -1), heights_(tops_.size()) {
         const int waterOpacity = edition >= Edition::Java112 ? 3 : 1;
         const bool mcregion = edition == Edition::McRegion;
         int lowestChanged = height_ - 1, highestChanged = 0;
         std::vector<int> lightReceivers;
+        // Per block: light loss, emitted light and whether it receives skylight, looked up once.
+        struct Optics { qint8 loss = -1; qint8 opacity = 0; qint8 light = 0; bool receives = false; bool water = false; };
+        std::vector<Optics> optics;
+        const auto opticsOf = [&](Block material) -> const Optics & {
+            const auto index = std::size_t(material);
+            if (index >= optics.size()) { optics.resize(index + 1); }
+            auto &entry = optics[index];
+            if (entry.loss < 0) {
+                const int opacityValue = opacity(material, catalog);
+                entry.opacity = qint8(opacityValue);
+                entry.loss = qint8(opacityValue != 15 && catalog.containsWater(material) ? waterOpacity : opacityValue);
+                entry.light = qint8(material >= Block::Count ? catalog.info(material).light :
+                    material == Block::Lava ? 15 : isLichen(material) ? 7 : material == Block::BrownMushroom ? 1 : 0);
+                entry.receives = material >= Block::Count && catalog.info(material).receivesLight;
+            }
+            return entry;
+        };
         for (int cx = chunks.left(); cx <= chunks.right(); ++cx) {
             for (int cz = chunks.top(); cz <= chunks.bottom(); ++cz) {
                 const auto &chunk = render(cx, cz);
@@ -1511,17 +1551,16 @@ public:
                         int pos = location(origin.x() + x, height_ - 1, origin.y() + z);
                         for (int y = height_ - 1; y >= 0; --y, pos -= plane_) {
                             const auto material = chunk.blocks[y / ChunkSize][(y % ChunkSize) * ChunkColumns + z * ChunkSize + x];
-                            const int opacityValue = opacity(material, catalog);
-                            const int loss = opacityValue != 15 && catalog.containsWater(material) ? waterOpacity : opacityValue;
+                            const auto &optic = opticsOf(material);
+                            const int loss = optic.loss;
                             opacity_[pos] = loss;
                             if (mcregion && (y > highestInitial || highest < 0)) { continue; }
                             const bool litWaterSurface = waterOpacity == 1 && material == Block::Water && above == Block::Air;
                             sky_[pos] = daylight && (loss == 0 || litWaterSurface) ? 15 : 0;
                             daylight = daylight && loss == 0;
                             if (daylight && y <= highestInitial) { heights_[chunkId][z * ChunkSize + x] = y; }
-                            block_[pos] = material >= Block::Count ? catalog.info(material).light :
-                                material == Block::Lava ? 15 : isLichen(material) ? 7 : material == Block::BrownMushroom ? 1 : 0;
-                            if (material >= Block::Count && catalog.info(material).receivesLight) { lightReceivers.push_back(pos); }
+                            block_[pos] = optic.light;
+                            if (optic.receives) { lightReceivers.push_back(pos); }
                             if (loss != 15 || block_[pos]) { lowestChanged = std::min(lowestChanged, y); }
                             if (loss != 0 || block_[pos]) { highestChanged = std::max(highestChanged, y); }
                             above = material;
@@ -1546,7 +1585,7 @@ public:
 
     ChunkLight forChunk(int x, int z) const {
         ChunkLight output;
-        const int sectionCount = height_ / ChunkSize;
+        const int sectionCount = fullHeight_ / ChunkSize;
         output.sections.resize(sectionCount);
         const bool numeric = edition_ >= Edition::Java112;
         if (numeric) { output.heights = heights_[chunkIndex(x, z)]; }
@@ -1556,10 +1595,15 @@ public:
         for (int section = sectionCount - 1; section >= 0; --section) {
             QByteArray sky(2048, '\0'), block(2048, '\0');
             for (int dy = 0; dy < ChunkSize; ++dy) {
+                const int y = dy + section * ChunkSize;
                 for (int dz = 0; dz < ChunkSize; ++dz) {
                     for (int dx = 0; dx < ChunkSize; ++dx) {
-                        const int pos = location(origin.x() + dx, dy + section * ChunkSize, origin.y() + dz);
                         const int index = (dy * ChunkSize + dz) * ChunkSize + dx;
+                        if (y >= height_) {
+                            setNibble(sky, index, 15);
+                            continue;
+                        }
+                        const int pos = location(origin.x() + dx, y, origin.y() + dz);
                         setNibble(sky, index, sky_[pos]);
                         setNibble(block, index, block_[pos]);
                     }
@@ -1656,7 +1700,7 @@ private:
     }
 
     QRect chunks_;
-    int width_, plane_, height_;
+    int width_, plane_, height_, fullHeight_;
     Edition edition_;
     std::vector<quint8> opacity_, sky_, block_;
     std::vector<int> tops_;
