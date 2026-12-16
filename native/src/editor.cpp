@@ -503,6 +503,14 @@ QWidget *Editor::buildInspector() {
     connect(flatten, &QComboBox::currentIndexChanged, this, [this](int i) { canvas_->brush().flattenMode = FlattenMode(i); });
     paintPages_->addWidget(flatten);
     layout->addWidget(paintPages_);
+    paintMode_ = new QComboBox;
+    paintMode_->setObjectName("PaintMode");
+    paintMode_->addItems({"Brush stroke", "Fill connected area", "Raise connected area", "Raise and paint area", "Raise and apply theme"});
+    connect(paintMode_, &QComboBox::currentIndexChanged, this, [this](int index) {
+        canvas_->brush().fillMode = FillMode(index);
+        canvas_->update();
+    });
+    layout->addWidget(paintMode_);
 
     layout->addSpacing(4);
     layout->addWidget(line());
@@ -670,6 +678,7 @@ void Editor::selectTool(Tool tool) {
         default: break;
     }
     paintPages_->setCurrentIndex(page);
+    paintMode_->setVisible(tool == Tool::Paint || tool == Tool::Biome || tool == Tool::Layer);
 }
 
 void Editor::adopt(World world, QString path) {

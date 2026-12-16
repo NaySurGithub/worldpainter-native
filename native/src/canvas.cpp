@@ -380,7 +380,9 @@ void Canvas::drawCursor(QPainter &painter) {
     }
     if (brush_.tool == Tool::Pan) { return; }
     if (!document_.world().contains(world.toPoint())) { return; }
-    const double radius = brush_.tool == Tool::Pick || brush_.tool == Tool::Spawn ? 7 : brush_.radius * zoom_;
+    const bool fill = brush_.fillMode != FillMode::Brush &&
+                      (brush_.tool == Tool::Paint || brush_.tool == Tool::Biome || brush_.tool == Tool::Layer);
+    const double radius = brush_.tool == Tool::Pick || brush_.tool == Tool::Spawn || fill ? 7 : brush_.radius * zoom_;
     painter.setPen(QPen(QColor(19, 25, 30, 200), 3));
     painter.setBrush(Qt::NoBrush);
     const QRectF outline(pointer_ - QPointF(radius, radius), QSizeF(radius * 2, radius * 2));
@@ -467,8 +469,14 @@ void Canvas::mousePressEvent(QMouseEvent *event) {
     if (brush_.tool == Tool::Pick) {
         emit sampled(document_.world().at(column));
     } else {
+        try {
+            document_.beginStroke(brush_, position - QPointF(0.5, 0.5), event->button() == Qt::RightButton);
+        } catch (const std::exception &error) {
+            document_.endStroke();
+            emit placementError(QString::fromUtf8(error.what()));
+            return;
+        }
         painting_ = true;
-        document_.beginStroke(brush_, position - QPointF(0.5, 0.5), event->button() == Qt::RightButton);
         if (usesTimedBrush(brush_.tool)) { brushTimer_.start(); }
     }
 }

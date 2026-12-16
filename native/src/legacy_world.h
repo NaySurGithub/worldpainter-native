@@ -20,6 +20,7 @@ std::pair<QString, GroundCoverSettings> readJavaGroundCoverPreset(const QString 
 std::pair<QString, CustomLayerPreset> readJavaLayerPreset(const QString &path);
 QMap<Terrain, CustomTerrain> readLegacyTerrainPresets(const QString &path);
 bool legacyTerrainDependency(QByteArrayView source, Terrain slot, const QList<DimensionKey> &editableDimensions);
+TerrainTheme legacyFactoryTheme(QByteArrayView source, DimensionKey key, const World &world);
 bool fillLegacyFactoryTerrain(QByteArrayView source, DimensionKey key, World &world, QRect retained);
 void writeLegacyCopy(QByteArrayView source, const World &world, const QString &path);
 void writeLegacyCopy(QByteArrayView source, const Project &project, const QString &path);

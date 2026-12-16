@@ -107,14 +107,13 @@ void applyHeightRule(Cell &cell, const HeightRule &rule, int height, JavaRandom 
 
 } // namespace
 
-bool fillJavaTileFactory(const Object &factory, DimensionKey key, World &world, QRect retained) {
-    const auto heightAt = readHeightMap(factory.get("heightMap"));
+TerrainTheme javaFactoryTheme(const Object &factory, const World &world) {
     const auto *theme = factory.get("theme");
-    if (!heightAt || (theme && !theme->is("org.pepsoft.worldpainter.themes.SimpleTheme"))) { return false; }
+    if (theme && !theme->is("org.pepsoft.worldpainter.themes.SimpleTheme")) { return {}; }
     const auto &settings = theme ? *theme : factory;
     const auto *table = settings.get("terrainRangesTable");
     const auto rules = readHeightRules(settings);
-    if (!table || !rules) { return false; }
+    if (!table || !rules) { return {}; }
     const int minimum = factory.number("minHeight");
     const int maximum = factory.number("maxHeight") == 0 ? 128 : int(factory.number("maxHeight"));
     const int themeMin = settings.number("minHeight", minimum);
@@ -122,7 +121,7 @@ bool fillJavaTileFactory(const Object &factory, DimensionKey key, World &world, 
     const int water = settings.number("waterHeight", world.seaLevel);
     if (minimum < -32768 || maximum > 32768 || minimum >= maximum || water < MinY || water > MaxY ||
         themeMin < -32768 || themeMax > 32768 || themeMin >= themeMax ||
-        table->children.size() < std::size_t(themeMax - themeMin)) { return false; }
+        table->children.size() < std::size_t(themeMax - themeMin)) { return {}; }
     std::vector<Terrain> palette;
     palette.reserve(themeMax - themeMin);
     for (int i = 0; i < themeMax - themeMin; ++i) {
@@ -143,9 +142,34 @@ bool fillJavaTileFactory(const Object &factory, DimensionKey key, World &world, 
 
     const PerlinNoise themeNoise(settings.number("seed"));
     const bool randomise = settings.number("randomise"), beaches = settings.number("beaches");
-    const bool lava = factory.number("floodWithLava");
+
     // Java's SimpleTheme keeps the feathering RNG in a process-wide static field.
-    JavaRandom random(0);
+    return [palette = std::move(palette), rules = std::move(*rules), themeNoise, randomise, beaches,
+            themeMin, themeMax, water, random = JavaRandom(0)](QPoint point, Cell &cell) mutable {
+        const int rounded = std::clamp(int(std::floor(double(cell.height) + 0.5)), themeMin, themeMax - 1);
+        int elevation = rounded;
+        const bool beach = beaches && rounded >= water - 2 && rounded <= water + 1;
+        if (!beach && randomise) {
+            const int x = point.x() & (TileSize - 1), z = point.y() & (TileSize - 1);
+            elevation = int(elevation + themeNoise.sample(x / SmallBlobs, z / SmallBlobs, elevation / SmallBlobs) * 5);
+            elevation = int(elevation + themeNoise.sample(x / TinyBlobs, z / TinyBlobs, elevation / TinyBlobs) * 5);
+            elevation = std::clamp(elevation, themeMin, themeMax - 1);
+        }
+        cell.terrain = beach ? Terrain::Beach : palette[elevation - themeMin];
+        for (const auto &rule : rules) { applyHeightRule(cell, rule, rounded, random); }
+    };
+}
+
+bool fillJavaTileFactory(const Object &factory, DimensionKey key, World &world, QRect retained) {
+    const auto heightAt = readHeightMap(factory.get("heightMap"));
+    const auto applyTheme = javaFactoryTheme(factory, world);
+    if (!heightAt || !applyTheme) { return false; }
+    const auto *theme = factory.get("theme");
+    const auto &settings = theme ? *theme : factory;
+    const int minimum = factory.number("minHeight");
+    const int maximum = factory.number("maxHeight") == 0 ? 128 : int(factory.number("maxHeight"));
+    const int water = settings.number("waterHeight", world.seaLevel);
+    const bool lava = factory.number("floodWithLava");
     for (int tx = world.bounds.left() >> 7; tx <= world.bounds.right() >> 7; ++tx) {
         for (int tz = world.bounds.top() >> 7; tz <= world.bounds.bottom() >> 7; ++tz) {
             const QPoint origin(tx * TileSize, tz * TileSize);
@@ -158,19 +182,9 @@ bool fillJavaTileFactory(const Object &factory, DimensionKey key, World &world, 
                     if (!std::isfinite(height)) { return false; }
                     const int raw = int((height - minimum) * 256);
                     const float storedHeight = raw / 256.0f + minimum;
-                    const int rounded = std::clamp(int(std::floor(double(storedHeight) + 0.5)), themeMin, themeMax - 1);
-                    int elevation = rounded;
-                    const bool beach = beaches && rounded >= water - 2 && rounded <= water + 1;
-                    if (!beach && randomise) {
-                        elevation = int(elevation + themeNoise.sample(x / SmallBlobs, z / SmallBlobs, elevation / SmallBlobs) * 5);
-                        elevation = int(elevation + themeNoise.sample(x / TinyBlobs, z / TinyBlobs, elevation / TinyBlobs) * 5);
-                        elevation = std::clamp(elevation, themeMin, themeMax - 1);
-                    }
-                    Cell cell{.water = qint16(water), .terrain = beach ? Terrain::Beach : palette[elevation - themeMin],
-                        .biome = key.id == Nether.id ? Biome::NetherWastes : key.id == End.id ? Biome::TheEnd :
-                            storedHeight < water ? Biome::Ocean : Biome::Plains,
-                        .layers = lava ? quint8(Layer::Lava) : quint8(0)};
-                    for (const auto &rule : *rules) { applyHeightRule(cell, rule, rounded, random); }
+                    Cell cell{.height = storedHeight, .water = qint16(water), .biome = key.id == Nether.id ? Biome::NetherWastes : key.id == End.id ? Biome::TheEnd :
+                        storedHeight < water ? Biome::Ocean : Biome::Plains, .layers = lava ? quint8(Layer::Lava) : quint8(0)};
+                    applyTheme(point, cell);
                     if (!world.bounds.contains(point) || retained.contains(point)) { continue; }
                     if (cell.terrain == Terrain::Count) { return false; }
                     cell.setRawHeight(raw + (minimum - MinY) * 256);

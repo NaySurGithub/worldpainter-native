@@ -9,6 +9,7 @@ namespace wp {
 struct HeightMapImportSettings;
 
 bool isValidTileFactory(const TileFactorySettings &settings);
+TerrainTheme upstreamTheme(const World &world);
 void fillUpstreamTileFactory(World &world, QRect retained = {});
 
 // The original factory fills complete 128-block tiles. Tile coordinates may be negative.

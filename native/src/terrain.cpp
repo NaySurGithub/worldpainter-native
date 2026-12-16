@@ -724,6 +724,10 @@ void Document::beginStroke(const Brush &brush, QPointF point, bool inverted, flo
     if (brush_.tool == Tool::Flood) {
         flood(column);
         endStroke();
+    } else if (brush_.fillMode != FillMode::Brush &&
+               (brush_.tool == Tool::Paint || brush_.tool == Tool::Biome || brush_.tool == Tool::Layer)) {
+        fillArea(column);
+        endStroke();
     } else {
         applyStamp(point);
     }
@@ -1309,42 +1313,13 @@ void Document::paintText(QPoint topLeft, const QImage &image, const Brush &paint
     require(settings.font.size() <= 4096 && settings.size > 0, "The annotation settings are invalid.");
     const auto area = QRect(topLeft, image.size()).intersected(world_.bounds);
     if (area.isEmpty()) { return; }
-    const int strength = 1 + int(std::floor(14 * std::clamp(paint.strength, 1, 100) / 100.0 + 0.5));
     QRect dirty;
     for (int z = area.top(); z <= area.bottom(); ++z) {
         for (int x = area.left(); x <= area.right(); ++x) {
             const QPoint point(x, z);
             if (!world_.contains(point) || !qAlpha(image.pixel(point - topLeft))) { continue; }
-            auto next = world_.at(point);
-            if (paint.tool == Tool::Paint) {
-                next.terrain = paint.terrain;
-            } else if (paint.tool == Tool::Biome) {
-                next.biome = paint.biome;
-                next.biomeExplicit = true;
-            } else if (!paint.groundCover.isEmpty()) {
-                changeGroundCover(paint.groundCover, point, true, dirty);
-            } else if (!paint.undergroundPockets.isEmpty()) {
-                const auto layer = world_.undergroundPockets.constFind(paint.undergroundPockets);
-                if (layer != world_.undergroundPockets.cend()) {
-                    changeUndergroundPockets(paint.undergroundPockets, point, std::max(int(world_.pocketIntensity(*layer, point)), strength), dirty);
-                }
-            } else if (const auto intensity = intensityField(paint.layer)) {
-                next.*intensity = std::max(int(next.*intensity), strength);
-            } else if (paint.layer == Layer::Annotations) {
-                next.annotation = std::clamp<quint8>(paint.annotation, 1, 15);
-            } else if (paint.layer == Layer::ReadOnly) {
-                const auto chunk = QRect(x & ~15, z & ~15, 16, 16).intersected(world_.bounds);
-                for (int mz = chunk.top(); mz <= chunk.bottom(); ++mz) {
-                    for (int mx = chunk.left(); mx <= chunk.right(); ++mx) {
-                        auto cell = world_.at({mx, mz});
-                        cell.readOnly = true;
-                        changeCell({mx, mz}, cell, dirty);
-                    }
-                }
-                continue;
-            } else {
-                next.layers |= quint8(paint.layer);
-            }
+            auto next = std::as_const(world_).at(point);
+            paintPixel(point, next, paint, false, dirty);
             changeCell(point, next, dirty);
         }
     }
@@ -1358,6 +1333,130 @@ void Document::paintText(QPoint topLeft, const QImage &image, const Brush &paint
     originalUndergroundPockets_.clear();
     history_.endMacro();
     emit changed(dirty);
+}
+
+void Document::paintPixel(QPoint point, Cell &cell, const Brush &paint, bool erase, QRect &dirty) {
+    const auto level = [&](quint8 current) {
+        const float amount = std::clamp(paint.strength, 1, 100) / 100.f;
+        const int strength = 1 + int(std::floor(double(amount * 14) + 0.5));
+        return erase ? 0 : std::max(int(current), strength);
+    };
+    if (paint.tool == Tool::Paint) {
+        cell.terrain = paint.terrain;
+    } else if (paint.tool == Tool::Biome) {
+        cell.biome = erase ? Biome::Plains : paint.biome;
+        cell.biomeExplicit = !erase;
+    } else if (!paint.groundCover.isEmpty()) {
+        changeGroundCover(paint.groundCover, point, !erase, dirty);
+    } else if (!paint.undergroundPockets.isEmpty()) {
+        const auto layer = world_.undergroundPockets.constFind(paint.undergroundPockets);
+        if (layer != world_.undergroundPockets.cend()) {
+            changeUndergroundPockets(paint.undergroundPockets, point, level(world_.pocketIntensity(*layer, point)), dirty);
+        }
+    } else if (const auto intensity = intensityField(paint.layer)) {
+        cell.*intensity = level(cell.*intensity);
+    } else if (paint.layer == Layer::Annotations) {
+        cell.annotation = erase ? 0 : std::clamp<quint8>(paint.annotation, 1, 15);
+    } else if (paint.layer == Layer::ReadOnly) {
+        if (cell.readOnly == !erase) { return; }
+        cell.readOnly = !erase;
+        const auto chunk = QRect(point.x() & ~15, point.y() & ~15, 16, 16).intersected(world_.bounds);
+        for (int z = chunk.top(); z <= chunk.bottom(); ++z) {
+            for (int x = chunk.left(); x <= chunk.right(); ++x) {
+                const QPoint neighbor(x, z);
+                if (neighbor == point || !world_.contains(neighbor)) { continue; }
+                auto adjacent = std::as_const(world_).at(neighbor);
+                adjacent.readOnly = !erase;
+                changeCell(neighbor, adjacent, dirty);
+            }
+        }
+    } else {
+        const auto mask = quint8(paint.layer);
+        cell.layers = erase ? cell.layers & ~mask : cell.layers | mask;
+    }
+}
+
+void Document::fillArea(QPoint point) {
+    const auto mode = brush_.fillMode;
+    const bool raise = mode != FillMode::Paint;
+    const bool theme = mode == FillMode::RaiseAndTheme || (!raise && inverted_ && brush_.tool == Tool::Paint);
+    const auto start = std::as_const(world_).at(point);
+    const int targetHeight = blockHeight(start) + 1;
+    if (raise && targetHeight > MaxY) { return; }
+    const auto intensity = intensityField(brush_.layer);
+    const auto cover = world_.groundCover.constFind(brush_.groundCover);
+    const auto pockets = world_.undergroundPockets.constFind(brush_.undergroundPockets);
+    const auto mask = [&](QPoint column, const Cell &cell) {
+        if (brush_.tool == Tool::Paint) { return int(cell.terrain); }
+        if (brush_.tool == Tool::Biome) { return cell.biomeExplicit ? int(cell.biome) : -1; }
+        if (cover != world_.groundCover.cend()) { return int(world_.hasGroundCover(cover.value(), column)); }
+        if (pockets != world_.undergroundPockets.cend()) { return int(world_.pocketIntensity(pockets.value(), column)); }
+        if (intensity) { return int(cell.*intensity); }
+        if (brush_.layer == Layer::Annotations) { return int(cell.annotation); }
+        return int(hasLayer(cell, brush_.layer));
+    };
+    const int from = mask(point, start);
+    const bool discrete = brush_.tool == Tool::Paint || brush_.tool == Tool::Biome ||
+                          (brush_.layer == Layer::Annotations && brush_.groundCover.isEmpty() && brush_.undergroundPockets.isEmpty());
+    const bool graded = brush_.tool == Tool::Layer && (pockets != world_.undergroundPockets.cend() ||
+                        (intensity && brush_.groundCover.isEmpty()));
+    const auto target = [&] {
+        if (brush_.tool == Tool::Paint) { return int(brush_.terrain); }
+        if (brush_.tool == Tool::Biome) { return inverted_ ? -1 : int(brush_.biome); }
+        if (inverted_) { return 0; }
+        if (discrete) { return int(std::clamp<quint8>(brush_.annotation, 1, 15)); }
+        if (graded) { return 1 + int(std::floor(double(brush_.strength / 100.f * 14) + 0.5)); }
+        return 1;
+    }();
+    if (!raise && (from == target || (graded && !inverted_ && from > target))) { return; }
+    const auto matchesArea = [&](QPoint column, const Cell &cell) {
+        if (raise) { return blockHeight(cell) < targetHeight; }
+        const int value = mask(column, cell);
+        if (discrete) { return from == value; }
+        return inverted_ ? value > 0 : value < target;
+    };
+    TerrainTheme applyTheme;
+    if (theme) {
+        if (!legacySource_.isEmpty()) { applyTheme = legacyFactoryTheme(legacySource_, active_, world_); }
+        if (!applyTheme) { applyTheme = upstreamTheme(world_); }
+    }
+
+    QBitArray visited(world_.cells.size());
+    std::deque<QPoint> pending;
+    const auto enqueue = [&](QPoint column) {
+        if (!world_.contains(column)) { return; }
+        const auto index = world_.index(column);
+        if (visited.testBit(index)) { return; }
+        visited.setBit(index);
+        if (matchesArea(column, std::as_const(world_).at(column))) { pending.push_back(column); }
+    };
+    // Mark the connected area before changing it, since some paints update whole chunks.
+    QVector<QPoint> region;
+    enqueue(point);
+    while (!pending.empty()) {
+        const auto current = pending.front();
+        pending.pop_front();
+        region.append(current);
+        for (const auto delta : {QPoint(1, 0), QPoint(-1, 0), QPoint(0, 1), QPoint(0, -1)}) { enqueue(current + delta); }
+    }
+    QRect dirty;
+    for (const auto column : region) {
+        auto cell = std::as_const(world_).at(column);
+        if (raise) { cell.setRawHeight((targetHeight - MinY) * 256); }
+        if (theme) {
+            const auto prior = cell.terrain;
+            if (applyTheme) { applyTheme(column, cell); }
+            else { cell.terrain = themedTerrain(cell.height, world_.seaLevel); }
+            if (cell.terrain == Terrain::Count) { cell.terrain = prior; }
+        } else if (!raise || mode == FillMode::RaiseAndPaint) {
+            paintPixel(column, cell, brush_, !raise && inverted_, dirty);
+        }
+        changeCell(column, cell, dirty);
+    }
+    if (!dirty.isEmpty()) {
+        strokeBounds_ |= dirty;
+        emit changed(dirty);
+    }
 }
 
 void Document::changeGroundCover(const QString &id, QPoint point, bool painted, QRect &dirty) {

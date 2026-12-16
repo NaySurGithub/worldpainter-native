@@ -68,6 +68,18 @@ bool isValidTileFactory(const TileFactorySettings &settings) {
            std::isfinite(settings.scale) && settings.scale >= 0.001;
 }
 
+TerrainTheme upstreamTheme(const World &world) {
+    if (!world.tileFactory) { return {}; }
+    const auto settings = *world.tileFactory;
+    const auto seed = world.surfaceSettings ? world.surfaceSettings->terrainSeed : world.seed;
+    return [settings, noise = PerlinNoise(seed), random = JavaRandom(settings.themeRandomSeed)](QPoint point, Cell &cell) mutable {
+        const int height = int(std::floor(double(cell.height) + 0.5));
+        cell.terrain = chooseTerrain(point.x() & (TileSize - 1), point.y() & (TileSize - 1), height, settings, noise);
+        if (frost(height, settings.waterLevel, random)) { cell.layers |= quint8(Layer::Frost); }
+        else { cell.layers &= ~quint8(Layer::Frost); }
+    };
+}
+
 void fillUpstreamTileFactory(World &world, QRect retained) {
     const auto &settings = world.tileFactory.value();
     const PerlinNoise noise(world.surfaceSettings ? world.surfaceSettings->terrainSeed : world.seed);

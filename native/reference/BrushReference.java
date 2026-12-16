@@ -39,6 +39,9 @@ import org.pepsoft.worldpainter.layers.Annotations;
 import org.pepsoft.worldpainter.layers.groundcover.GroundCoverLayer;
 import org.pepsoft.worldpainter.layers.pockets.UndergroundPocketsLayer;
 import org.pepsoft.worldpainter.painting.NibbleLayerPaint;
+import org.pepsoft.worldpainter.painting.DimensionPainter;
+import org.pepsoft.worldpainter.painting.DiscreteLayerPaint;
+import org.pepsoft.worldpainter.painting.TerrainPaint;
 import org.pepsoft.worldpainter.panels.DefaultFilter;
 import org.pepsoft.worldpainter.BrushControl;
 import org.pepsoft.worldpainter.MapDragControl;
@@ -377,6 +380,59 @@ public final class BrushReference {
                     out.writeShort(tile.getWaterLevel(x, z));
                     out.writeByte(tile.getTerrain(x, z).ordinal());
                     out.writeBoolean(tile.getBitLayerValue(FloodWithLava.INSTANCE, x, z));
+                }
+            }
+        }
+
+        for (int z = 0; z < 128; z++) {
+            for (int x = 0; x < 128; x++) {
+                tile.setHeight(x, z, 74);
+                tile.setTerrain(x, z, Terrain.STONE);
+                tile.setLayerValue(Resources.INSTANCE, x, z, 15);
+                tile.setLayerValue(Biome.INSTANCE, x, z, 255);
+                tile.setLayerValue(Annotations.INSTANCE, x, z, 0);
+            }
+        }
+        for (int z = 18; z < 36; z++) {
+            for (int x = 12; x < 31; x++) {
+                tile.setTerrain(x, z, x == 20 && z == 24 ? Terrain.STONE : Terrain.GRASS);
+            }
+        }
+        for (int z = 45; z < 53; z++) {
+            for (int x = 45; x < 57; x++) { tile.setLayerValue(Biome.INSTANCE, x, z, 37); }
+        }
+        for (int z = 31; z < 39; z++) {
+            for (int x = 70; x < 83; x++) { tile.setLayerValue(Resources.INSTANCE, x, z, (x + z) % 12); }
+        }
+        for (int z = 62; z < 69; z++) {
+            for (int x = 50; x < 71; x++) { tile.setLayerValue(Annotations.INSTANCE, x, z, 4); }
+        }
+        for (int z = 80; z < 90; z++) {
+            for (int x = 30; x < 43; x++) { tile.setHeight(x, z, (x + z) % 4 == 0 ? 57 : 58); }
+        }
+        tile.setHeight(35, 83, 59);
+        final var painter = new DimensionPainter();
+        painter.setPaint(new TerrainPaint(Terrain.SANDSTONE));
+        painter.fill(surface, -104, 27, null);
+        painter.setPaint(new DiscreteLayerPaint(Biome.INSTANCE, 2));
+        painter.fill(surface, -78, 48, null);
+        final var resourcePaint = new NibbleLayerPaint(Resources.INSTANCE);
+        final var fillBrush = SymmetricBrush.COSINE_CIRCLE.clone();
+        fillBrush.setLevel(0.6f);
+        resourcePaint.setBrush(fillBrush);
+        painter.setPaint(resourcePaint);
+        painter.fill(surface, -55, 35, null);
+        painter.setPaint(new DiscreteLayerPaint(Annotations.INSTANCE, 14));
+        painter.fill(surface, -68, 64, null);
+        painter.fill(surface, -96, 83, DimensionPainter.AdditionalFillAction.APPLY_THEME, null);
+        try (var out = new DataOutputStream(new BufferedOutputStream(Files.newOutputStream(directory.resolve("paint-fill.bin"))))) {
+            for (int z = 0; z < 128; z++) {
+                for (int x = 0; x < 128; x++) {
+                    out.writeInt(tile.getRawHeight(x, z));
+                    out.writeByte(tile.getTerrain(x, z).ordinal());
+                    out.writeByte(tile.getLayerValue(Biome.INSTANCE, x, z));
+                    out.writeByte(tile.getLayerValue(Resources.INSTANCE, x, z));
+                    out.writeByte(tile.getLayerValue(Annotations.INSTANCE, x, z));
                 }
             }
         }

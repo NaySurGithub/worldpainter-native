@@ -100,6 +100,7 @@ private:
     QComboBox *dimensions_ = nullptr;
     QList<DimensionKey> dimensionKeys_;
     QStackedWidget *paintPages_ = nullptr;
+    QComboBox *paintMode_ = nullptr;
     QLabel *worldName_ = nullptr;
     QLabel *worldSize_ = nullptr;
     QLabel *toolLabel_ = nullptr;

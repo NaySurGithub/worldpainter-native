@@ -229,6 +229,7 @@ private:
                         {"onlyOnLayerId", QJsonObject{{"type", "string"}, {"description", "Only edit columns painted with this custom layer."}}},
                         {"exceptOnLayerId", QJsonObject{{"type", "string"}, {"description", "Skip columns painted with this custom layer."}}},
                         {"annotationColor", integerSchema(1, 15)},
+                        {"fillMode", QJsonObject{{"type", "string"}, {"enum", QJsonArray{"paint", "raise", "raise_and_paint", "raise_and_theme"}}}},
                         {"pressure", QJsonObject{{"type", "number"}, {"minimum", 0}, {"maximum", 1}}},
                         {"invert", QJsonObject{{"type", "boolean"}}}}, {"x", "z", "tool"}), false),
             tool("selection_copy", "Paste the current selection with its upper-left corner at X and Z as one undoable edit.",
@@ -316,10 +317,19 @@ private:
                 if (filter < 0) { throw std::invalid_argument("Choose a supported selection filter."); }
                 brush.selection = SelectionFilter(filter);
             }
+            if (arguments.contains("fillMode")) {
+                static const QStringList modes{"paint", "raise", "raise_and_paint", "raise_and_theme"};
+                const int mode = modes.indexOf(arguments.value("fillMode").toString());
+                if (mode < 0 || (brush.tool != Tool::Paint && brush.tool != Tool::Biome && brush.tool != Tool::Layer)) {
+                    throw std::invalid_argument("Choose a supported fill mode and a material, biome, or layer tool.");
+                }
+                brush.fillMode = FillMode(mode + 1);
+            }
             const auto target = arguments.value("target").toString();
             if (arguments.contains("onlyOnLayerId")) { brush.onlyOn = customLayerTarget(world, arguments.value("onlyOnLayerId")); }
             if (arguments.contains("exceptOnLayerId")) { brush.exceptOn = customLayerTarget(world, arguments.value("exceptOnLayerId")); }
-            if (brush.tool == Tool::Paint) {
+            const bool paints = brush.fillMode != FillMode::Raise && brush.fillMode != FillMode::RaiseAndTheme;
+            if (paints && brush.tool == Tool::Paint) {
                 const auto custom = std::find_if(world.customTerrain.cbegin(), world.customTerrain.cend(), [&](const auto &material) {
                     return !material.name.isEmpty() && target.compare(material.name, Qt::CaseInsensitive) == 0;
                 });
@@ -328,8 +338,8 @@ private:
                     throw std::invalid_argument("This custom material is not configured in the project.");
                 }
             }
-            if (brush.tool == Tool::Biome) { brush.biome = paletteValue(target, Biome::Count); }
-            if (brush.tool == Tool::Layer) {
+            if (paints && brush.tool == Tool::Biome) { brush.biome = paletteValue(target, Biome::Count); }
+            if (paints && brush.tool == Tool::Layer) {
                 chooseBrushLayer(world, brush, target, arguments.value("layerId"));
                 if (brush.layer == Layer::Annotations) { brush.annotation = integer(arguments, "annotationColor", 1, 15, 14); }
             }

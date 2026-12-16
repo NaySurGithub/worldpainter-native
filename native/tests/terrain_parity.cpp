@@ -1,5 +1,6 @@
 #include "upstream_terrain.h"
 #include "legacy_world.h"
+#include "java_project.h"
 
 #include <QCoreApplication>
 #include <QCryptographicHash>
@@ -18,6 +19,7 @@ quint8 terrainOrdinal(Terrain terrain) {
     switch (terrain) {
         case Terrain::Grass: return 0;
         case Terrain::Sandstone: return 3;
+        case Terrain::Stone: return 4;
         case Terrain::Snow: return 9;
         case Terrain::Beach: return 21;
         case Terrain::CoarseDirt: return 49;
@@ -287,6 +289,54 @@ QByteArray riverSnapshot() {
     return bytes;
 }
 
+QByteArray paintFillSnapshot() {
+    Document document;
+    auto world = generateUpstreamTerrain("Parity", QRect(-1, 0, 1, 1), -567,
+        {.shape = Shape::Flat, .baseHeight = 68, .beaches = false});
+    for (int z = 0; z < 128; ++z) {
+        for (int x = 0; x < 128; ++x) {
+            auto &cell = world.at({x - 128, z});
+            cell.height = 74;
+            cell.terrain = Terrain::Stone;
+            cell.resourceLevel = 15;
+            if (z >= 18 && z < 36 && x >= 12 && x < 31 && (x != 20 || z != 24)) { cell.terrain = Terrain::Grass; }
+            if (z >= 45 && z < 53 && x >= 45 && x < 57) {
+                cell.biome = Biome::Badlands;
+                cell.biomeExplicit = true;
+            }
+            if (z >= 31 && z < 39 && x >= 70 && x < 83) { cell.resourceLevel = (x + z) % 12; }
+            if (z >= 62 && z < 69 && x >= 50 && x < 71) { cell.annotation = 4; }
+            if (z >= 80 && z < 90 && x >= 30 && x < 43) { cell.height = (x + z) % 4 == 0 ? 57 : 58; }
+        }
+    }
+    world.at({-93, 83}).height = 59;
+    document.replace(world);
+    Brush brush{.tool = Tool::Paint, .strength = 60, .terrain = Terrain::Sandstone, .fillMode = FillMode::Paint};
+    document.applyBrush(brush, {-104, 27});
+    brush.tool = Tool::Biome;
+    brush.biome = Biome::Desert;
+    document.applyBrush(brush, {-78, 48});
+    brush.tool = Tool::Layer;
+    brush.layer = Layer::Resources;
+    document.applyBrush(brush, {-55, 35});
+    brush.layer = Layer::Annotations;
+    document.applyBrush(brush, {-68, 64});
+    const auto prior = document.world().cells;
+    brush.fillMode = FillMode::RaiseAndTheme;
+    document.applyBrush(brush, {-96, 83});
+    if (document.history().count() != 5) { throw std::runtime_error("Each fill should create one undo operation."); }
+    document.history().undo();
+    if (document.world().cells != prior) { throw std::runtime_error("Undo did not restore the raised area and its theme."); }
+    document.history().redo();
+    QByteArray bytes;
+    QDataStream out(&bytes, QIODevice::WriteOnly);
+    for (const auto &cell : document.world().cells) {
+        out << cell.rawHeight() << terrainOrdinal(cell.terrain)
+            << quint8(cell.biomeExplicit ? JavaBiomeIds[int(cell.biome)] : 255) << cell.resourceLevel << cell.annotation;
+    }
+    return bytes;
+}
+
 QByteArray sculptSnapshot(bool mountains) {
     auto world = generateUpstreamTerrain("Parity", QRect(-1, 0, 1, 1), -567,
         {.shape = Shape::Flat, .baseHeight = 68, .beaches = false});
@@ -460,6 +510,8 @@ int main(int argc, char **argv) {
           fluidBrushesSnapshot(), 3);
     check("river-brush.bin", "f50f85fd4230aeb4ce03b55066fd0704739858ccf256000f2db4cea0a0ea2adf",
           riverSnapshot(), 8);
+    check("paint-fill.bin", "978d453ba85a68e31b001e1f358f8d35113756ed3221adb9d6bcf29b5236263c",
+          paintFillSnapshot(), 8);
     check("brush-shapes.bin", "9419b45bd94ebc2e4a9e6e65a04cbdb7f78b78009fd6bc40177065f16b144ca0",
           sculptSnapshot(false), 4);
     check("mountain-pyramids.bin", "b295c3faf2aaaba8e8199a5a9874f5d05cb78ed88387de0aa0fd072a5e240a96",
@@ -473,6 +525,6 @@ int main(int argc, char **argv) {
     check("selected-terrain.bin", "41be802bd3f2df370cd4f6c1fd504465e41bac8ba205c5d3266c539d2a05e119",
           selectionSnapshot(argc > 1 ? QDir(QString::fromLocal8Bit(argv[1])).filePath("selected-terrain.world") : QString()), 5);
     check("copied-selection.bin", "ba140588f850faf36bc055b3cfbee927d6fe1d2cd879760874be5e7c38b66a4f", selectionSnapshot({}, true), 11);
-    if (!failures) { std::cout << "Seven terrain fixtures and twelve brush and selection fixtures match Java byte for byte.\n"; }
+    if (!failures) { std::cout << "Seven terrain fixtures and thirteen brush and selection fixtures match Java byte for byte.\n"; }
     return failures ? 1 : 0;
 }

@@ -37,6 +37,7 @@ private slots:
     void dropMixedLayerPresets();
     void paintAnnotations();
     void placeText();
+    void paintConnectedFill();
 };
 
 void DesktopChecks::paintUndoAndOpenMcp() {
@@ -80,6 +81,39 @@ void DesktopChecks::paintUndoAndOpenMcp() {
     QVERIFY(click("MCP"));
     auto *connection = editor.findChild<wp::McpWindow *>();
     QVERIFY(connection && connection->isVisible());
+}
+
+void DesktopChecks::paintConnectedFill() {
+    using namespace wp;
+    Editor editor;
+    editor.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&editor));
+    auto *canvas = editor.findChild<Canvas *>();
+    auto *document = editor.findChild<Document *>();
+    auto *paintMode = editor.findChild<QComboBox *>("PaintMode");
+    QVERIFY(canvas && document && paintMode);
+    QVERIFY(!paintMode->isVisible());
+    auto world = generate("Fill area", QRect(0, 0, 80, 80), 123, 62, Landscape::Flat);
+    for (auto &cell : world.cells) { cell.terrain = Terrain::Stone; }
+    for (int z = 29; z <= 49; ++z) {
+        for (int x = 29; x <= 49; ++x) { world.at({x, z}).terrain = Terrain::Grass; }
+    }
+    const auto original = world.cells;
+    document->replace(std::move(world));
+    canvas->fitWorld();
+    canvas->setFocus();
+    QTest::keyClick(canvas, Qt::Key_B);
+    QCOMPARE(canvas->brush().tool, Tool::Paint);
+    QVERIFY(paintMode->isVisible());
+    paintMode->setCurrentIndex(paintMode->findText("Fill connected area"));
+    canvas->brush().terrain = Terrain::Sandstone;
+    QTest::mouseClick(canvas, Qt::LeftButton, Qt::NoModifier, canvas->rect().center());
+    QCOMPARE(document->world().at({29, 29}).terrain, Terrain::Sandstone);
+    QCOMPARE(document->world().at({49, 49}).terrain, Terrain::Sandstone);
+    QCOMPARE(document->world().at({28, 29}).terrain, Terrain::Stone);
+    QCOMPARE(document->history().count(), 1);
+    document->history().undo();
+    QVERIFY(document->world().cells == original);
 }
 
 void DesktopChecks::referenceImage() {

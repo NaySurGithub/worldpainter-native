@@ -40,6 +40,7 @@ inline int javaHeightFilterLevel(int height, int start, int fullStart, int fullE
     return 15;
 }
 
+TerrainTheme javaFactoryTheme(const java::Object &factory, const World &world);
 bool fillJavaTileFactory(const java::Object &factory, DimensionKey key, World &world, QRect retained);
 TerrainMaterial readJavaMaterial(const java::Object &material);
 void writeJavaProject(const Project &project, const QString &path, std::optional<qint64> clockMillis = std::nullopt);

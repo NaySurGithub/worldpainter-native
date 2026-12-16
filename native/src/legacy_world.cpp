@@ -693,6 +693,13 @@ static LegacyImport decode(const Surface &surface) {
     return result;
 }
 
+TerrainTheme legacyFactoryTheme(QByteArrayView source, DimensionKey key, const World &world) {
+    const auto stream = java::read(nbt::unzip(source, 512 * 1024 * 1024));
+    const auto *dimension = findDimensions(*findWorld(stream)).value(key);
+    const auto *factory = dimension ? dimension->get("tileFactory") : nullptr;
+    return factory && factory->is("org.pepsoft.worldpainter.HeightMapTileFactory") ? javaFactoryTheme(*factory, world) : TerrainTheme{};
+}
+
 bool fillLegacyFactoryTerrain(QByteArrayView source, DimensionKey key, World &world, QRect retained) {
     const auto stream = java::read(nbt::unzip(source, 512 * 1024 * 1024));
     const auto *dimension = findDimensions(*findWorld(stream)).value(key);

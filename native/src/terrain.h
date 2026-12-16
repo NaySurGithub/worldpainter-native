@@ -15,6 +15,7 @@
 #include <QVector>
 #include <compare>
 #include <limits>
+#include <functional>
 #include <optional>
 #include <unordered_map>
 #include <variant>
@@ -46,6 +47,7 @@ enum class BrushShape {
     Soft, Hard, Square, LinearCircle, LinearSquare, SineSquare, PlateauCircle, PlateauSquare,
     SpikeCircle, SpikeSquare, DomeCircle, DomeSquare, Count
 };
+enum class FillMode { Brush, Paint, Raise, RaiseAndPaint, RaiseAndTheme };
 enum class FlattenMode { Both, RaiseOnly, LowerOnly };
 enum class SelectionFilter { Anywhere, Inside, Outside };
 enum class Landscape { Archipelago, Mountains, Hills, Flat };
@@ -80,6 +82,8 @@ struct Cell {
     bool operator==(const Cell &) const = default;
 };
 
+using TerrainTheme = std::function<void(QPoint, Cell &)>;
+
 struct Brush {
     Tool tool = Tool::Raise;
     BrushShape shape = BrushShape::Soft;
@@ -103,6 +107,7 @@ struct Brush {
     QString groundCover;
     QString undergroundPockets;
     quint8 annotation = 14;
+    FillMode fillMode = FillMode::Brush;
 };
 
 struct ResourceDeposit {
@@ -435,6 +440,8 @@ private:
     float filterStrength(QPoint point, float strength) const;
     void flood(QPoint point);
     void paintRiver(QPoint point);
+    void fillArea(QPoint point);
+    void paintPixel(QPoint point, Cell &cell, const Brush &paint, bool erase, QRect &dirty);
     void erode(QPoint point);
     void raisePyramid(QPoint point, bool rotated);
     void changeCell(QPoint point, const Cell &next, QRect &dirty);
