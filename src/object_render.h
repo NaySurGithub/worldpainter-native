@@ -26,6 +26,10 @@ struct ObjectBlock {
     bool moddedName = false;
     // The snowy property: 0 when the block has none, 1 when false, 2 when true.
     quint8 snowy = 0;
+    // grass_block, mycelium, farmland, dirt_path or grass_path: turns to dirt when covered.
+    bool coveredToDirt = false;
+    // warped or crimson nylium: turns to netherrack under an opaque block.
+    bool nylium = false;
     // Cached by the plant post-processing: whether a support rule applies to this block (-1 until known).
     mutable qint8 plantRule = -1;
     bool modded() const { return moddedName; }

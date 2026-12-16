@@ -191,7 +191,28 @@ Tag blockState(Block block, bool referenceFormat) {
 
 class BlockCatalog {
 public:
+    // Remembers each material's block: the first match never changes because the catalog only grows.
     Block add(const TerrainMaterial &material) {
+        QString key = material.id;
+        key += QChar(0);
+        key += QString::number(material.blockType);
+        key += QChar(1);
+        key += QString::number(material.blockData);
+        for (auto it = material.properties.cbegin(); it != material.properties.cend(); ++it) {
+            key += QChar(2);
+            key += it.key();
+            key += QChar(3);
+            key += it.value();
+        }
+        const auto known = added_.constFind(key);
+        if (known != added_.cend()) { return *known; }
+        const auto block = addUncached(material);
+        added_.insert(key, block);
+        return block;
+    }
+
+private:
+    Block addUncached(const TerrainMaterial &material) {
         for (int i = 0; i < int(Block::Count); ++i) {
             if (material.id != id(blocks[i])) { continue; }
             const auto state = blockState(Block(i), true);
@@ -209,6 +230,7 @@ public:
         return block;
     }
 
+public:
     // Java's flowing water and lava (block IDs 8 and 10), kept apart from the still blocks like WorldPainter does.
     Block addFlowing(bool water) {
         const TerrainMaterial material{.id = water ? "minecraft:water" : "minecraft:lava", .properties = {{"level", "0"}},
@@ -273,6 +295,7 @@ public:
 private:
     struct Entry { TerrainMaterial material; TerrainMaterialInfo info; };
     std::vector<Entry> entries_;
+    QHash<QString, Block> added_;
 };
 
 Tag starterChest(QPoint point, int height, bool referenceFormat, Edition edition = Edition::Java12111) {

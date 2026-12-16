@@ -38,6 +38,9 @@ ObjectBlock describeBlock(const TerrainMaterial &material) {
     block.moddedName = !material.id.startsWith(u"minecraft:");
     const auto snowy = material.properties.constFind(QStringLiteral("snowy"));
     block.snowy = snowy == material.properties.cend() ? 0 : *snowy == u"true" ? 2 : 1;
+    block.coveredToDirt = block.named(u"minecraft:grass_block") || block.named(u"minecraft:mycelium") || block.named(u"minecraft:farmland") ||
+                          block.named(u"minecraft:dirt_path") || block.named(u"minecraft:grass_path");
+    block.nylium = block.named(u"minecraft:warped_nylium") || block.named(u"minecraft:crimson_nylium");
     return block;
 }
 

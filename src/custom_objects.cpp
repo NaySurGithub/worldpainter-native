@@ -1256,39 +1256,45 @@ void postProcessObjects(ObjectWorld &world, int x1, int x2, int y1, int y2, int 
     const int worldMin = world.minHeight(), worldMax = world.maxHeight() - 1;
     const auto dirt = resolveTerrainMaterial("minecraft:dirt", {});
     const auto netherrack = resolveTerrainMaterial("minecraft:netherrack", {});
+    static const auto air = describeBlock(resolveTerrainMaterial("minecraft:air", {}));
     for (int x = x1; x <= x2; ++x) {
         for (int y = y1; y <= y2; ++y) {
             const int top = std::min({world.highestNonAirBlock(x, y), worldMax, maxZ});
             if (top == std::numeric_limits<int>::min()) { continue; }
             const int bottom = std::max(minZ, worldMin);
-            ObjectBlock below = bottom <= worldMin ? describeBlock(resolveTerrainMaterial("minecraft:air", {})) : world.blockAt(x, y, bottom - 1);
+            // Descriptions are referenced, not copied; the store keeps the one this pass creates for persistent leaves.
+            ObjectBlock stores[2];
+            int next = 0;
+            const ObjectBlock *below = bottom <= worldMin ? &air : &world.blockAt(x, y, bottom - 1);
             for (int z = bottom; z <= top; ++z) {
-                auto material = world.blockAt(x, y, z);
+                const ObjectBlock *material = &world.blockAt(x, y, z);
                 if (modern) {
-                    const bool covered = material.containsWater || material.named(u"minecraft:ice") || material.opaque();
-                    if ((below.named(u"minecraft:grass_block") || below.named(u"minecraft:mycelium") || below.named(u"minecraft:farmland") ||
-                         below.named(u"minecraft:dirt_path") || below.named(u"minecraft:grass_path")) && covered) {
+                    if (below->coveredToDirt && (material->containsWater || material->named(u"minecraft:ice") || material->opaque())) {
                         world.setBlock(x, y, z - 1, dirt);
-                    } else if ((below.named(u"minecraft:warped_nylium") || below.named(u"minecraft:crimson_nylium")) && material.opaque()) {
+                    } else if (below->nylium && material->opaque()) {
                         world.setBlock(x, y, z - 1, netherrack);
-                    } else if (material.info.leaf && material.material.properties.value("persistent") != u"true") {
-                        auto persistent = withProperty(material.material, "persistent", "true");
+                    } else if (material->info.leaf && material->material.properties.value("persistent") != u"true") {
+                        auto persistent = withProperty(material->material, "persistent", "true");
                         world.setBlock(x, y, z, persistent);
-                        material = describeBlock(persistent);
+                        stores[next] = describeBlock(persistent);
+                        material = &stores[next];
+                        next ^= 1;
                     }
                 } else {
-                    const int type = material.material.blockType, under = below.material.blockType;
+                    const int type = material->material.blockType, under = below->material.blockType;
                     if ((under == 2 || under == 110 || under == 60) &&
-                        (type == 8 || type == 9 || type == 79 || (type >= 0 && material.info.opacity == 15))) {
+                        (type == 8 || type == 9 || type == 79 || (type >= 0 && material->info.opacity == 15))) {
                         world.setBlock(x, y, z - 1, dirt);
                     }
-                    if ((type == 18 || type == 161) && (material.material.blockData & 4) == 0) {
-                        auto persistent = legacyTerrainMaterial(type, material.material.blockData | 4);
+                    if ((type == 18 || type == 161) && (material->material.blockData & 4) == 0) {
+                        auto persistent = legacyTerrainMaterial(type, material->material.blockData | 4);
                         world.setBlock(x, y, z, persistent);
-                        material = describeBlock(persistent);
+                        stores[next] = describeBlock(persistent);
+                        material = &stores[next];
+                        next ^= 1;
                     }
                 }
-                below = std::move(material);
+                below = material;
             }
         }
     }

@@ -520,8 +520,7 @@ void removeUnsupportedPlants(ObjectWorld &world, int x1, int x2, int y1, int y2,
                 const auto &above = *abovePointer;
                 // Covered grass, mycelium and farmland become dirt.
                 if (modern) {
-                    if (namedOneOf(below, {u"minecraft:grass_block", u"minecraft:mycelium", u"minecraft:farmland", u"minecraft:dirt_path",
-                                           u"minecraft:grass_path"}) &&
+                    if (below.coveredToDirt &&
                         ((*materialPointer).containsWater || ((*materialPointer).named(u"minecraft:ice") && (*materialPointer).material.properties.isEmpty()) ||
                          (*materialPointer).opaque())) {
                         const TerrainMaterial dirt{"minecraft:dirt", {}, 3, 0};
@@ -546,9 +545,7 @@ void removeUnsupportedPlants(ObjectWorld &world, int x1, int x2, int y1, int y2,
                     }
                 }
                 if (modern) {
-                    if (namedOneOf(below, {u"minecraft:warped_nylium", u"minecraft:crimson_nylium"}) && (*materialPointer).opaque() &&
-                        !(namedOneOf(below, {u"minecraft:grass_block", u"minecraft:mycelium", u"minecraft:farmland", u"minecraft:dirt_path",
-                                             u"minecraft:grass_path"}))) {
+                    if (below.nylium && (*materialPointer).opaque() && !below.coveredToDirt) {
                         const TerrainMaterial netherrack{"minecraft:netherrack", {}, 87, 0};
                         world.setBlock(x, y, z - 1, netherrack);
                         replaceBelow(describeBlock(netherrack));
