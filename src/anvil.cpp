@@ -1,3 +1,8 @@
+#include <exception>
+#include <mutex>
+#include <atomic>
+#include <thread>
+#include <QElapsedTimer>
 #include <functional>
 #include <list>
 #include <cstdio>
@@ -1674,16 +1679,16 @@ public:
     CacheObjectWorld(RenderCache &chunks, BlockCatalog &catalog, int minHeight, int maxHeight, bool nameBased)
         : chunks_(chunks), catalog_(catalog), minHeight_(minHeight), maxHeight_(maxHeight), nameBased_(nameBased) {}
 
-    ObjectBlock blockAt(int x, int y, int z) override { return describe(wp::blockAt(chunks_, x, y, z)); }
+    const ObjectBlock &blockAt(int x, int y, int z) override { return describe(block(x, y, z)); }
 
     void setBlock(int x, int y, int z, const TerrainMaterial &material) override {
-        if (auto *block = blockForEditing(chunks_, x, y, z)) { *block = catalog_.add(material); }
+        if (auto *at = blockForEditing(x, y, z)) { *at = catalog_.add(material); }
     }
 
     int highestNonAirBlock(int x, int y) override {
-        const auto found = chunks_.find({floorDiv(x, ChunkSize), floorDiv(y, ChunkSize)});
-        if (found == chunks_.end() || found->second.blocks.empty()) { return std::numeric_limits<int>::min(); }
-        const auto &chunk = found->second;
+        const auto *found = chunkAt(x >> 4, y >> 4);
+        if (!found || found->blocks.empty()) { return std::numeric_limits<int>::min(); }
+        const auto &chunk = *found;
         const int column = (y & 15) * ChunkSize + (x & 15);
         for (int section = int(chunk.blocks.size()) - 1; section >= 0; --section) {
             for (int level = ChunkSize - 1; level >= 0; --level) {
@@ -1706,7 +1711,38 @@ public:
     }
 
 private:
+    // The last chunk looked up, like Java's CachingMinecraftWorld.cachedChunk; chunks are never removed from the cache
+    // while this world exists.
+    RenderedChunk *chunkAt(int chunkX, int chunkZ) {
+        if (chunkX != cachedX_ || chunkZ != cachedZ_ || !cachedValid_) {
+            const auto found = chunks_.find({chunkX, chunkZ});
+            cachedChunk_ = found == chunks_.end() ? nullptr : &found->second;
+            cachedX_ = chunkX;
+            cachedZ_ = chunkZ;
+            cachedValid_ = true;
+        }
+        return cachedChunk_;
+    }
+    Block *blockForEditing(int x, int y, int z) {
+        auto *chunk = chunkAt(x >> 4, y >> 4);
+        if (!chunk) { return nullptr; }
+        const int section = (z >> 4) - chunk->firstSection;
+        if (section < 0 || section >= int(chunk->blocks.size())) { return nullptr; }
+        return &chunk->blocks[section][(z & 15) * ChunkColumns + (y & 15) * ChunkSize + (x & 15)];
+    }
+    Block block(int x, int y, int z) {
+        const auto *at = blockForEditing(x, y, z);
+        return at ? *at : Block::Air;
+    }
     const ObjectBlock &describe(Block block) {
+        const auto index = std::size_t(block);
+        if (index < fastDescribed_.size() && fastDescribed_[index]) { return *fastDescribed_[index]; }
+        const auto &result = describeSlow(block);
+        if (index >= fastDescribed_.size()) { fastDescribed_.resize(index + 1, nullptr); }
+        fastDescribed_[index] = &result;
+        return result;
+    }
+    const ObjectBlock &describeSlow(Block block) {
         auto found = described_.find(block);
         if (found != described_.end()) { return found->second; }
         TerrainMaterial material;
@@ -1737,6 +1773,10 @@ private:
     int minHeight_, maxHeight_;
     bool nameBased_;
     std::map<Block, ObjectBlock> described_;
+    std::vector<const ObjectBlock *> fastDescribed_;
+    RenderedChunk *cachedChunk_ = nullptr;
+    int cachedX_ = 0, cachedZ_ = 0;
+    bool cachedValid_ = false;
 };
 
 // org.pepsoft.minecraft.RegionFile, for writing chunks into an existing region file: rewrites in place when the sector
@@ -1899,7 +1939,7 @@ public:
         : CacheObjectWorld(retained, catalog, minHeight, maxHeight, nameBased), retained_(retained), written_(written),
           save_(std::move(save)) {}
 
-    ObjectBlock blockAt(int x, int y, int z) override {
+    const ObjectBlock &blockAt(int x, int y, int z) override {
         chunk(floorDiv(x, ChunkSize), floorDiv(y, ChunkSize));
         return CacheObjectWorld::blockAt(x, y, z);
     }
@@ -3067,9 +3107,9 @@ void mergeCeiling(RenderedChunk &ground, const RenderedChunk &ceiling, const Wor
     }
 }
 
-QByteArray chunkData(RenderedChunk &chunk, int chunkX, int chunkZ, qint64 now, const ExportSettings &settings, const BlockCatalog &catalog,
-                     const ChunkLight &lighting = {}, std::vector<int> *writtenSections = nullptr) {
-    if (chunk.blocks.empty()) { return {}; }
+// Covered grass becomes dirt and grass under snow becomes snowy, like WorldPainter's post-processing. Only reads and
+// writes the chunk itself, and does nothing the second time.
+void finishGrass(RenderedChunk &chunk, const BlockCatalog &catalog) {
     for (int section = 0; section < int(chunk.blocks.size()); ++section) {
         for (int i = 0; i < int(chunk.blocks[section].size()); ++i) {
             auto &block = chunk.blocks[section][i];
@@ -3086,6 +3126,41 @@ QByteArray chunkData(RenderedChunk &chunk, int chunkX, int chunkZ, qint64 now, c
             }
         }
     }
+}
+
+// Runs work(0) .. work(count - 1) on all cores.
+template <class Work>
+void parallelFor(int count, Work &&work) {
+    const int threads = std::max(1, std::min(count, int(std::thread::hardware_concurrency())));
+    if (threads <= 1) {
+        for (int i = 0; i < count; ++i) { work(i); }
+        return;
+    }
+    std::atomic<int> next{0};
+    std::exception_ptr failure;
+    std::mutex failureLock;
+    std::vector<std::thread> pool;
+    pool.reserve(threads);
+    for (int t = 0; t < threads; ++t) {
+        pool.emplace_back([&] {
+            for (int i = next++; i < count; i = next++) {
+                try {
+                    work(i);
+                } catch (...) {
+                    std::lock_guard guard(failureLock);
+                    if (!failure) { failure = std::current_exception(); }
+                }
+            }
+        });
+    }
+    for (auto &thread : pool) { thread.join(); }
+    if (failure) { std::rethrow_exception(failure); }
+}
+
+QByteArray chunkData(RenderedChunk &chunk, int chunkX, int chunkZ, qint64 now, const ExportSettings &settings, const BlockCatalog &catalog,
+                     const ChunkLight &lighting = {}, std::vector<int> *writtenSections = nullptr) {
+    if (chunk.blocks.empty()) { return {}; }
+    finishGrass(chunk, catalog);
     // Chunks that a fixup may read back keep their entities and ticks, so copy rather than move them.
     auto blockEntities = chunk.blockEntities;
     if (chunk.reread) {
@@ -4135,6 +4210,16 @@ static void exportDimension(const World &world, const World *ceiling, const QDir
             it = done ? retained.erase(it) : std::next(it);
         }
     };
+    const bool profiling = qEnvironmentVariableIsSet("WP_PROFILE");
+    std::map<QString, qint64> phaseNanos;
+    QElapsedTimer phaseTimer;
+    const auto phase = [&](const char *name) {
+        if (!profiling) { return; }
+        static QString current;
+        if (!current.isEmpty()) { phaseNanos[current] += phaseTimer.nsecsElapsed(); }
+        current = QString::fromLatin1(name);
+        phaseTimer.restart();
+    };
     for (const auto [rz, rx] : regions) {
         std::vector<ObjectPlacementFixup> regionFixups;
         const auto extension = settings.edition == Edition::McRegion ? "mcr" : "mca";
@@ -4157,6 +4242,7 @@ static void exportDimension(const World &world, const World *ceiling, const QDir
             }
             return it->second;
         };
+        phase("render");
         if (cacheRegion) {
             // Java's first pass creates chunks column by column (X outer); surface kelp draws from the shared plant random.
             for (int x = minX - 1; x <= maxX + 1; ++x) {
@@ -4167,6 +4253,7 @@ static void exportDimension(const World &world, const World *ceiling, const QDir
             const int maxY = key == Overworld || oldHeight ? lastBuildHeight(settings.edition) : 255;
             const QRect core(rx * 512, rz * 512, 512, 512);
             const auto area = core.adjusted(-16, -16, 16, 16);
+            phase("caves");
             TunnelCuts cuts;
             if (tunnels) { carveTunnels(cache, world, pattern, core, minY, maxY, caves, decorateTunnels ? &cuts : nullptr); }
             if (decorateCaverns) { decorateCaveLayer(cache, world, pattern, area, Layer::Caverns, caverns, settings.edition, minY, maxY, dripstoneBlocks, lushBlocks, plantVariants); }
@@ -4177,6 +4264,7 @@ static void exportDimension(const World &world, const World *ceiling, const QDir
                 const CaveDecoration decoration(world, pattern, caves, settings.edition, minY, maxY, dripstoneBlocks, lushBlocks, plantVariants);
                 for (const auto &[y, z, x] : cuts) { decorateCaveBlock(cache, x, z, y, decoration, random); }
             }
+            phase("layers");
             if (!featureLayers.empty()) {
                 const int maxHeight = (key == Overworld || oldHeight ? lastBuildHeight(settings.edition) : 255) + 1;
                 CacheObjectWorld target(cache, catalog, minY, maxHeight, settings.edition != Edition::Java112 && settings.edition != Edition::McRegion);
@@ -4191,7 +4279,9 @@ static void exportDimension(const World &world, const World *ceiling, const QDir
                     }
                 }
             }
+            phase("frost+annotations");
             for (auto &[position, chunk] : cache) { addFeatures(chunk, position.first, position.second); }
+            phase("postprocess");
             {
                 const int maxHeight = (key == Overworld || oldHeight ? lastBuildHeight(settings.edition) : 255) + 1;
                 CacheObjectWorld target(cache, catalog, minY, maxHeight, settings.edition != Edition::Java112 && settings.edition != Edition::McRegion);
@@ -4200,10 +4290,12 @@ static void exportDimension(const World &world, const World *ceiling, const QDir
                 }
                 removeUnsupportedPlants(target, minX * ChunkSize, maxX * ChunkSize + 15, minZ * ChunkSize, maxZ * ChunkSize + 15);
             }
+            phase("fluids");
             if (lush) { validateCavePlants(cache, core, *lush, catalog); }
             if (legacyFlow) { flowLegacyFluids(cache, QRect(QPoint(minX, minZ), QPoint(maxX, maxZ)), catalog); }
             if (fluids) { scheduleFluidUpdates(cache, QRect(QPoint(minX, minZ), QPoint(maxX, maxZ)), fluidRandom, catalog); }
         }
+        phase("write");
         std::optional<LightVolume> regionLighting;
         if (light && settings.edition == Edition::McRegion) {
             const QRect envelope(QPoint(minX - 1, minZ - 1), QPoint(maxX + 1, maxZ + 1));
@@ -4211,23 +4303,45 @@ static void exportDimension(const World &world, const World *ceiling, const QDir
         }
         const int inner = xMajor ? maxZ - minZ + 1 : maxX - minX + 1;
         const int outer = xMajor ? maxX - minX + 1 : maxZ - minZ + 1;
+        // Lighting, NBT and compression of every chunk run in parallel; the chunks are then written in Java's order.
+        std::vector<std::pair<int, int>> writeOrder;
+        for (int i = 0; i < outer; ++i) {
+            for (int j = 0; j < inner; ++j) { writeOrder.emplace_back(minX + (xMajor ? i : j), minZ + (xMajor ? j : i)); }
+        }
+        std::vector<QByteArray> chunkBytes(writeOrder.size());
+        std::vector<std::vector<int>> chunkSections(writeOrder.size());
+        if (cacheRegion) {
+            for (const auto &[x, z] : writeOrder) { render(x, z); }
+            std::vector<RenderedChunk *> targets;
+            for (const auto &[x, z] : writeOrder) { targets.push_back(&cache.at({x, z})); }
+            parallelFor(int(targets.size()), [&](int i) { if (!targets[i]->blocks.empty()) { finishGrass(*targets[i], catalog); } });
+            static const RenderedChunk missing;
+            const auto lookup = [&](int x, int z) -> const RenderedChunk & {
+                const auto found = cache.find({x, z});
+                return found == cache.end() ? missing : found->second;
+            };
+            parallelFor(int(writeOrder.size()), [&](int i) {
+                const auto [x, z] = writeOrder[i];
+                auto &center = *targets[i];
+                if (light) {
+                    if (center.blocks.empty()) { return; }
+                    const auto lighting = regionLighting ? regionLighting->forChunk(x, z)
+                        : LightVolume(QRect(x - 1, z - 1, 3, 3), int(center.blocks.size()), settings.edition, catalog, lookup).forChunk(x, z);
+                    chunkBytes[i] = chunkData(center, x, z, now, settings, catalog, lighting, &chunkSections[i]);
+                } else {
+                    chunkBytes[i] = chunkData(center, x, z, now, settings, catalog, {}, &chunkSections[i]);
+                }
+            });
+        }
         for (int i = 0; i < outer; ++i) {
             for (int j = 0; j < inner; ++j) {
                 const int x = minX + (xMajor ? i : j), z = minZ + (xMajor ? j : i);
                 report(progress, 99 * done / count);
                 if (cacheRegion) {
-                    auto &center = render(x, z);
-                    std::vector<int> sections;
-                    QByteArray data;
-                    if (light) {
-                        if (!center.blocks.empty()) {
-                            const auto lighting = regionLighting ? regionLighting->forChunk(x, z)
-                                : LightVolume(QRect(x - 1, z - 1, 3, 3), int(center.blocks.size()), settings.edition, catalog, render).forChunk(x, z);
-                            data = chunkData(center, x, z, now, settings, catalog, lighting, &sections);
-                        }
-                    } else {
-                        data = chunkData(center, x, z, now, settings, catalog, {}, &sections);
-                    }
+                    const int index = i * inner + j;
+                    auto &center = cache.at({x, z});
+                    auto &sections = chunkSections[index];
+                    const auto &data = chunkBytes[index];
                     region.add(x, z, data);
                     if (objectFixups && !data.isEmpty()) {
                         written.insert({x, z});
@@ -4247,6 +4361,7 @@ static void exportDimension(const World &world, const World *ceiling, const QDir
             }
         }
         region.finish();
+        phase("fixups");
         if (objectFixups) {
             if (!regionFixups.empty()) { pendingFixups[QPoint(rx, rz)] = std::move(regionFixups); }
             exportedRegions.insert({rz, rx});
@@ -4258,6 +4373,8 @@ static void exportDimension(const World &world, const World *ceiling, const QDir
         for (const auto &[region, fixups] : pendingFixups.ordered()) { batches.emplace_back(region, fixups); }
         performFixups(batches);
     }
+    phase("end");
+    for (const auto &[name, nanos] : phaseNanos) { std::fprintf(stderr, "phase %-20s %8.3f s\n", qPrintable(name), nanos / 1e9); }
 }
 
 void exportAnvil(const World &world, const QString &destination, const ExportSettings &settings, const Progress &progress) {

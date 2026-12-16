@@ -35,6 +35,9 @@ ObjectBlock describeBlock(const TerrainMaterial &material) {
     ObjectBlock block{material, terrainMaterialInfo(material)};
     block.containsWater = containsWater(material, block.info);
     block.empty = isEmpty(material);
+    block.moddedName = !material.id.startsWith(u"minecraft:");
+    const auto snowy = material.properties.constFind(QStringLiteral("snowy"));
+    block.snowy = snowy == material.properties.cend() ? 0 : *snowy == u"true" ? 2 : 1;
     return block;
 }
 
