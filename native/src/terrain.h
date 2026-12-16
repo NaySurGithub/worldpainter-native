@@ -22,7 +22,10 @@ inline constexpr int MinExtent = 16;
 inline constexpr int MaxExtent = 4096;
 
 enum class Terrain : quint8 { Grass, Sand, Stone, Dirt, Gravel, Snow, Terracotta, Deepslate, Mud, Beach, CoarseDirt, StoneMix, Netherrack, EndStone, Sandstone, Count };
-enum class Biome : quint8 { Plains, Forest, Desert, Ocean, SnowyPlains, Taiga, Badlands, Jungle, Swamp, NetherWastes, TheEnd, Count };
+enum class Biome : quint8 {
+    Plains, Forest, Desert, Ocean, SnowyPlains, Taiga, Badlands, Jungle, Swamp, NetherWastes, TheEnd,
+    River, FrozenOcean, FrozenRiver, DeepOcean, SnowyTaiga, Count
+};
 enum class Layer : quint16 {
     Trees = 1, Snow = 2, Frost = 4, Sand = 8, Void = 16, Lava = 32, Resources = 64, Caverns = 128, Chasms = 256, Caves = 512
 };
@@ -46,6 +49,7 @@ struct Cell {
     quint8 chasmLevel = 0;
     quint8 caveLevel = 0;
     bool hasHiddenHeightSample = false;
+    bool biomeExplicit = false;
     static constexpr qint32 NoRawOverride = std::numeric_limits<qint32>::max();
     qint32 rawHeightOverride = NoRawOverride;
     qint32 rawHeight() const;
@@ -100,6 +104,14 @@ struct CaveLayerSettings {
     bool operator==(const CaveLayerSettings &) const = default;
 };
 
+struct FrostSettings {
+    enum class Mode : quint8 { Flat, Random, Smooth, SmoothEverywhere };
+    Mode mode = Mode::Smooth;
+    bool everywhere = false;
+    bool underTrees = true;
+    bool operator==(const FrostSettings &) const = default;
+};
+
 struct World {
     QString name;
     qint64 seed = 0;
@@ -114,6 +126,7 @@ struct World {
     std::optional<CaveLayerSettings> caveSettings;
     std::optional<int> ceilingHeight;
     std::optional<float> flatFactoryHeight;
+    std::optional<FrostSettings> frostSettings;
 
     qsizetype index(QPoint point) const;
     const Cell &at(QPoint point) const;

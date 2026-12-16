@@ -116,6 +116,7 @@ World generateFromHeightSamples(QString name, QSize imageSize, std::span<const d
     const TileFactorySettings theme{.shape = TileFactorySettings::Shape::Noise, .baseHeight = settings.waterLevel - 4,
         .waterLevel = settings.waterLevel, .beaches = settings.naturalTerrain};
     auto world = generateUpstreamTerrain(std::move(name), tiles, settings.seed, theme);
+    if (settings.imageHigh < MaxY + 1) { world.frostSettings = FrostSettings{.mode = FrostSettings::Mode::Flat}; }
     world.spawn = image.topLeft() + QPoint(image.width() / 2, image.height() / 2);
     const PerlinNoise noise(settings.seed);
     JavaRandom frostRandom(0);

@@ -69,15 +69,16 @@ enum class Block : quint8 {
     Air, Grass, Sand, Stone, Dirt, Gravel, SnowBlock, Terracotta, Deepslate, Mud, Bedrock, Water, Lava, Snow,
     Ice, OakLog, OakLeaves, CoarseDirt, Chest, Netherrack, EndStone, Sandstone, GoldOre, IronOre, CoalOre, LapisOre, DiamondOre, RedstoneOre, EmeraldOre,
     CopperOre, NetherGoldOre, NetherQuartzOre, AncientDebris, DeepGoldOre, DeepIronOre, DeepCoalOre, DeepLapisOre,
-    DeepDiamondOre, DeepRedstoneOre, DeepEmeraldOre, DeepCopperOre, Glass, Count
+    DeepDiamondOre, DeepRedstoneOre, DeepEmeraldOre, DeepCopperOre, Glass, Snow2, Snow3, Snow4, Snow5, Snow6, Snow7, Snow8, Count
 };
 constexpr const char *blocks[]{"air", "grass_block", "sand", "stone", "dirt", "gravel", "snow_block",
     "terracotta", "deepslate", "mud", "bedrock", "water", "lava", "snow", "ice", "oak_log", "oak_leaves", "coarse_dirt", "chest", "netherrack", "end_stone", "sandstone", "gold_ore", "iron_ore", "coal_ore", "lapis_ore", "diamond_ore",
     "redstone_ore", "emerald_ore", "copper_ore", "nether_gold_ore", "nether_quartz_ore", "ancient_debris",
     "deepslate_gold_ore", "deepslate_iron_ore", "deepslate_coal_ore", "deepslate_lapis_ore", "deepslate_diamond_ore",
-    "deepslate_redstone_ore", "deepslate_emerald_ore", "deepslate_copper_ore", "glass"};
+    "deepslate_redstone_ore", "deepslate_emerald_ore", "deepslate_copper_ore", "glass",
+    "snow", "snow", "snow", "snow", "snow", "snow", "snow"};
 constexpr const char *biomes[]{"plains", "forest", "desert", "ocean", "snowy_plains", "taiga", "badlands", "jungle",
-    "swamp", "nether_wastes", "the_end"};
+    "swamp", "nether_wastes", "the_end", "river", "frozen_ocean", "frozen_river", "deep_ocean", "snowy_taiga"};
 
 QString regionPath(DimensionKey key, bool separated) {
     if (separated) {
@@ -103,13 +104,19 @@ int wrap(int value, int unit) {
 }
 QString id(const char *name) { return QStringLiteral("minecraft:") + QString::fromLatin1(name); }
 
+int snowThickness(Block block) {
+    if (block == Block::Snow) { return 1; }
+    if (block >= Block::Snow2 && block <= Block::Snow8) { return int(block) - int(Block::Snow2) + 2; }
+    return 0;
+}
+
 Tag blockState(Block block, bool referenceFormat) {
     Tag::Compound state{{"Name", string(id(blocks[int(block)]))}};
     if (block == Block::OakLeaves) {
         state["Properties"] = compound({{"distance", string("1")}, {"persistent", string("true")},
                                        {"waterlogged", string("false")}});
-    } else if (block == Block::Snow) {
-        state["Properties"] = compound({{"layers", string("1")}});
+    } else if (const int layers = snowThickness(block)) {
+        state["Properties"] = compound({{"layers", string(QString::number(layers))}});
     } else if (block == Block::RedstoneOre || block == Block::DeepRedstoneOre) {
         state["Properties"] = compound({{"lit", string("false")}});
     } else if (block == Block::Chest) {
@@ -238,10 +245,9 @@ Block columnBlock(const Cell &cell, int ground, int y, const ExportSettings &set
     }
     if (y <= cell.water) {
         if (hasLayer(cell, Layer::Lava)) { return Block::Lava; }
-        if (y == cell.water && hasLayer(cell, Layer::Frost)) { return Block::Ice; }
         return Block::Water;
     }
-    if (y == ground + 1 && (hasLayer(cell, Layer::Snow) || hasLayer(cell, Layer::Frost))) { return Block::Snow; }
+    if (y == ground + 1 && hasLayer(cell, Layer::Snow)) { return Block::Snow; }
     return Block::Air;
 }
 
@@ -356,7 +362,8 @@ LegacyBlock numericBlock(Block block, bool region) {
         {3, 1}, {54, 2}, {87}, {121}, {24}, {14}, {15}, {16}, {21}, {56}, {73}, {129}, {15}, {14}, {153}, {87},
         {14}, {15}, {16}, {21}, {56}, {73}, {129}, {15}, {20}
     };
-    static_assert(std::size(values) == int(Block::Count));
+    static_assert(std::size(values) == int(Block::Snow2));
+    if (block >= Block::Snow2) { return {78, quint8(snowThickness(block) - 1)}; }
     if (region && block == Block::Terracotta) { return {45}; }
     if (region && block == Block::NetherQuartzOre) { return {87}; }
     return values[int(block)];
@@ -370,8 +377,38 @@ void setNibble(QByteArray &values, int index, quint8 value) {
 Tag byteArray(QByteArray values) { return Tag{.type = Type::Bytes, .bytes = std::move(values)}; }
 
 int legacyBiome(Biome biome) {
-    static constexpr int values[]{1, 4, 2, 0, 12, 5, 37, 21, 6, 8, 9};
+    static constexpr int values[]{1, 4, 2, 0, 12, 5, 37, 21, 6, 8, 9, 7, 10, 11, 24, 30};
     return values[int(biome)];
+}
+
+Biome resolvedBiome(const Cell &cell, int ground, DimensionKey key) {
+    if (cell.biomeExplicit) { return cell.biome; }
+    if (key == Nether) { return Biome::NetherWastes; }
+    if (key == End) { return Biome::TheEnd; }
+    const int depth = hasLayer(cell, Layer::Lava) ? 0 : cell.water - ground;
+    if (hasLayer(cell, Layer::Frost)) {
+        if (hasLayer(cell, Layer::Trees)) { return Biome::SnowyTaiga; }
+        if (depth > 0) { return depth <= 5 ? Biome::FrozenRiver : Biome::FrozenOcean; }
+        return Biome::SnowyPlains;
+    }
+    if (depth > 0) { return depth <= 5 ? Biome::River : depth <= 20 ? Biome::Ocean : Biome::DeepOcean; }
+    if (cell.biome == Biome::Plains && hasLayer(cell, Layer::Trees)) { return Biome::Forest; }
+    return cell.biome;
+}
+
+Biome quartBiome(const std::array<Cell, ChunkColumns> &columns, int firstX, int firstZ) {
+    std::array<int, int(Biome::Count)> counts{};
+    for (int x = firstX; x < firstX + 4; ++x) {
+        for (int z = firstZ; z < firstZ + 4; ++z) {
+            const auto biome = columns[z * ChunkSize + x].biome;
+            if (++counts[int(biome)] >= 8) { return biome; }
+        }
+    }
+    auto best = Biome::Plains;
+    for (int i = 0; i < int(Biome::Count); ++i) {
+        if (counts[i] > counts[int(best)] || (counts[i] == counts[int(best)] && legacyBiome(Biome(i)) < legacyBiome(best))) { best = Biome(i); }
+    }
+    return best;
 }
 
 QByteArray legacyChunkData(int x, int z, Edition edition, qint64 now, const std::array<Cell, ChunkColumns> &columns,
@@ -430,7 +467,10 @@ QByteArray legacyChunkData(int x, int z, Edition edition, qint64 now, const std:
             {"InhabitedTime", longInt(0)}, {"xPos", integer(x)}, {"TileEntities", tileEntities}, {"TerrainPopulated", byte(1)}, {"Entities", entities}})}})));
     }
     QVector<qint32> biomes3D(64 * 16);
-    for (int i = 0; i < biomes3D.size(); ++i) { biomes3D[i] = legacyBiome(columns[(i / 4 % 4 * 4 + 2) * 16 + i % 4 * 4 + 2].biome); }
+    for (int i = 0; i < biomes3D.size(); ++i) {
+        const int row = i / 4 % 4 * 4, col = i % 4 * 4;
+        biomes3D[i] = legacyBiome(edition == Edition::Java115 ? columns[(row + 3) * ChunkSize + col + 3].biome : quartBiome(columns, col, row));
+    }
     return zip(write(ordered({{"Level", ordered({
         {"Status", string("full")}, {"isLightOn", byte(1)}, {"zPos", integer(z)}, {"Sections", list(Type::Compound, std::move(sectionTags))},
         {"LastUpdate", longInt(0)}, {"Biomes", intArray(std::move(biomes3D))}, {"InhabitedTime", longInt(0)}, {"xPos", integer(x)},
@@ -499,6 +539,7 @@ struct SectionLight {
 };
 
 int opacity(Block block) {
+    if (snowThickness(block)) { return 0; }
     switch (block) {
         case Block::Ice: return 3;
         case Block::OakLeaves:
@@ -506,7 +547,6 @@ int opacity(Block block) {
         case Block::Air:
         case Block::Chest:
         case Block::Lava:
-        case Block::Snow:
         case Block::Glass: return 0;
         default: return 15;
     }
@@ -637,7 +677,64 @@ Block blockAt(RenderCache &chunks, int x, int z, int y) {
 }
 
 bool solidForFluids(Block block) {
-    return block != Block::Air && block != Block::Water && block != Block::Lava && block != Block::Snow && block != Block::OakLeaves;
+    return block != Block::Air && block != Block::Water && block != Block::Lava && !snowThickness(block) && block != Block::OakLeaves;
+}
+
+void applyFrost(RenderedChunk &chunk, const World &world, int chunkX, int chunkZ, JavaRandom &random) {
+    if (chunk.blocks.empty()) { return; }
+    const auto settings = world.frostSettings.value_or(FrostSettings{});
+    using Mode = FrostSettings::Mode;
+    const int minimum = chunk.firstSection * ChunkSize;
+    const int maximum = minimum + int(chunk.blocks.size()) * ChunkSize - 1;
+    for (int x = 0; x < ChunkSize; ++x) {
+        for (int z = 0; z < ChunkSize; ++z) {
+            const QPoint point(chunkX * ChunkSize + x, chunkZ * ChunkSize + z);
+            const auto &cell = chunk.columns[z * ChunkSize + x];
+            if (!settings.everywhere && !hasLayer(cell, Layer::Frost)) { continue; }
+            const auto at = [&](int y) -> Block & {
+                return chunk.blocks[(y - minimum) / ChunkSize][(y & 15) * ChunkColumns + z * ChunkSize + x];
+            };
+            int leaves = 0;
+            for (int y = maximum - 1; y >= minimum; --y) {
+                auto &block = at(y);
+                auto &above = at(y + 1);
+                if (block == Block::Water) {
+                    block = Block::Ice;
+                    for (int clear = y + 1; clear <= maximum && snowThickness(at(clear)); ++clear) { at(clear) = Block::Air; }
+                    break;
+                }
+                if (block == Block::OakLeaves || block == Block::OakLog) {
+                    if (above == Block::Air) { above = Block::Snow; }
+                    if (++leaves > 1 && !settings.underTrees) { break; }
+                } else if (opacity(block) == 15) {
+                    if (above == Block::Air || snowThickness(above)) {
+                        int layers = 1;
+                        if (settings.mode == Mode::SmoothEverywhere || y == chunk.ground[z * ChunkSize + x]) {
+                            if (settings.mode == Mode::Random) { layers = 1 + random.nextInt(3); }
+                            if (settings.mode == Mode::Smooth || settings.mode == Mode::SmoothEverywhere) {
+                                const auto height = float(cell.rawHeight()) / 256.0f + MinY;
+                                const auto surface = float(std::floor(double(height) + 0.5));
+                                layers = std::clamp(int(std::floor((height + 0.5f - surface) / 0.125f)) + 1, 1, 8);
+                                if (layers > 1 && !settings.everywhere) {
+                                    int neighboringFrost = 0;
+                                    for (int dz = -1; dz <= 1; ++dz) {
+                                        for (int dx = -1; dx <= 1; ++dx) {
+                                            const auto neighbor = point + QPoint(dx, dz);
+                                            neighboringFrost += world.contains(neighbor) && hasLayer(world.at(neighbor), Layer::Frost);
+                                        }
+                                    }
+                                    layers = std::clamp(neighboringFrost - 1, 1, layers);
+                                }
+                            }
+                        }
+                        layers = std::max(layers, snowThickness(above));
+                        above = layers == 1 ? Block::Snow : Block(int(Block::Snow2) + layers - 2);
+                    }
+                    break;
+                }
+            }
+        }
+    }
 }
 
 struct TunnelPoint {
@@ -837,6 +934,7 @@ RenderedChunk renderChunk(const World &world, int chunkX, int chunkZ, const Expo
                 column = world.at(point);
                 ground[z * ChunkSize + x] = int(std::floor(double(column.height) + 0.5));
                 if (oldHeight) { ground[z * ChunkSize + x] = std::clamp(ground[z * ChunkSize + x], minimumY, maximumY); }
+                if (referenceFormat) { column.biome = resolvedBiome(column, ground[z * ChunkSize + x], key); }
                 topDepth[z * ChunkSize + x] = pattern.depth(world, point, ground[z * ChunkSize + x]);
                 hasTerrain = true;
             }
@@ -968,6 +1066,12 @@ QByteArray chunkData(RenderedChunk &chunk, int chunkX, int chunkZ, qint64 now, c
     std::array<int, ColumnCount> floorHeight{};
     Tag::List sections;
     Tag::List postProcessing;
+    std::array<Biome, 64> climates;
+    for (int i = 0; i < 64; ++i) {
+        const int row = i / 4 % 4 * 4, col = i % 4 * 4;
+        climates[i] = referenceFormat ? quartBiome(chunk.columns, col, row) : chunk.columns[(row + 2) * ChunkSize + col + 2].biome;
+    }
+    const bool hasBiomes = std::any_of(climates.begin(), climates.end(), [](Biome biome) { return biome != Biome::Plains; });
     for (int section = firstSection; section < firstSection + int(chunk.blocks.size()); ++section) {
         const auto &states = chunk.blocks[section - firstSection];
         for (int y = 0; y < ChunkSize; ++y) {
@@ -976,19 +1080,15 @@ QByteArray chunkData(RenderedChunk &chunk, int chunkX, int chunkZ, qint64 now, c
                 const auto block = states[y * ColumnCount + column];
                 if (block == Block::Air) { continue; }
                 surfaceHeight[column] = height;
-                if (block == Block::Snow) { continue; }
+                if (snowThickness(block)) { continue; }
                 motionHeight[column] = height;
                 if (block != Block::OakLeaves) { motionNoLeaves[column] = height; }
                 if (block != Block::Water && block != Block::Lava) { floorHeight[column] = height; }
             }
         }
-        std::array<Biome, 64> climates;
-        for (int i = 0; i < 64; ++i) {
-            climates[i] = chunk.columns[(i / 4 % 4 * 4 + 2) * ChunkSize + i % 4 * 4 + 2].biome;
-        }
         const auto *light = lighting.empty() ? nullptr : &lighting[section - firstSection];
         const bool hasBlocks = std::any_of(states.begin(), states.end(), [](Block block) { return block != Block::Air; });
-        if (!referenceFormat || hasBlocks || (light && (!light->sky.isEmpty() || !light->block.isEmpty()))) {
+        if (!referenceFormat || hasBlocks || hasBiomes || (light && (!light->sky.isEmpty() || !light->block.isEmpty()))) {
             auto blocksTag = palette<Block, int(Block::Count)>(states, 4, Type::Compound, referenceFormat && hasBlocks,
                 [referenceFormat](Block block) { return blockState(block, referenceFormat); });
             auto biomeTag = palette<Biome, int(Biome::Count)>(climates, 1, Type::String, referenceFormat,
@@ -1287,16 +1387,21 @@ Biome oldBiome(const Tag &values, QPoint local, int elevation, Biome fallback) {
     else if (values.ints.size() > column) { id = values.ints[column]; }
     else if (values.bytes.size() > column) { id = quint8(values.bytes[column]); }
     switch (id) {
-        case 0: case 7: case 10: case 11: case 24: return Biome::Ocean;
+        case 0: return Biome::Ocean;
         case 1: case 3: return Biome::Plains;
         case 2: case 17: return Biome::Desert;
         case 4: case 18: case 27: case 28: case 29: return Biome::Forest;
-        case 5: case 19: case 30: case 31: case 32: case 33: return Biome::Taiga;
+        case 5: case 19: case 32: case 33: return Biome::Taiga;
         case 6: return Biome::Swamp;
+        case 7: return Biome::River;
         case 8: return Biome::NetherWastes;
         case 9: return Biome::TheEnd;
+        case 10: return Biome::FrozenOcean;
+        case 11: return Biome::FrozenRiver;
         case 12: case 13: return Biome::SnowyPlains;
         case 21: case 22: case 23: return Biome::Jungle;
+        case 24: return Biome::DeepOcean;
+        case 30: case 31: return Biome::SnowyTaiga;
         case 37: case 38: case 39: return Biome::Badlands;
         default: return fallback;
     }
@@ -1419,6 +1524,7 @@ void importChunk(World &world, QPoint origin, const Tag &root, DimensionKey key)
                         continue;
                     }
                     cell.biome = sections.biome(section, y, local, defaultBiome);
+                    cell.biomeExplicit = true;
                     cell.height = start + y;
                     cell.terrain = chooseTerrain(block);
                     groundFound = true;
@@ -1644,10 +1750,14 @@ static void exportDimension(const World &world, const World *ceiling, const QDir
         const bool xMajor = usesWorldPainterCodec(settings);
         const bool light = settings.includeLighting && !usesOldBuildHeight(settings.edition);
         const bool fluids = settings.scheduleFluids && !usesOldBuildHeight(settings.edition);
+        JavaRandom frostRandom(qint64(quint64(now) + quint64(qint64(rx) * 65537 + rz)));
         RenderCache cache;
         const auto render = [&](int x, int z) -> RenderedChunk & {
             auto [it, added] = cache.try_emplace({x, z});
-            if (added) { it->second = renderTerrain(x, z); }
+            if (added) {
+                it->second = renderTerrain(x, z);
+                if (!fluids && !tunnels) { applyFrost(it->second, world, x, z, frostRandom); }
+            }
             return it->second;
         };
         if (fluids || tunnels) {
@@ -1659,6 +1769,7 @@ static void exportDimension(const World &world, const World *ceiling, const QDir
                 carveTunnels(cache, world, pattern, QRect(rx * 512, rz * 512, 512, 512), key == Overworld && !oldHeight ? MinY : 0,
                              key == Overworld || oldHeight ? lastBuildHeight(settings.edition) : 255);
             }
+            for (auto &[position, chunk] : cache) { applyFrost(chunk, world, position.first, position.second, frostRandom); }
             if (fluids) { scheduleFluidUpdates(cache, QRect(QPoint(minX, minZ), QPoint(maxX, maxZ)), fluidRandom); }
         }
         const int inner = xMajor ? maxZ - minZ + 1 : maxX - minX + 1;
@@ -1680,6 +1791,7 @@ static void exportDimension(const World &world, const World *ceiling, const QDir
                     region.add(x, z, chunkData(render(x, z), x, z, now, settings));
                 } else {
                     auto chunk = renderTerrain(x, z);
+                    applyFrost(chunk, world, x, z, frostRandom);
                     region.add(x, z, chunkData(chunk, x, z, now, settings));
                 }
                 ++done;

@@ -17,7 +17,7 @@ int main(int argc, char **argv) {
         World world{.name = "Controlled Flat", .seed = 123, .seaLevel = MinY, .bounds = bounds, .spawn = {64, 64}};
         world.cells.fill(Cell{.height = 58, .terrain = Terrain::Stone}, 128 * 128);
         struct Fixture { const char *path; const char *sha256; };
-        enum class Pass { Terrain, Resources, Caverns, Chasms, Lighting, LitCaverns, Caves, Ceiling };
+        enum class Pass { Terrain, Resources, Caverns, Chasms, Lighting, LitCaverns, Caves, Ceiling, Frost, FrozenLake };
         struct Case { const char *directory; ExportSettings::Edition edition; std::initializer_list<Fixture> files; Pass pass = Pass::Terrain; };
         const Case cases[]{
             {"1.21.11", ExportSettings::Edition::Java12111, {
@@ -85,6 +85,14 @@ int main(int argc, char **argv) {
                 {"level.dat", "4d7fa5c62b0ad396e66230c43ef62f8085e29767fff6255e05275165ee6592d1"},
                 {"session.lock", "121bd109d766c8df8316f3924cbb3023e02ae3d4e0fdd3174dd7736eba53ac0f"},
                 {"region/r.0.0.mca", "9b6c938d195955c377bc9cccfaa6f78a0f7f2db91afe2d9f9786e41959fc70c8"}}, Pass::Ceiling},
+            {"1.21.11-frost", ExportSettings::Edition::Java12111, {
+                {"level.dat", "4d7fa5c62b0ad396e66230c43ef62f8085e29767fff6255e05275165ee6592d1"},
+                {"session.lock", "121bd109d766c8df8316f3924cbb3023e02ae3d4e0fdd3174dd7736eba53ac0f"},
+                {"region/r.0.0.mca", "186d6c790774ad2d45202e4f986ff26ed27398b10c23fe5494640f45b946ae8b"}}, Pass::Frost},
+            {"1.21.11-frozen-lake", ExportSettings::Edition::Java12111, {
+                {"level.dat", "4d7fa5c62b0ad396e66230c43ef62f8085e29767fff6255e05275165ee6592d1"},
+                {"session.lock", "121bd109d766c8df8316f3924cbb3023e02ae3d4e0fdd3174dd7736eba53ac0f"},
+                {"region/r.0.0.mca", "ffc0fd11549f05251ba897bf329648e0e5e4591e7afec3d2acfe07f308d0dac1"}}, Pass::FrozenLake},
         };
         int failures = 0;
         int argument = 1;
@@ -129,6 +137,28 @@ int main(int argc, char **argv) {
                     }
                 }
             }
+            if (test.pass == Pass::Frost) {
+                for (int z = 22; z < 104; ++z) {
+                    for (int x = 20; x < 97; ++x) {
+                        auto &cell = input.at({x, z});
+                        cell.height = 58 + ((x * 7 + z * 3) % 8) * 0.125f;
+                        if ((x + z) % 11 != 0) { cell.layers |= quint8(Layer::Frost); }
+                    }
+                }
+            }
+            if (test.pass == Pass::FrozenLake) {
+                for (int z = 22; z < 79; ++z) {
+                    for (int x = 14; x < 56; ++x) {
+                        auto &cell = input.at({x, z});
+                        if (x < 16 || x >= 54 || z < 24 || z >= 77) { cell.height = 67; }
+                        else {
+                            cell.height = x < 33 ? 58 : 61;
+                            cell.water = 64;
+                            if (z < 63) { cell.layers |= quint8(Layer::Frost); }
+                        }
+                    }
+                }
+            }
             if (test.pass == Pass::Ceiling) {
                 auto roof = input;
                 roof.cells.fill(Cell{.height = -47, .terrain = Terrain::Stone}, 128 * 128);
@@ -156,7 +186,8 @@ int main(int argc, char **argv) {
             }
             ++argument;
         }
-        if (!failures) { std::cout << "All sixteen controlled Minecraft exports match the Java reference.\n"; }
+        if (!failures) { std::cout << "All eighteen controlled Minecraft exports match the Java reference.\n"; }
+        else { directory.setAutoRemove(false); std::cerr << directory.path().toStdString() << '\n'; }
         return failures ? 1 : 0;
     } catch (const std::exception &error) {
         std::cerr << error.what() << '\n';

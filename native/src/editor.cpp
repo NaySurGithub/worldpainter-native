@@ -514,7 +514,7 @@ void Editor::selectTool(Tool tool) {
         "Soften slopes and remove sharp edges.", "Level terrain to the elevation where you start.",
         "Raise a mountain. Secondary click digs a crater.", "Wear down exposed peaks and edges.",
         "Paint surface materials. Secondary click reapplies the terrain theme.",
-        "Paint biome regions. Secondary click restores plains.", "Add a layer. Secondary click erases it.",
+        "Paint biome regions. Secondary click restores the automatic biome.", "Add a layer. Secondary click erases it.",
         "Fill connected terrain. Secondary click lowers the fluid level.",
         "Dry up water and lava. Secondary click restores the default water level.",
         "Pick a material from the map.", "Choose where players enter the world.", "Drag the map to move around.",

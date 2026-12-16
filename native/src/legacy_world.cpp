@@ -91,16 +91,21 @@ Terrain convertTerrain(int ordinal, bool &converted) {
 
 Biome convertBiome(int value, bool &converted) {
     switch (value) {
-        case 0: case 24: return Biome::Ocean;
+        case 0: return Biome::Ocean;
         case 1: case 255: return Biome::Plains;
         case 2: return Biome::Desert;
         case 4: return Biome::Forest;
         case 5: return Biome::Taiga;
         case 6: return Biome::Swamp;
+        case 7: return Biome::River;
         case 8: return Biome::NetherWastes;
         case 9: return Biome::TheEnd;
+        case 10: return Biome::FrozenOcean;
+        case 11: return Biome::FrozenRiver;
         case 12: return Biome::SnowyPlains;
         case 21: return Biome::Jungle;
+        case 24: return Biome::DeepOcean;
+        case 30: return Biome::SnowyTaiga;
         case 37: return Biome::Badlands;
         default: converted = true; return Biome::Plains;
     }
@@ -191,15 +196,21 @@ static SurfaceSettings surfaceSettings(const Object &dimension) {
     return settings;
 }
 
-static std::optional<CaveLayerSettings> caveLayerSettings(const Object &dimension, Layer layer) {
+static const Object *layerSettingsOf(const Object &dimension, const QString &type) {
     const auto *layers = dimension.get("layerSettings");
-    if (!layers) { return std::nullopt; }
-    const auto type = QStringLiteral("org.pepsoft.worldpainter.layers.") + QString::fromLatin1(name(layer));
-    const auto minimum = QString::fromLatin1(name(layer)).toLower() + "EverywhereLevel";
+    if (!layers) { return nullptr; }
     for (std::size_t i = 1; i < layers->children.size(); i += 2) {
         const auto *key = layers->children[i - 1];
         const auto *value = layers->children[i];
-        if (!key || !value || !key->is(type)) { continue; }
+        if (key && value && key->is(type)) { return value; }
+    }
+    return nullptr;
+}
+
+static std::optional<CaveLayerSettings> caveLayerSettings(const Object &dimension, Layer layer) {
+    const auto type = QStringLiteral("org.pepsoft.worldpainter.layers.") + QString::fromLatin1(name(layer));
+    if (const auto *value = layerSettingsOf(dimension, type)) {
+        const auto minimum = QString::fromLatin1(name(layer)).toLower() + "EverywhereLevel";
         const CaveLayerSettings defaults;
         return CaveLayerSettings{.minimumY = int(value->number("minimumLevel", defaults.minimumY)),
             .maximumY = int(value->number("maximumLevel", defaults.maximumY)),
@@ -262,6 +273,10 @@ static LegacyImport decode(const Surface &surface) {
     world.cavernSettings = caveLayerSettings(*surface.dimension, Layer::Caverns);
     world.chasmSettings = caveLayerSettings(*surface.dimension, Layer::Chasms);
     world.caveSettings = caveLayerSettings(*surface.dimension, Layer::Caves);
+    if (const auto *frost = layerSettingsOf(*surface.dimension, "org.pepsoft.worldpainter.layers.Frost")) {
+        world.frostSettings = FrostSettings{FrostSettings::Mode(std::clamp<qint64>(frost->number("mode", 2), 0, 3)),
+            bool(frost->number("frostEverywhere")), bool(frost->number("snowUnderTrees", 1))};
+    }
     if (surface.key.inverted) {
         world.ceilingHeight = int(surface.dimension->number("ceilingHeight", surface.dimension->number("maxHeight", MaxY + 1)));
     }
@@ -309,7 +324,10 @@ static LegacyImport decode(const Surface &surface) {
             cell.cavernLevel = nibble(masks.caverns, i);
             cell.chasmLevel = nibble(masks.chasms, i);
             cell.caveLevel = nibble(masks.caves, i);
-            if (i < masks.biomes.size()) { cell.biome = convertBiome(quint8(masks.biomes[i]), result.convertedLayers); }
+            if (i < masks.biomes.size() && quint8(masks.biomes[i]) != 255) {
+                cell.biome = convertBiome(quint8(masks.biomes[i]), result.convertedLayers);
+                cell.biomeExplicit = true;
+            }
             else if (surface.key.id == Nether.id) { cell.biome = Biome::NetherWastes; }
             else if (surface.key.id == End.id) { cell.biome = Biome::TheEnd; }
             else { cell.biome = cell.height < cell.water ? Biome::Ocean : Biome::Plains; }
@@ -386,7 +404,8 @@ void writeLegacyCopy(QByteArrayView source, const Project &project, const QStrin
                 world.name == initial.name && world.surfaceSettings == initial.surfaceSettings &&
                 world.heightMapBase == initial.heightMapBase && world.cavernSettings == initial.cavernSettings &&
                 world.chasmSettings == initial.chasmSettings && world.caveSettings == initial.caveSettings &&
-                world.ceilingHeight == initial.ceilingHeight && world.flatFactoryHeight == initial.flatFactoryHeight,
+                world.ceilingHeight == initial.ceilingHeight && world.flatFactoryHeight == initial.flatFactoryHeight &&
+                world.frostSettings == initial.frostSettings,
                 "Changed bounds, generator settings or name cannot be written to this Java dimension yet.");
         if (world.cells == initial.cells && world.spawn == initial.spawn) { continue; }
         altered = true;
@@ -433,10 +452,10 @@ void writeLegacyCopy(QByteArrayView source, const Project &project, const QStrin
                     static constexpr quint8 JavaTerrain[]{0, 2, 4, 1, 10, 9, 52, 150, 158, 21, 49, 75, 14, 28, 3};
                     *offsetOf(materials, "Missing Java terrain buffer.", i, 1) = char(JavaTerrain[int(edited.terrain)]);
                 }
-                if (old.biome != edited.biome) {
-                    static constexpr quint8 JavaBiome[]{1, 4, 2, 0, 12, 5, 37, 21, 6, 8, 9};
+                if (old.biome != edited.biome || old.biomeExplicit != edited.biomeExplicit) {
+                    static constexpr quint8 JavaBiome[]{1, 4, 2, 0, 12, 5, 37, 21, 6, 8, 9, 7, 10, 11, 24, 30};
                     *offsetOf(masks.biomes, "The Java project has no writable biome array for an edited tile.", i, 1) =
-                        char(JavaBiome[int(edited.biome)]);
+                        char(edited.biomeExplicit || edited.biome != Biome::Plains ? JavaBiome[int(edited.biome)] : 255);
                 }
                 const auto patchNibble = [&](quint8 before, quint8 after, QByteArrayView mask, const char *description) {
                     if (before == after) { return; }

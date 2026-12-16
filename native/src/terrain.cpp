@@ -178,7 +178,7 @@ const char *name(Terrain terrain) {
 }
 const char *name(Biome biome) {
     static constexpr const char *labels[]{"Plains", "Forest", "Desert", "Ocean", "Snowy plains", "Taiga",
-        "Badlands", "Jungle", "Swamp", "Nether wastes", "The End"};
+        "Badlands", "Jungle", "Swamp", "Nether wastes", "The End", "River", "Frozen ocean", "Frozen river", "Deep ocean", "Snowy taiga"};
     return label(biome, labels);
 }
 const char *name(Layer layer) {
@@ -203,7 +203,7 @@ QColor color(Terrain terrain) {
 }
 QColor color(Biome biome) {
     static constexpr QRgb colors[]{0xa7be6d, 0x4d975d, 0xf0cd86, 0x5a87ca, 0xc3e6ee, 0x63968a,
-                                  0xda8464, 0x54a955, 0x829748, 0x9e5e56, 0xb9ae8b};
+                                  0xda8464, 0x54a955, 0x829748, 0x9e5e56, 0xb9ae8b, 0x5f9acb, 0xa2c8e5, 0x8db7d7, 0x32578e, 0x85a69f};
     return QColor::fromRgb(colors[static_cast<int>(biome)]);
 }
 QColor color(Layer layer) {
@@ -533,6 +533,7 @@ void Document::resizeWorld(QRect bounds) {
     next.caveSettings = world_.caveSettings;
     next.ceilingHeight = world_.ceilingHeight;
     next.flatFactoryHeight = world_.flatFactoryHeight;
+    next.frostSettings = world_.frostSettings;
     const QRect overlap = bounds.intersected(world_.bounds);
     for (int z = overlap.top(); z <= overlap.bottom(); ++z) {
         for (int x = overlap.left(); x <= overlap.right(); ++x) { next.at({x, z}) = world_.at({x, z}); }
@@ -784,6 +785,7 @@ void Document::applyStamp(QPointF point) {
                         next.terrain = inverted_ ? themedTerrain(next.height, world_.seaLevel) : brush_.terrain;
                     } else if (brush_.tool == Tool::Biome) {
                         next.biome = inverted_ ? Biome::Plains : brush_.biome;
+                        next.biomeExplicit = !inverted_;
                     } else {
                         const auto mask = static_cast<quint8>(brush_.layer);
                         next.layers = inverted_ ? next.layers & ~mask : next.layers | mask;
@@ -878,7 +880,7 @@ static void writeWorld(const World &world, QIODevice &file) {
     cells.setVersion(StreamVersion);
     cells.setFloatingPointPrecision(QDataStream::SinglePrecision);
     for (const auto &cell : world.cells) {
-        const quint8 presence = cell.present ? 1 : cell.hasHiddenHeightSample ? 2 : 0;
+        const quint8 presence = (cell.present ? 1 : cell.hasHiddenHeightSample ? 2 : 0) | (cell.biomeExplicit ? 4 : 0);
         cells << cell.height << cell.water << quint8(cell.terrain) << quint8(cell.biome) << cell.layers
               << presence << cell.rawHeightOverride << quint8(cell.resourceLevel | (cell.cavernLevel << 4))
               << quint8(cell.chasmLevel | (cell.caveLevel << 4));
@@ -888,7 +890,7 @@ static void writeWorld(const World &world, QIODevice &file) {
     stream.setVersion(StreamVersion);
     stream.writeRawData(Magic, 8);
     // Store bounded byte lengths so file input never allocates through QDataStream's container deserializers.
-    stream << quint16(8) << world.seed << qint16(world.seaLevel) << world.bounds << world.spawn << quint16(title.size());
+    stream << quint16(9) << world.seed << qint16(world.seaLevel) << world.bounds << world.spawn << quint16(title.size());
     require(stream.writeRawData(title.constData(), title.size()) == title.size(), file.errorString());
     stream << quint8(world.surfaceSettings.has_value());
     if (world.surfaceSettings) {
@@ -917,6 +919,10 @@ static void writeWorld(const World &world, QIODevice &file) {
     stream << qint32(world.ceilingHeight.value_or(std::numeric_limits<qint32>::min()));
     stream << quint8(world.flatFactoryHeight.has_value());
     if (world.flatFactoryHeight) { stream << double(*world.flatFactoryHeight); }
+    stream << quint8(world.frostSettings.has_value());
+    if (world.frostSettings) {
+        stream << quint8(world.frostSettings->mode) << quint8(world.frostSettings->everywhere) << quint8(world.frostSettings->underTrees);
+    }
     require(file.write(payload) == payload.size() && stream.status() == QDataStream::Ok, file.errorString());
 }
 
@@ -929,7 +935,7 @@ static World readWorld(QIODevice &file, qint64 length) {
     quint16 version, titleSize;
     qint16 sea;
     stream >> version >> world.seed >> sea >> world.bounds >> world.spawn >> titleSize;
-    require(stream.status() == QDataStream::Ok && version >= 1 && version <= 8, "Unsupported Native project format.");
+    require(stream.status() == QDataStream::Ok && version >= 1 && version <= 9, "Unsupported Native project format.");
     validateBounds(world.bounds);
     require(sea >= MinY && sea <= MaxY && titleSize <= 4096 && world.bounds.contains(world.spawn),
             "Invalid project metadata.");
@@ -1007,6 +1013,18 @@ static World readWorld(QIODevice &file, qint64 length) {
             world.flatFactoryHeight = float(height);
         }
     }
+    if (version >= 9) {
+        quint8 hasSettings;
+        stream >> hasSettings;
+        require(stream.status() == QDataStream::Ok && hasSettings <= 1, "Invalid frost settings flag.");
+        if (hasSettings) {
+            quint8 mode, everywhere, underTrees;
+            stream >> mode >> everywhere >> underTrees;
+            require(stream.status() == QDataStream::Ok && mode <= quint8(FrostSettings::Mode::SmoothEverywhere) && everywhere <= 1 && underTrees <= 1,
+                    "Invalid frost export settings.");
+            world.frostSettings = FrostSettings{FrostSettings::Mode(mode), bool(everywhere), bool(underTrees)};
+        }
+    }
     const auto count = qsizetype(world.bounds.width()) * world.bounds.height();
     const int cellBytes = version == 1 ? FirstCellBytes : version == 2 ? SecondCellBytes : version < 5 ? ResourceCellBytes : CellBytes;
     const auto remaining = end - file.pos();
@@ -1040,13 +1058,15 @@ static World readWorld(QIODevice &file, qint64 length) {
         }
         require(std::isfinite(cell.height) && cell.height >= MinY && cell.height <= MaxY &&
                 cell.water >= MinY && cell.water <= MaxY && material < quint8(Terrain::Count) &&
-                biome < quint8(Biome::Count) && present <= (version >= 4 ? 2 : 1) && cell.resourceLevel <= 15 && cell.chasmLevel <= 15,
+                biome < quint8(Biome::Count) && present <= (version >= 9 ? 6 : version >= 4 ? 2 : 1) && (present & 3) <= 2 &&
+                cell.resourceLevel <= 15 && cell.chasmLevel <= 15,
                 "Project contains an invalid terrain column.");
         if (cell.rawHeightOverride != Cell::NoRawOverride) { cell.setRawHeight(cell.rawHeightOverride); }
         cell.terrain = Terrain(material);
         cell.biome = Biome(biome);
-        cell.present = present == 1;
-        cell.hasHiddenHeightSample = present == 2;
+        cell.present = (present & 3) == 1;
+        cell.hasHiddenHeightSample = (present & 3) == 2;
+        cell.biomeExplicit = present & 4;
     }
     return world;
 }

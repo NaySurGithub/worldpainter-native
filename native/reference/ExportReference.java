@@ -27,6 +27,7 @@ import org.pepsoft.worldpainter.layers.Resources;
 import org.pepsoft.worldpainter.layers.Caverns;
 import org.pepsoft.worldpainter.layers.Caves;
 import org.pepsoft.worldpainter.layers.Chasms;
+import org.pepsoft.worldpainter.layers.Frost;
 import org.pepsoft.worldpainter.layers.exporters.AbstractCavesExporter.CaveDecorationSettings;
 import org.pepsoft.worldpainter.layers.exporters.CavernsExporter.CavernsSettings;
 import org.pepsoft.worldpainter.layers.exporters.CavesExporter.CavesSettings;
@@ -237,6 +238,27 @@ public final class ExportReference {
             roof.setCeilingHeight(281);
             roof.addTile(roofFactory.createTile(0, 0));
             world.addDimension(roof);
+        }
+        if (args[0].equals("controlledFrost")) {
+            for (int z = 22; z < 104; z++) {
+                for (int x = 20; x < 97; x++) {
+                    tile.setHeight(x, z, 58 + ((x * 7 + z * 3) % 8) * 0.125f);
+                    if ((x + z) % 11 != 0) { tile.setBitLayerValue(Frost.INSTANCE, x, z, true); }
+                }
+            }
+        }
+        if (args[0].equals("controlledFrozenLake")) {
+            for (int z = 22; z < 79; z++) {
+                for (int x = 14; x < 56; x++) {
+                    if (x < 16 || x >= 54 || z < 24 || z >= 77) {
+                        tile.setHeight(x, z, 67);
+                    } else {
+                        tile.setHeight(x, z, x < 33 ? 58 : 61);
+                        tile.setWaterLevel(x, z, 64);
+                        if (z < 63) { tile.setBitLayerValue(Frost.INSTANCE, x, z, true); }
+                    }
+                }
+            }
         }
         new WorldIO(world).save(new FileOutputStream(new File(folder, world.getName() + ".world")));
         if (args[0].equals("dimensions")) { return; }
