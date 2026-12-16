@@ -87,6 +87,48 @@ QPoint location(const QJsonObject &arguments) {
     return {integer(arguments, "x", -30000000, 30000000), integer(arguments, "z", -30000000, 30000000)};
 }
 
+QJsonArray customLayers(const World &world, std::optional<QPoint> point = std::nullopt) {
+    QJsonArray layers;
+    for (auto it = world.groundCover.cbegin(); it != world.groundCover.cend(); ++it) {
+        QJsonObject layer{{"id", it.key()}, {"name", it->settings.name}, {"type", "Ground Cover"}};
+        if (point) { layer["value"] = world.hasGroundCover(it.value(), *point); }
+        layers.append(layer);
+    }
+    for (auto it = world.undergroundPockets.cbegin(); it != world.undergroundPockets.cend(); ++it) {
+        QJsonObject layer{{"id", it.key()}, {"name", it->name}, {"type", "Underground Pockets"}};
+        if (point) { layer["value"] = world.pocketIntensity(it.value(), *point); }
+        layers.append(layer);
+    }
+    return layers;
+}
+
+void chooseBrushLayer(const World &world, Brush &brush, const QString &name, const QJsonValue &layerId) {
+    if (!layerId.isUndefined()) {
+        const auto id = layerId.toString();
+        const bool cover = world.groundCover.contains(id), pockets = world.undergroundPockets.contains(id);
+        if (cover == pockets) { throw std::invalid_argument("Choose a unique custom layer ID from world_info."); }
+        if (cover) { brush.groundCover = id; }
+        else { brush.undergroundPockets = id; }
+        return;
+    }
+    if (name.isEmpty()) { throw std::invalid_argument("Supply a layer name or a layerId from world_info."); }
+    for (const auto layer : paintLayers) {
+        if (name.compare(QString::fromLatin1(wp::name(layer)), Qt::CaseInsensitive) == 0) {
+            brush.layer = layer;
+            return;
+        }
+    }
+    int matches = 0;
+    for (auto it = world.groundCover.cbegin(); it != world.groundCover.cend(); ++it) {
+        if (name.compare(it->settings.name, Qt::CaseInsensitive) == 0) { brush.groundCover = it.key(); ++matches; }
+    }
+    for (auto it = world.undergroundPockets.cbegin(); it != world.undergroundPockets.cend(); ++it) {
+        if (name.compare(it->name, Qt::CaseInsensitive) == 0) { brush.undergroundPockets = it.key(); ++matches; }
+    }
+    if (matches == 0) { throw std::invalid_argument("Choose a known layer name for the layer brush."); }
+    if (matches > 1) { throw std::invalid_argument("Several custom layers have that name. Supply a layerId from world_info."); }
+}
+
 QJsonObject invalidRequest(QJsonValue id, int code, QString message, QJsonObject data = {}) {
     QJsonObject error{{"code", code}, {"message", std::move(message)}};
     if (!data.isEmpty()) { error["data"] = std::move(data); }
@@ -166,7 +208,7 @@ private:
     QJsonArray availableTools() const {
         const auto coordinate = integerSchema(-30000000, 30000000);
         QJsonArray tools{
-            tool("world_info", "Describe the open terrain project and its editable bounds.", schema(), true),
+            tool("world_info", "Describe the open terrain project, its bounds, custom materials, and custom layers.", schema(), true),
             tool("terrain_sample", "Read one terrain column at Minecraft X and Z.", schema({{"x", coordinate}, {"z", coordinate}},
                                                                                        {"x", "z"}), true),
             tool("terrain_stamp", "Apply a single brush tick to the open terrain as one undoable edit.",
@@ -177,6 +219,7 @@ private:
                         {"shape", QJsonObject{{"type", "string"}, {"enum", brushNames()}}},
                         {"selection", QJsonObject{{"type", "string"}, {"enum", QJsonArray{"anywhere", "inside", "outside"}}}},
                         {"target", QJsonObject{{"type", "string"}, {"description", "The WorldPainter palette name for material, biome, or layer painting."}}},
+                        {"layerId", QJsonObject{{"type", "string"}, {"description", "A custom layer ID from world_info for the layer brush."}}},
                         {"pressure", QJsonObject{{"type", "number"}, {"minimum", 0}, {"maximum", 1}}},
                         {"invert", QJsonObject{{"type", "boolean"}}}}, {"x", "z", "tool"}), false),
             tool("dimension_select", "Switch to a playable dimension in the open project.",
@@ -203,11 +246,16 @@ private:
         if (tool == "world_info") {
             QJsonArray dimensions;
             for (const auto key : document_.dimensions()) { dimensions.append(dimensionName(key)); }
+            QJsonArray materials;
+            for (auto it = world.customTerrain.cbegin(); it != world.customTerrain.cend(); ++it) {
+                materials.append(QJsonObject{{"slot", int(it.key()) - int(Terrain::CustomFirst) + 1}, {"name", world.terrainName(it.key())}});
+            }
             return {{"name", world.name}, {"seed", QString::number(world.seed)}, {"seaLevel", world.seaLevel},
                 {"dimension", dimensionName(document_.activeDimension())}, {"dimensions", dimensions},
                 {"bounds", QJsonObject{{"x", world.bounds.x()}, {"z", world.bounds.y()},
                                        {"width", world.bounds.width()}, {"length", world.bounds.height()}}},
                 {"spawn", QJsonObject{{"x", world.spawn.x()}, {"z", world.spawn.y()}}},
+                {"customMaterials", materials}, {"customLayers", customLayers(world)},
                 {"modified", !document_.history().isClean()}};
         }
         if (tool == "dimension_select") {
@@ -230,7 +278,7 @@ private:
             }
             return {{"x", point.x()}, {"z", point.y()}, {"height", cell.height}, {"rawHeight", cell.rawHeight()},
                     {"water", cell.water}, {"material", world.terrainName(cell.terrain)}, {"biome", name(cell.biome)},
-                    {"selected", cell.selected}, {"layers", layers}};
+                    {"selected", cell.selected}, {"layers", layers}, {"customLayers", customLayers(world, point)}};
         }
         if (tool == "terrain_stamp") {
             static const QHash<QString, Tool> types{{"raise", Tool::Raise}, {"lower", Tool::Lower}, {"smooth", Tool::Smooth},
@@ -264,11 +312,7 @@ private:
             }
             if (brush.tool == Tool::Biome) { brush.biome = paletteValue(target, Biome::Count); }
             if (brush.tool == Tool::Layer) {
-                const auto layer = std::find_if(paintLayers.begin(), paintLayers.end(), [&](Layer layer) {
-                    return target.compare(QString::fromLatin1(name(layer)), Qt::CaseInsensitive) == 0;
-                });
-                if (layer == paintLayers.end()) { throw std::invalid_argument("Choose a known layer name for the layer brush."); }
-                brush.layer = *layer;
+                chooseBrushLayer(world, brush, target, arguments.value("layerId"));
             }
             const auto pressureValue = arguments.value("pressure");
             const double pressure = pressureValue.isUndefined() ? 1 : pressureValue.toDouble(-1);

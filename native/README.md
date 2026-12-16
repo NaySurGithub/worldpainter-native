@@ -53,6 +53,8 @@ The client supports the `2026-07-28` discovery protocol and falls back to the in
 
 To let an MCP host operate the terrain engine, configure a local server with the native executable and arguments `--mcp --project /path/to/your.wpnative`. Add `--export /path/to/new-save` to expose Minecraft export, with optional format and generation settings. The server opens its own editing session and offers inspection, brush shapes and pressure, material, biome and layer painting, undo, redo, and an explicit save. The host can also inspect a Java `.world` project by supplying its path. On macOS, point the host to `WorldPainterNative.app/Contents/MacOS/WorldPainterNative` inside the build directory.
 
+`world_info` lists the active dimension's custom materials, Ground Cover layers, and Underground Pockets. Pass a layer's `id` as `layerId` to `terrain_stamp` with `tool` set to `layer`, or use a unique layer name as `target`. `terrain_sample` reports Ground Cover as a boolean and Underground Pockets as an intensity from 0 to 15. Use `project_save` to persist edits to the configured native workspace.
+
 ## Parity checks
 
 The reference is WorldPainter 2.27.1 at `d0891cfd`. The source clone is at `8e3329aa`, whose only changes from that release are four Maven version fields. The standard test suite checks stored fixture digests. To compare the actual Java bytes, use the official 2.27.1 portable distribution and run these commands from the repository root, substituting its directory for `/path/to/worldpainter`.

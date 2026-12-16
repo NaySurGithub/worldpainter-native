@@ -1,5 +1,6 @@
 #include "mcp.h"
 #include "anvil.h"
+#include "custom_terrain.h"
 
 #include <QCoreApplication>
 #include <QJsonDocument>
@@ -60,6 +61,7 @@ private slots:
     void streamableHttp_data();
     void streamableHttp();
     void nativeServer();
+    void nativeCustomLayers();
 };
 
 void McpChecks::stdio() {
@@ -222,6 +224,67 @@ void McpChecks::nativeServer() {
     client.callTool("project_save", {});
     QTRY_COMPARE_WITH_TIMEOUT(result.size(), 12, 4000);
     QVERIFY(getLast().value("isError").toBool());
+    QCOMPARE(errors.size(), 0);
+    client.disconnectServer();
+    QTest::qWait(100);
+}
+
+void McpChecks::nativeCustomLayers() {
+    using namespace wp;
+    const auto paths = QCoreApplication::arguments();
+    QVERIFY(paths.size() >= 2);
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    const auto project = directory.filePath("Custom layers.wpnative");
+    auto world = generate("Ore field", {-32, -32, 64, 64}, 9, 62, Landscape::Flat);
+    const CustomTerrain gravel{.name = "Gravel mix", .rows = {{legacyTerrainMaterial(13, 0), 3}}};
+    world.customTerrain.insert(Terrain::CustomFirst, gravel);
+    world.groundCover.insert("test-cover", GroundCoverLayer{.settings = {.name = "Coating", .material = gravel}});
+    world.undergroundPockets.insert("test-deposit", UndergroundPockets{.name = "Coating", .terrain = Terrain::Gravel});
+    writeProject(world, project);
+
+    McpClient client;
+    QSignalSpy tools(&client, &McpClient::toolsChanged);
+    QSignalSpy results(&client, &McpClient::toolResult);
+    QSignalSpy errors(&client, &McpClient::error);
+    client.connectLocal(paths.at(1), {"--mcp", "--project", project});
+    QTRY_VERIFY_WITH_TIMEOUT(tools.size() >= 2, 4000);
+    const auto last = [&] { return results.last().first().toJsonObject(); };
+    const auto content = [&] { return last().value("structuredContent").toObject(); };
+    client.callTool("world_info", {});
+    QTRY_COMPARE_WITH_TIMEOUT(results.size(), 1, 4000);
+    const auto layers = content().value("customLayers").toArray();
+    QCOMPARE(layers.size(), 2);
+    QCOMPARE(layers.at(0).toObject().value("id").toString(), QStringLiteral("test-cover"));
+    QCOMPARE(layers.at(1).toObject().value("id").toString(), QStringLiteral("test-deposit"));
+    QCOMPARE(content().value("customMaterials").toArray().at(0).toObject().value("name").toString(), QStringLiteral("Gravel mix"));
+
+    QJsonObject brush{{"x", -12}, {"z", 4}, {"tool", "layer"}, {"shape", "Constant square"}, {"radius", 1}, {"strength", 100}};
+    brush["target"] = "Coating";
+    client.callTool("terrain_stamp", brush);
+    QTRY_COMPARE_WITH_TIMEOUT(results.size(), 2, 4000);
+    QVERIFY(last().value("isError").toBool());
+    brush.remove("target");
+    brush["layerId"] = "test-cover";
+    client.callTool("terrain_stamp", brush);
+    QTRY_COMPARE_WITH_TIMEOUT(results.size(), 3, 4000);
+    QVERIFY(content().value("changed").toBool());
+    brush["layerId"] = "test-deposit";
+    brush["pressure"] = 0.75;
+    client.callTool("terrain_stamp", brush);
+    QTRY_COMPARE_WITH_TIMEOUT(results.size(), 4, 4000);
+    QVERIFY(content().value("changed").toBool());
+    client.callTool("terrain_sample", {{"x", -12}, {"z", 4}});
+    QTRY_COMPARE_WITH_TIMEOUT(results.size(), 5, 4000);
+    const auto sample = content().value("customLayers").toArray();
+    QCOMPARE(sample.size(), 2);
+    QVERIFY(sample.at(0).toObject().value("value").toBool());
+    QCOMPARE(sample.at(1).toObject().value("value").toInt(), 12);
+    client.callTool("project_save", {});
+    QTRY_COMPARE_WITH_TIMEOUT(results.size(), 6, 4000);
+    const auto reopened = readProject(project);
+    QVERIFY(reopened.hasGroundCover(reopened.groundCover.value("test-cover"), {-12, 4}));
+    QCOMPARE(reopened.pocketIntensity(reopened.undergroundPockets.value("test-deposit"), {-12, 4}), 12);
     QCOMPARE(errors.size(), 0);
     client.disconnectServer();
     QTest::qWait(100);
