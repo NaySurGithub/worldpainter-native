@@ -72,6 +72,7 @@ private:
     void editDimensionEdges();
     void editUndergroundBiome();
     void manageCustomTerrain();
+    void manageGroundCover();
     void editTerrainLayers();
     bool importTerrainPresets(QStringList paths = {}, std::optional<Terrain> replace = std::nullopt);
     void importTerrainFromProject();

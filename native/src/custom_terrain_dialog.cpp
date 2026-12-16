@@ -252,4 +252,122 @@ std::optional<CustomTerrain> editCustomTerrain(QWidget *parent, CustomTerrain te
     return dialog.exec() == QDialog::Accepted ? std::optional(std::move(terrain)) : std::nullopt;
 }
 
+std::optional<GroundCoverSettings> editGroundCover(QWidget *parent, GroundCoverSettings settings) {
+    QDialog dialog(parent);
+    dialog.setWindowTitle("Ground Cover");
+    dialog.setObjectName("GroundCoverDialog");
+    dialog.setMinimumWidth(420);
+    auto *layout = new QFormLayout(&dialog);
+    layout->setContentsMargins(23, 23, 23, 23);
+    auto *name = new QLineEdit(settings.name, &dialog);
+    name->setObjectName("GroundCoverName");
+    name->setMaxLength(4096);
+    layout->addRow("Name", name);
+    auto *material = new QPushButton(settings.material.name, &dialog);
+    layout->addRow("Material", material);
+    auto *thickness = new QSpinBox(&dialog);
+    thickness->setRange(-4096, 4096);
+    thickness->setValue(settings.thickness);
+    thickness->setSuffix(" blocks");
+    thickness->setToolTip("Use a negative thickness to replace blocks below the surface.");
+    layout->addRow("Thickness", thickness);
+    auto *edge = new QComboBox(&dialog);
+    edge->addItems({"Sheer", "Linear", "Smooth", "Rounded"});
+    edge->setCurrentIndex(int(settings.edge));
+    layout->addRow("Edge", edge);
+    auto *width = new QSpinBox(&dialog);
+    width->setRange(1, 4096);
+    width->setValue(settings.edgeWidth);
+    width->setSuffix(" blocks");
+    layout->addRow("Edge width", width);
+    auto *anchor = new QComboBox(&dialog);
+    anchor->addItems({"Y = 0", "Terrain", "Top of layer"});
+    anchor->setCurrentIndex(int(settings.anchor));
+    layout->addRow("Material anchor", anchor);
+    auto *smooth = new QCheckBox("Use fractional blocks on the surface", &dialog);
+    smooth->setChecked(settings.smooth);
+    layout->addRow(smooth);
+
+    const auto noise = settings.variation.value_or(CustomTerrain::Variation{3, 0, 1, 0});
+    auto *range = new QSpinBox(&dialog);
+    range->setRange(0, 4096);
+    range->setSpecialValueText("Off");
+    range->setValue(settings.variation ? noise.range : 0);
+    layout->addRow("Thickness variation", range);
+    auto *roughness = new QSpinBox(&dialog);
+    roughness->setRange(0, 9);
+    roughness->setValue(noise.roughness);
+    layout->addRow("Variation roughness", roughness);
+    auto *scale = new QDoubleSpinBox(&dialog);
+    scale->setDecimals(6);
+    scale->setRange(0.000001, 100000);
+    scale->setValue(noise.scale);
+    const double initialScale = scale->value();
+    layout->addRow("Variation scale", scale);
+
+    auto *color = new QLineEdit(QColor::fromRgb(settings.color).name(), &dialog);
+    color->setMaxLength(7);
+    layout->addRow("Map colour", color);
+    auto *opacity = new QDoubleSpinBox(&dialog);
+    opacity->setRange(0, 100);
+    opacity->setValue(settings.opacity * 100);
+    const double initialOpacity = opacity->value();
+    opacity->setSuffix("%");
+    layout->addRow("Map opacity", opacity);
+    auto *exportLayer = new QCheckBox("Include in Minecraft exports", &dialog);
+    exportLayer->setChecked(settings.exportLayer);
+    layout->addRow(exportLayer);
+
+    auto *error = new QLabel(&dialog);
+    error->setWordWrap(true);
+    layout->addRow(error);
+    auto *buttons = new QDialogButtonBox(QDialogButtonBox::Save | QDialogButtonBox::Cancel, &dialog);
+    layout->addRow(buttons);
+    const auto refresh = [&] {
+        width->setEnabled(edge->currentIndex() != int(GroundCoverSettings::Edge::Sheer));
+        anchor->setEnabled(settings.material.mode == CustomTerrain::Mode::Layered);
+        roughness->setEnabled(range->value() > 0);
+        scale->setEnabled(range->value() > 0);
+    };
+    QObject::connect(edge, &QComboBox::currentIndexChanged, &dialog, refresh);
+    QObject::connect(range, &QSpinBox::valueChanged, &dialog, refresh);
+    QObject::connect(material, &QPushButton::clicked, &dialog, [&] {
+        const auto edited = editCustomTerrain(&dialog, settings.material);
+        if (!edited || *edited == settings.material) { return; }
+        settings.material = *edited;
+        settings.material.identity = {};
+        material->setText(settings.material.name);
+        refresh();
+    });
+    QObject::connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+    QObject::connect(buttons, &QDialogButtonBox::accepted, &dialog, [&] {
+        const auto title = name->text().trimmed();
+        const QColor parsed(color->text());
+        if (title.isEmpty() || !parsed.isValid() || thickness->value() == 0) {
+            error->setText("Enter a name, a hexadecimal colour, and a nonzero thickness.");
+            return;
+        }
+        settings.name = title;
+        settings.thickness = thickness->value();
+        settings.edge = GroundCoverSettings::Edge(edge->currentIndex());
+        settings.edgeWidth = width->value();
+        settings.anchor = GroundCoverSettings::Anchor(anchor->currentIndex());
+        settings.smooth = smooth->isChecked();
+        if (settings.variation && range->value() == noise.range && roughness->value() == noise.roughness && scale->value() == initialScale) {
+            settings.variation = noise;
+        } else if (range->value() > 0) {
+            settings.variation = CustomTerrain::Variation{range->value(), roughness->value(), float(scale->value()), noise.seed};
+        } else {
+            settings.variation.reset();
+        }
+        settings.color = parsed.rgb();
+        if (opacity->value() != initialOpacity) { settings.opacity = float(opacity->value() / 100); }
+        settings.exportLayer = exportLayer->isChecked();
+        dialog.accept();
+    });
+    refresh();
+    name->selectAll();
+    return dialog.exec() == QDialog::Accepted ? std::optional(std::move(settings)) : std::nullopt;
+}
+
 } // namespace wp

@@ -51,6 +51,7 @@ struct JavaTileLayerBuffer {
     bool bitLayer;
     QByteArray bytes;
     bool custom = false;
+    const java::Object *dimension = nullptr;
 };
 
 struct JavaTileMapEdit {
@@ -75,9 +76,17 @@ struct JavaTerrainLayerEdit {
     bool subsurfaceChanged;
 };
 
+struct JavaGroundCoverEdit {
+    const java::Object *dimension;
+    const World *world;
+    QString id;
+    std::optional<GroundCoverSettings> original;
+};
+
 void patchJavaProject(java::Stream &graph, const java::Object &root, std::vector<JavaTileLayerBuffer> buffers,
                       const std::vector<JavaTileMapEdit> &tileMaps, const std::vector<JavaNewDimension> &dimensions,
                       const std::vector<JavaCustomTerrainEdit> &materials,
-                      const std::vector<JavaTerrainLayerEdit> &terrainLayers);
+                      const std::vector<JavaTerrainLayerEdit> &terrainLayers,
+                      const std::vector<JavaGroundCoverEdit> &groundCover);
 
 } // namespace wp

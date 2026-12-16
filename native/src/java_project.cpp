@@ -25,10 +25,18 @@ using java::Object;
 using Entries = std::vector<std::pair<const Object *, const Object *>>;
 constexpr int TileSize = 128;
 constexpr int TileArea = TileSize * TileSize;
+constexpr auto GroundCoverClass = "org.pepsoft.worldpainter.layers.groundcover.GroundCoverLayer";
 
 const Object &field(const Object &object, const QString &name) {
     if (const auto *value = object.get(name)) { return *value; }
     throw std::runtime_error(QStringLiteral("Missing %1 in the Java project schema.").arg(name).toStdString());
+}
+
+bool isGroundCover(const Object *layer, QStringView id) {
+    if (!layer || !layer->is(GroundCoverClass)) { return false; }
+    const auto *identity = layer->get("id");
+    if (!identity) { identity = layer->get("name"); }
+    return identity && identity->text == id;
 }
 
 const Object &namedEntry(const Object &map, const QString &name) {
@@ -84,6 +92,15 @@ void setHashMap(Object &value, Entries entries) {
         value.children.push_back(key);
         value.children.push_back(item);
     }
+}
+
+void setArrayList(Object &value, const std::vector<const Object *> &items) {
+    value.scalars["size"] = items.size();
+    QByteArray header(4, Qt::Uninitialized);
+    qToBigEndian<quint32>(items.size(), header.data());
+    value.annotations = {{.block = std::move(header)}};
+    value.children = items;
+    for (const auto *item : items) { value.annotations.push_back({.object = item}); }
 }
 
 QByteArray projectSchema() {
@@ -144,7 +161,6 @@ public:
             if (it->customTerrain != surface->customTerrain) {
                 throw std::runtime_error("Java projects use the same custom terrain definitions in every dimension.");
             }
-            if (!it->groundCover.isEmpty()) { throw std::runtime_error("Save a Java WorldPainter copy or a native project to retain Ground Cover layers."); }
             const auto &dimension = makeDimension(it.key(), it.value(), root, identities);
             dimensions.emplace_back(dimension.get("anchor"), &dimension);
         }
@@ -338,11 +354,7 @@ private:
 
     Object &list(const Object &prototype, const std::vector<const Object *> &items) {
         auto &value = clone(prototype);
-        value.scalars["size"] = items.size();
-        QByteArray header(4, Qt::Uninitialized);
-        qToBigEndian<quint32>(items.size(), header.data());
-        value.annotations = {{.block = std::move(header)}};
-        for (const auto *item : items) { value.annotations.push_back({.object = item}); }
+        setArrayList(value, items);
         return value;
     }
 
@@ -352,7 +364,49 @@ private:
         return value;
     }
 
-    Object *tile(const World &world, int tileX, int tileZ, int minimum, int maximum) {
+    Object &groundCover(const QString &id, const GroundCoverSettings &settings, const QMap<Terrain, CustomTerrain> &shared) {
+        if (id.isEmpty() || !validGroundCover(settings)) { throw std::runtime_error("Invalid Ground Cover definition."); }
+        auto &value = clone(type("groundCover"));
+        value.fields["id"] = &string(id);
+        value.fields["name"] = &string(settings.name);
+        value.fields["description"] = &string(QStringLiteral("a %1 block layer of %2 on top of the terrain").arg(settings.thickness).arg(settings.name));
+        value.fields["palette"] = settings.palette.isNull() ? nullptr : &string(settings.palette);
+        value.fields["index"] = settings.exportIndex ? &integer(*settings.exportIndex) : nullptr;
+        value.scalars["priority"] = settings.priority;
+        value.scalars["hide"] = settings.hidden;
+        value.scalars["export"] = settings.exportLayer;
+        value.scalars["opacity"] = std::bit_cast<quint32>(settings.opacity);
+        for (auto &[field, scalar] : value.shadowScalars) {
+            if (field->name == "colour") { scalar = qint32(settings.color); }
+        }
+        value.scalars["smooth"] = settings.smooth;
+        value.scalars["thickness"] = settings.thickness;
+        value.scalars["edgeWidth"] = settings.edgeWidth;
+        static constexpr const char *edges[]{"SHEER", "LINEAR", "SMOOTH", "ROUNDED"};
+        static constexpr const char *anchors[]{"BEDROCK", "TERRAIN", "TOP_OF_LAYER"};
+        value.fields["edgeShape"] = &constant("groundCoverEdges", QLatin1String(edges[int(settings.edge)]));
+        value.fields["layerAnchor"] = &constant("groundCoverAnchors", QLatin1String(anchors[int(settings.anchor)]));
+        if (settings.variation) {
+            auto &noise = clone(field(type("customMaterial"), "variation"));
+            noise.scalars["range"] = settings.variation->range;
+            noise.scalars["roughness"] = settings.variation->roughness;
+            noise.scalars["scale"] = std::bit_cast<quint32>(settings.variation->scale);
+            noise.scalars["seed"] = settings.variation->seed;
+            value.fields["noiseSettings"] = &noise;
+        }
+        auto material = settings.material;
+        const auto existing = std::find_if(shared.cbegin(), shared.cend(), [&](const auto &candidate) {
+            return !material.identity.isNull() && candidate.identity == material.identity;
+        });
+        if (existing != shared.cend()) { material = *existing; }
+        if (material.identity.isNull()) {
+            material.identity = QUuid::createUuidV5(QUuid("{f122669e-eacd-415b-93be-a45a8e49b90b}"), id.toUtf8());
+        }
+        value.fields["mixedMaterial"] = &mixedMaterial(Terrain::CustomFirst, material);
+        return value;
+    }
+
+    Object *tile(const World &world, int tileX, int tileZ, int minimum, int maximum, const QMap<QString, const Object *> &covers = {}) {
         const QPoint origin(tileX * TileSize, tileZ * TileSize);
         const QRect bounds(origin, QSize(TileSize, TileSize));
         const auto overlap = bounds.intersected(world.bounds);
@@ -437,6 +491,15 @@ private:
              {"SelectionBlock", &selected}, {"ReadOnly", &protectedChunks}, {"NotPresent", &absentChunks},
              {"NotPresentBlock", &absentBlocks}}) {
             if (mask->used) { bitLayers.emplace_back(&layer(QLatin1String(name)), &bitset(*mask)); }
+        }
+        for (auto it = covers.cbegin(); it != covers.cend(); ++it) {
+            const auto &cover = *world.groundCover.constFind(it.key());
+            if (cover.painted.isEmpty()) { continue; }
+            TileMask mask(TileArea);
+            for (int i = 0; i < TileArea; ++i) {
+                if (world.hasGroundCover(cover, origin + QPoint(i % TileSize, i / TileSize))) { mask.set(i); }
+            }
+            if (mask.used) { bitLayers.emplace_back(it.value(), &bitset(mask)); }
         }
         value.fields["bitLayerData"] = &hashMap(field(prototype, "bitLayerData"), std::move(bitLayers));
         Entries otherLayers;
@@ -740,11 +803,20 @@ private:
         }
         dimension.fields["layerSettings"] = &hashMap(field(*dimension_, "layerSettings"), std::move(layerSettings));
 
+        QMap<QString, const Object *> covers;
+        std::vector<const Object *> customLayers;
+        for (auto it = world.groundCover.cbegin(); it != world.groundCover.cend(); ++it) {
+            const auto *definition = &groundCover(it.key(), it->settings, world.customTerrain);
+            covers.insert(it.key(), definition);
+            customLayers.push_back(definition);
+        }
+        if (!customLayers.empty()) { dimension.fields["customLayers"] = &list(type("overlays"), customLayers); }
+
         Entries tiles;
         QRect tileBounds;
         for (int z = world.bounds.top() >> 7; z <= world.bounds.bottom() >> 7; ++z) {
             for (int x = world.bounds.left() >> 7; x <= world.bounds.right() >> 7; ++x) {
-                if (const auto *value = tile(world, x, z, minimum, maximum)) {
+                if (const auto *value = tile(world, x, z, minimum, maximum, covers)) {
                     tiles.emplace_back(&point({x, z}), value);
                     tileBounds |= QRect(x, z, 1, 1);
                 }
@@ -796,7 +868,7 @@ public:
             if (value->kind == Object::Kind::Instance &&
                 value->descriptor->text.startsWith("org.pepsoft.worldpainter.layers.")) {
                 existingLayers_.try_emplace(value->descriptor->text.section('.', -1), value.get());
-                if (value->is("org.pepsoft.worldpainter.layers.groundcover.GroundCoverLayer")) {
+                if (value->is(GroundCoverClass)) {
                     if (const auto *id = value->get("id")) { existingGroundCover_.try_emplace(id->text, value.get()); }
                     else if (const auto *name = value->get("name")) { existingGroundCover_.try_emplace(name->text, value.get()); }
                 }
@@ -816,18 +888,11 @@ public:
             throw std::runtime_error("This Java tile uses an unsupported layer map.");
         }
         Entries entries;
-        const Object *custom = nullptr;
-        if (buffer.custom) {
-            const auto entry = existingGroundCover_.find(buffer.layer);
-            if (entry == existingGroundCover_.end()) { throw std::runtime_error("The Java Ground Cover definition is missing."); }
-            custom = entry->second;
-        }
         for (std::size_t i = 0; i < map.children.size(); i += 2) {
             const auto *key = map.children[i];
             const auto *value = map.children[i + 1];
-            const auto *id = custom && key ? key->get("id") : nullptr;
-            if (custom ? key == custom || (id && id->text == buffer.layer) :
-                         key && key->descriptor && key->descriptor->text.section('.', -1) == buffer.layer) {
+            if (buffer.custom ? isGroundCover(key, buffer.layer) :
+                                key && key->descriptor && key->descriptor->text.section('.', -1) == buffer.layer) {
                 if (!value) { continue; }
                 auto &array = edit(buffer.bitLayer ? field(*value, "bits") : *value);
                 array.arrayBytes = std::move(buffer.bytes);
@@ -835,6 +900,8 @@ public:
             }
             entries.emplace_back(key, value);
         }
+        const auto *custom = buffer.custom ? findGroundCover(buffer.dimension, buffer.layer) : nullptr;
+        if (buffer.custom && !custom) { throw std::runtime_error("The Java Ground Cover definition is missing."); }
         const auto &key = custom ? *custom : layer(buffer.layer);
         auto &array = target_.create(Object::Kind::Array);
         array.arrayBytes = std::move(buffer.bytes);
@@ -850,6 +917,44 @@ public:
             entries.emplace_back(&key, &array);
         }
         setHashMap(map, std::move(entries));
+    }
+
+    void updateGroundCover(const JavaGroundCoverEdit &update) {
+        auto &dimension = edit(*update.dimension);
+        const auto *original = findGroundCover(&dimension, update.id);
+        const auto edited = update.world->groundCover.constFind(update.id);
+        const Object *replacement = nullptr;
+        if (edited != update.world->groundCover.cend()) {
+            const auto &source = builder_.groundCover(update.id, edited->settings, update.world->customTerrain);
+            replacement = original && update.original ? &editGroundCover(*original, source, *update.original, edited->settings) : transplant(&source);
+        }
+        const auto *existing = dimension.get("customLayers");
+        auto layers = existing ? existing->children : std::vector<const Object *>{};
+        const auto entry = std::find_if(layers.begin(), layers.end(), [&](const auto *layer) { return isGroundCover(layer, update.id); });
+        if (entry != layers.end()) {
+            if (replacement) { *entry = replacement; }
+            else { layers.erase(entry); }
+        } else if (replacement) {
+            layers.push_back(replacement);
+        }
+        if (existing || replacement) {
+            const auto *prototype = transplant(&builder_.type("overlays"));
+            auto &list = target_.create(Object::Kind::Instance);
+            list = existing && existing->is("java.util.ArrayList") ? *existing : *prototype;
+            setArrayList(list, layers);
+            dimension.fields["customLayers"] = &list;
+        }
+        if (!original) { return; }
+        for (const auto &[position, tile] : mapEntries(field(dimension, "tiles"))) {
+            const auto *bits = tile->get("bitLayerData");
+            if (!bits) { continue; }
+            auto entries = mapEntries(*bits);
+            const auto match = std::find_if(entries.begin(), entries.end(), [&](const auto &pair) { return isGroundCover(pair.first, update.id); });
+            if (match == entries.end()) { continue; }
+            if (replacement) { match->first = replacement; }
+            else { entries.erase(match); }
+            setHashMap(edit(*bits), std::move(entries));
+        }
     }
 
     void resize(const JavaTileMapEdit &update) {
@@ -886,7 +991,7 @@ public:
                 for (int i = 0; i < TileArea; ++i) {
                     if (update.world->hasGroundCover(layer.value(), origin + QPoint(i % TileSize, i / TileSize))) { mask.set(i); }
                 }
-                if (mask.used) { put({added, layer.key(), true, mask.bytes(), true}); }
+                if (mask.used) { put({added, layer.key(), true, mask.bytes(), true, &dimension}); }
             }
         }
         QRect bounds;
@@ -981,6 +1086,53 @@ public:
 private:
     static Object &edit(const Object &object) { return const_cast<Object &>(object); }
 
+    const Object *findGroundCover(const Object *dimension, const QString &id) const {
+        if (const auto *layers = dimension ? dimension->get("customLayers") : nullptr) {
+            const auto found = std::find_if(layers->children.cbegin(), layers->children.cend(), [&](const auto *layer) {
+                return isGroundCover(layer, id);
+            });
+            if (found != layers->children.cend()) { return *found; }
+        }
+        const auto found = existingGroundCover_.find(id);
+        return found == existingGroundCover_.end() ? nullptr : found->second;
+    }
+
+    Object &editGroundCover(const Object &original, const Object &source, const GroundCoverSettings &before, const GroundCoverSettings &after) {
+        auto &value = target_.create(Object::Kind::Instance);
+        value = original;
+        const auto setField = [&](const char *name, bool changed) {
+            if (changed) { value.fields[name] = transplant(source.get(name)); }
+        };
+        setField("name", before.name != after.name);
+        setField("description", before.name != after.name || before.thickness != after.thickness);
+        setField("palette", before.palette != after.palette || before.palette.isNull() != after.palette.isNull());
+        setField("index", before.exportIndex != after.exportIndex);
+        setField("edgeShape", before.edge != after.edge);
+        setField("layerAnchor", before.anchor != after.anchor);
+        setField("noiseSettings", before.variation != after.variation);
+        if (before.material != after.material) {
+            value.fields["material"] = nullptr;
+            setField("mixedMaterial", true);
+        }
+        const auto setScalar = [&](const char *name, bool changed) {
+            if (changed) { value.scalars[name] = source.number(name); }
+        };
+        setScalar("priority", before.priority != after.priority);
+        setScalar("thickness", before.thickness != after.thickness);
+        setScalar("edgeWidth", before.edgeWidth != after.edgeWidth);
+        setScalar("smooth", before.smooth != after.smooth);
+        setScalar("export", before.exportLayer != after.exportLayer);
+        setScalar("hide", before.hidden != after.hidden);
+        setScalar("opacity", before.opacity != after.opacity);
+        if (before.color != after.color) {
+            value.scalars["colour"] = 0;
+            for (auto &[field, number] : value.shadowScalars) {
+                if (field->name == "colour") { number = qint32(after.color); }
+            }
+        }
+        return value;
+    }
+
     static Entries mapEntries(const Object &map) {
         if (!map.is("java.util.HashMap") || map.children.size() % 2 != 0) {
             throw std::runtime_error("This Java project uses an unsupported map layout.");
@@ -1012,6 +1164,7 @@ private:
             if (entry != existingEnums_.end()) { return entry->second; }
         } else if (value->kind == Object::Kind::Instance &&
                    value->descriptor->text.startsWith("org.pepsoft.worldpainter.layers.") &&
+                   !value->is(GroundCoverClass) &&
                    value->get("id") && value->get("id")->kind == Object::Kind::String) {
             layerName = value->descriptor->text.section('.', -1);
             const auto entry = existingLayers_.find(layerName);
@@ -1048,8 +1201,21 @@ private:
         for (auto &field : copy.fields) { field.second = transplant(field.second); }
         for (auto &child : copy.children) { child = transplant(child); }
         for (auto &annotation : copy.annotations) { annotation.object = transplant(annotation.object); }
-        if (!copy.shadowFields.empty() || !copy.shadowScalars.empty()) {
-            throw std::runtime_error("A new Java project object contains unexpected inherited fields.");
+        if (!value->shadowFields.empty() || !value->shadowScalars.empty()) {
+            copy.shadowFields.clear();
+            copy.shadowScalars.clear();
+            for (auto *type = value->descriptor; type; type = type->descriptor) {
+                const auto *targetType = transplant(type);
+                for (std::size_t i = 0; i < type->definitions.size(); ++i) {
+                    const auto *original = &type->definitions[i], *field = &targetType->definitions[i];
+                    if (const auto entry = value->shadowFields.find(original); entry != value->shadowFields.end()) {
+                        copy.shadowFields[field] = transplant(entry->second);
+                    }
+                    if (const auto entry = value->shadowScalars.find(original); entry != value->shadowScalars.end()) {
+                        copy.shadowScalars[field] = entry->second;
+                    }
+                }
+            }
         }
         return &copy;
     }
@@ -1086,8 +1252,9 @@ void writeJavaTerrainPreset(const CustomTerrain &terrain, const QString &path) {
 void patchJavaProject(java::Stream &graph, const java::Object &root, std::vector<JavaTileLayerBuffer> buffers,
                       const std::vector<JavaTileMapEdit> &tileMaps, const std::vector<JavaNewDimension> &dimensions,
                       const std::vector<JavaCustomTerrainEdit> &materials,
-                      const std::vector<JavaTerrainLayerEdit> &terrainLayers) {
+                      const std::vector<JavaTerrainLayerEdit> &terrainLayers, const std::vector<JavaGroundCoverEdit> &groundCover) {
     ProjectEditor editor(graph);
+    for (const auto &cover : groundCover) { editor.updateGroundCover(cover); }
     for (auto &buffer : buffers) { editor.put(std::move(buffer)); }
     for (const auto &tileMap : tileMaps) { editor.resize(tileMap); }
     editor.addDimensions(root, dimensions);

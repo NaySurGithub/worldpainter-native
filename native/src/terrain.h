@@ -337,6 +337,7 @@ public:
     void setUndergroundBiome(std::optional<Biome> biome);
     void setTerrainLayers(std::optional<Terrain> subsurface, bool topFollowsTerrain, bool subsurfaceFollowsTerrain);
     void setCustomTerrain(Terrain slot, std::optional<CustomTerrain> definition);
+    void setGroundCover(QString id, std::optional<GroundCoverSettings> settings);
     QList<Terrain> importCustomTerrains(QVector<CustomTerrain> definitions, bool duplicateIdentities);
     bool usesTerrain(Terrain terrain) const;
     void setSelection(bool selected);
@@ -350,6 +351,7 @@ signals:
     void dimensionsChanged();
     void overlaysChanged();
     void customTerrainChanged();
+    void groundCoverChanged();
 
 private:
     friend class StrokeCommand;
@@ -360,6 +362,7 @@ private:
     friend class DimensionEdgesCommand;
     friend class SurfaceSettingsCommand;
     friend class CustomTerrainCommand;
+    friend class GroundCoverCommand;
     friend class SelectionCommand;
     void applyStamp(QPointF point);
     float filterStrength(QPoint point, float strength) const;

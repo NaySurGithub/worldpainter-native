@@ -203,6 +203,7 @@ Editor::Editor(QWidget *parent) : QMainWindow(parent), document_(this), canvas_(
     connect(&document_.history(), &QUndoStack::cleanChanged, this, &Editor::updateDocumentLabels);
     connect(&document_, &Document::reset, this, &Editor::updateDocumentLabels);
     connect(&document_, &Document::customTerrainChanged, this, &Editor::updateDocumentLabels);
+    connect(&document_, &Document::groundCoverChanged, this, &Editor::updateDocumentLabels);
     connect(&document_, &Document::dimensionsChanged, this, &Editor::updateDimensionChoices);
     adopt(generate("Alder Coast", QRect(-256, -256, 512, 512), 4242, 62, Landscape::Archipelago));
     selectTool(Tool::Raise);
@@ -433,7 +434,14 @@ QWidget *Editor::buildInspector() {
         if (item.metaType().id() == QMetaType::QString) { brush.groundCover = item.toString(); }
         else { brush.groundCover.clear(); brush.layer = Layer(item.toInt()); }
     });
-    paintPages_->addWidget(layers_);
+    auto *layerPanel = new QWidget;
+    auto *layerLayout = new QVBoxLayout(layerPanel);
+    layerLayout->setContentsMargins(0, 0, 0, 0);
+    layerLayout->addWidget(layers_);
+    auto *groundCover = new QPushButton("Ground Cover…", layerPanel);
+    connect(groundCover, &QPushButton::clicked, this, &Editor::manageGroundCover);
+    layerLayout->addWidget(groundCover);
+    paintPages_->addWidget(layerPanel);
     auto *fluid = new QComboBox;
     fluid->addItems({"Water", "Lava"});
     connect(fluid, &QComboBox::currentIndexChanged, this, [this](int i) { canvas_->brush().floodWithLava = i == 1; });
@@ -551,6 +559,7 @@ void Editor::buildMenus() {
     auto *customTerrain = edit->addAction("Custom terrain…", this, &Editor::manageCustomTerrain);
     customTerrain->setObjectName("CustomTerrainAction");
     edit->addAction("Terrain layers…", this, &Editor::editTerrainLayers);
+    edit->addAction("Ground Cover…", this, &Editor::manageGroundCover)->setObjectName("GroundCoverAction");
     edit->addAction("Underground biome…", this, &Editor::editUndergroundBiome);
     edit->addAction("Add dimension…", this, &Editor::newDimension);
     auto *selection = menuBar()->addMenu("&Selection");
@@ -741,6 +750,50 @@ void Editor::manageCustomTerrain() {
 void Editor::selectTerrainMaterial(Terrain terrain) {
     materials_->setCurrentIndex(materials_->findData(int(terrain)));
     selectTool(Tool::Paint);
+}
+
+void Editor::manageGroundCover() {
+    const auto &layers = document_.world().groundCover;
+    QDialog picker(this);
+    picker.setObjectName("GroundCoverPicker");
+    auto *layout = form(picker, "Ground Cover");
+    auto *choices = new QComboBox(&picker);
+    choices->addItem("New Ground Cover", QString());
+    for (auto it = layers.cbegin(); it != layers.cend(); ++it) {
+        choices->addItem(swatch(QColor::fromRgb(it->settings.color)), it->settings.name, it.key());
+    }
+    choices->setCurrentIndex(std::max(0, choices->findData(canvas_->brush().groundCover)));
+    layout->addRow("Layer", choices);
+    auto *buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &picker);
+    auto *edit = buttons->button(QDialogButtonBox::Ok);
+    auto *remove = buttons->addButton("Remove", QDialogButtonBox::ActionRole);
+    constexpr int Remove = 2;
+    const auto refresh = [&] {
+        const bool existing = choices->currentIndex() > 0;
+        edit->setText(existing ? "Edit" : "Create");
+        remove->setEnabled(existing);
+    };
+    connect(choices, &QComboBox::currentIndexChanged, &picker, refresh);
+    connect(buttons, &QDialogButtonBox::accepted, &picker, &QDialog::accept);
+    connect(buttons, &QDialogButtonBox::rejected, &picker, &QDialog::reject);
+    connect(remove, &QPushButton::clicked, &picker, [&] { picker.done(Remove); });
+    layout->addRow(buttons);
+    refresh();
+    const int result = picker.exec();
+    if (result == QDialog::Rejected) { return; }
+    auto id = choices->currentData().toString();
+    if (result == Remove) {
+        document_.setGroundCover(id, std::nullopt);
+        return;
+    }
+    auto settings = id.isEmpty() ? GroundCoverSettings{.material = {.name = "Gravel", .rows = {{legacyTerrainMaterial(13, 0)}}}}
+                                 : layers.constFind(id)->settings;
+    if (const auto edited = editGroundCover(this, std::move(settings))) {
+        if (id.isEmpty()) { id = QUuid::createUuid().toString(QUuid::WithoutBraces); }
+        document_.setGroundCover(id, edited);
+        layers_->setCurrentIndex(layers_->findData(id));
+        selectTool(Tool::Layer);
+    }
 }
 
 bool Editor::importTerrainPresets(QStringList paths, std::optional<Terrain> replace) {

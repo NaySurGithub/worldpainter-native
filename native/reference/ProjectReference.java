@@ -1,3 +1,4 @@
+import java.awt.Color;
 import java.awt.Point;
 import java.io.File;
 import java.io.FileInputStream;
@@ -49,6 +50,7 @@ import org.pepsoft.worldpainter.layers.NotPresentBlock;
 import org.pepsoft.worldpainter.layers.ReadOnly;
 import org.pepsoft.worldpainter.layers.Resources;
 import org.pepsoft.worldpainter.layers.Void;
+import org.pepsoft.worldpainter.layers.groundcover.GroundCoverLayer;
 import org.pepsoft.worldpainter.layers.exporters.AbstractCavesExporter.CaveDecorationSettings;
 import org.pepsoft.worldpainter.layers.exporters.CavernsExporter.CavernsSettings;
 import org.pepsoft.worldpainter.layers.exporters.CavesExporter.CavesSettings;
@@ -172,6 +174,59 @@ public final class ProjectReference {
         try (var out = new ObjectOutputStream(new GZIPOutputStream(new FileOutputStream(output)))) {
             out.writeObject(material);
         }
+    }
+
+    private static void authorGroundCover(String original, String edited) throws Exception {
+        final var world = flatWorld("Created in C++ 🌍");
+        final var surface = world.getDimension(Dimension.Anchor.NORMAL_DETAIL);
+        surface.setLayerSettings(Resources.INSTANCE, null);
+        final var layerId = org.pepsoft.worldpainter.layers.Layer.class.getDeclaredField("id");
+        layerId.setAccessible(true);
+        final var mixId = MixedMaterial.class.getDeclaredField("id");
+        mixId.setAccessible(true);
+        final var variation = new NoiseSettings();
+        variation.setSeed(27);
+        variation.setRange(3);
+        variation.setRoughness(2);
+        variation.setScale(0.875f);
+        final var gravel = MixedMaterial.create("Gravel mix", Material.GRAVEL);
+        mixId.set(gravel, new UUID(0x456789abcd124000L, 0x8100000000000011L));
+        final var river = new GroundCoverLayer("River gravel", gravel, new Color(0x80483b));
+        layerId.set(river, "river-gravel.1");
+        river.setThickness(5);
+        river.setEdgeWidth(6);
+        river.setEdgeShape(GroundCoverLayer.EdgeShape.LINEAR);
+        river.setNoiseSettings(variation);
+        river.setOpacity(0.625f);
+        river.setExportIndex(31);
+        river.setPalette("Rivers");
+
+        final var snowMix = MixedMaterial.create("Snow", Material.SNOW_EIGHT_LAYERS);
+        mixId.set(snowMix, new UUID(0x456789abcd124000L, 0x8100000000000012L));
+        final var snow = new GroundCoverLayer("Snow trim", snowMix, Color.WHITE);
+        layerId.set(snow, "snow-trim.2");
+        snow.setThickness(2);
+        surface.setCustomLayers(java.util.List.of(river, snow));
+        for (int z = 13; z <= 15; z++) {
+            for (int x = 11; x <= 13; x++) { surface.setBitLayerValueAt(river, x, z, true); }
+        }
+        surface.setBitLayerValueAt(snow, 52, 33, true);
+        write(original, world, null);
+
+        river.setName("Shallow gravel");
+        river.setThickness(-3);
+        river.setPaint(new Color(0x4c715f));
+        final var clayMix = MixedMaterial.create("Clay mix", Material.CLAY);
+        mixId.set(clayMix, new UUID(0x456789abcd124000L, 0x8100000000000013L));
+        final var clay = new GroundCoverLayer("Clay bed", clayMix, new Color(0xd0a675));
+        layerId.set(clay, "clay-bed.3");
+        clay.setThickness(-5);
+        surface.getTile(0, 0).clearLayerData(snow);
+        surface.setCustomLayers(java.util.List.of(river, clay));
+        for (int z = 73; z <= 75; z++) {
+            for (int x = 71; x <= 73; x++) { surface.setBitLayerValueAt(clay, x, z, true); }
+        }
+        write(edited, world, null);
     }
 
     private static void checkMaterialPreset(String source, String candidate) throws Exception {
@@ -299,6 +354,9 @@ public final class ProjectReference {
         types.put("customMaterial", new MixedMaterial("Schema mix", new MixedMaterial.Row[]{
                 new MixedMaterial.Row(grain, 2, 1), new MixedMaterial.Row(Material.STONE, 3, 1)
         }, -1, 0x654321, new NoiseSettings(), 0, 0, false));
+        types.put("groundCover", new GroundCoverLayer("Schema cover", (MixedMaterial) types.get("customMaterial"), Color.ORANGE));
+        types.put("groundCoverEdges", GroundCoverLayer.EdgeShape.values());
+        types.put("groundCoverAnchors", GroundCoverLayer.LayerAnchor.values());
         types.put("generators", Generator.values());
         types.put("netherGenerator", new SeededGenerator(Generator.NETHER, SEED));
         types.put("endGenerator", new SeededGenerator(Generator.END, SEED));
@@ -328,6 +386,7 @@ public final class ProjectReference {
             case "authored-factory" -> writeAuthoredFactory(args[1], args[2], args[3]);
             case "check-authored-factory" -> checkAuthoredFactory(args[1], args[2]);
             case "authored-materials" -> authorMaterials(args[1], args[2], args.length > 3 ? args[3] : null);
+            case "authored-ground-cover" -> authorGroundCover(args[1], args[2]);
             case "rewrite-terrain-preset" -> writeMaterialPreset(loadMaterialPreset(args[1]), args[2]);
             case "check-terrain-preset" -> checkMaterialPreset(args[1], args[2]);
             case "layers" -> {

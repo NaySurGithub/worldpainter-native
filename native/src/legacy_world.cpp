@@ -779,6 +779,7 @@ void writeLegacyCopy(QByteArrayView source, const Project &project, const QStrin
     std::vector<DeferredTileMap> deferredMaps;
     std::vector<JavaNewDimension> newDimensions;
     std::vector<std::tuple<DimensionKey, const SurfaceSettings *, bool>> layerEdits;
+    std::vector<std::tuple<DimensionKey, const World *, QString, std::optional<GroundCoverSettings>>> coverEdits;
     for (auto it = project.dimensions.cbegin(); it != project.dimensions.cend(); ++it) {
         const auto key = it.key();
         const auto &world = it.value();
@@ -813,10 +814,15 @@ void writeLegacyCopy(QByteArrayView source, const Project &project, const QStrin
                 world.frostSettings == initial.frostSettings && world.overlays == initial.overlays &&
                 world.showOverlays == initial.showOverlays && world.edges == initial.edges,
                 "Changed generator settings, borders, reference images or name cannot be written to this Java dimension yet.");
-        require(world.groundCover.keys() == initial.groundCover.keys(), "Java copies can paint existing Ground Cover layers.");
-        for (auto layer = world.groundCover.cbegin(); layer != world.groundCover.cend(); ++layer) {
-            require(layer->settings == initial.groundCover.constFind(layer.key())->settings,
-                    "Java copies preserve the original Ground Cover definitions.");
+        for (auto after = world.groundCover.cbegin(); after != world.groundCover.cend(); ++after) {
+            const auto before = initial.groundCover.constFind(after.key());
+            if (before == initial.groundCover.cend() || before->settings != after->settings) {
+                coverEdits.emplace_back(key, &world, after.key(), before == initial.groundCover.cend()
+                    ? std::nullopt : std::optional(before->settings));
+            }
+        }
+        for (auto before = initial.groundCover.cbegin(); before != initial.groundCover.cend(); ++before) {
+            if (!world.groundCover.contains(before.key())) { coverEdits.emplace_back(key, &world, before.key(), before->settings); }
         }
         if (world.bounds == initial.bounds && world.cells == initial.cells && world.spawn == initial.spawn &&
             world.groundCover == initial.groundCover) { continue; }
@@ -1000,7 +1006,7 @@ void writeLegacyCopy(QByteArrayView source, const Project &project, const QStrin
         }
         if (removedTiles || !addedTiles.empty()) { deferredMaps.push_back({key, &world, std::move(addedTiles)}); }
     }
-    if (!deferred.empty() || !deferredMaps.empty() || !newDimensions.empty() || !materialEdits.empty() || !layerEdits.empty()) {
+    if (!deferred.empty() || !deferredMaps.empty() || !newDimensions.empty() || !materialEdits.empty() || !layerEdits.empty() || !coverEdits.empty()) {
         auto graph = java::read(std::move(data));
         const auto *structuralRoot = findWorld(graph);
         const auto structuralDimensions = findDimensions(*structuralRoot);
@@ -1012,7 +1018,8 @@ void writeLegacyCopy(QByteArrayView source, const Project &project, const QStrin
             if (surface == surfaces.cend()) {
                 surface = surfaces.insert(edit.dimension, surfaceOf(*structuralRoot, edit.dimension, structuralDimensions.value(edit.dimension)));
             }
-            updates.push_back({surface->tiles.at(edit.tileIndex).tile, std::move(edit.layer), edit.bitLayer, std::move(edit.bytes), edit.custom});
+            updates.push_back({surface->tiles.at(edit.tileIndex).tile, std::move(edit.layer), edit.bitLayer, std::move(edit.bytes),
+                               edit.custom, surface->dimension});
         }
         std::vector<JavaTileMapEdit> tileMaps;
         for (auto &edit : deferredMaps) {
@@ -1022,7 +1029,11 @@ void writeLegacyCopy(QByteArrayView source, const Project &project, const QStrin
         for (const auto &[key, settings, subsurface] : layerEdits) {
             terrainLayers.push_back({structuralDimensions.value(key), settings, subsurface});
         }
-        patchJavaProject(graph, *structuralRoot, std::move(updates), tileMaps, newDimensions, materialEdits, terrainLayers);
+        std::vector<JavaGroundCoverEdit> groundCover;
+        for (auto &[key, world, id, original] : coverEdits) {
+            groundCover.push_back({structuralDimensions.value(key), world, std::move(id), std::move(original)});
+        }
+        patchJavaProject(graph, *structuralRoot, std::move(updates), tileMaps, newDimensions, materialEdits, terrainLayers, groundCover);
         data = java::write(graph);
     }
     const auto compressed = altered ? nbt::zip(data, true) : QByteArray{};

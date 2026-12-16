@@ -52,6 +52,7 @@ if(BUILD_TESTING)
     add_test(NAME ground_cover_parity COMMAND worldpainter_checks --check-ground-cover
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/ground-cover.world"
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/ground-cover-1.12.world")
+    add_test(NAME ground_cover_authoring_parity COMMAND worldpainter_checks --check-ground-cover-authoring)
     add_executable(export_parity tests/export_parity.cpp)
     target_link_libraries(export_parity PRIVATE worldpainter_core)
     add_test(NAME export_parity COMMAND export_parity)

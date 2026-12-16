@@ -551,6 +551,27 @@ private:
     QMap<Terrain, CustomTerrain> alternate_;
 };
 
+class GroundCoverCommand : public QUndoCommand {
+public:
+    GroundCoverCommand(Document &document, QMap<QString, GroundCoverLayer> layers, QString text)
+        : QUndoCommand(std::move(text)), document_(document), dimension_(document.active_), alternate_(std::move(layers)) {}
+    void undo() override { swap(); }
+    void redo() override { swap(); }
+
+private:
+    void swap() {
+        document_.worldFor(dimension_).groundCover.swap(alternate_);
+        if (document_.active_ == dimension_) {
+            emit document_.groundCoverChanged();
+            emit document_.changed(document_.world_.bounds);
+        }
+    }
+
+    Document &document_;
+    DimensionKey dimension_;
+    QMap<QString, GroundCoverLayer> alternate_;
+};
+
 Document::Document(QObject *parent) : QObject(parent) { history_.setUndoLimit(80); }
 
 void Document::replace(World world) {
@@ -776,6 +797,25 @@ void Document::setCustomTerrain(Terrain slot, std::optional<CustomTerrain> defin
     if (definitions != world_.customTerrain) {
         history_.push(new CustomTerrainCommand(*this, std::move(definitions),
             definition ? "Edit custom terrain" : "Remove custom terrain"));
+    }
+}
+
+void Document::setGroundCover(QString id, std::optional<GroundCoverSettings> settings) {
+    endStroke();
+    auto layers = world_.groundCover;
+    require(!id.isEmpty() && id.size() <= 4096, "Choose a valid Ground Cover layer identity.");
+    if (settings) {
+        require(validGroundCover(*settings), "The Ground Cover layer has invalid settings.");
+        auto &layer = layers[id];
+        if (settings->material.identity.isNull()) {
+            settings->material.identity = QUuid::createUuid();
+        }
+        layer.settings = std::move(*settings);
+    } else {
+        layers.remove(id);
+    }
+    if (layers != world_.groundCover) {
+        history_.push(new GroundCoverCommand(*this, std::move(layers), settings ? "Edit Ground Cover" : "Remove Ground Cover"));
     }
 }
 

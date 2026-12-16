@@ -220,11 +220,29 @@ void DesktopChecks::paintGroundCover() {
     auto *canvas = editor.findChild<Canvas *>();
     auto *document = editor.findChild<Document *>();
     auto *layers = editor.findChild<QComboBox *>("PaintLayers");
-    QVERIFY(canvas && document && layers);
-    auto world = generate("Ground Cover", {0, 0, 64, 64}, 9, 62, Landscape::Flat);
-    world.groundCover.insert("test-cover", GroundCoverLayer{.settings = {.name = "Gravel surface",
-        .material = {.name = "Gravel", .rows = {{legacyTerrainMaterial(13, 0)}}}}});
-    document->replace(std::move(world));
+    auto *action = editor.findChild<QAction *>("GroundCoverAction");
+    QVERIFY(canvas && document && layers && action);
+    document->replace(generate("Ground Cover", {0, 0, 64, 64}, 9, 62, Landscape::Flat));
+    QTimer watchdog;
+    watchdog.setSingleShot(true);
+    connect(&watchdog, &QTimer::timeout, &editor, [] {
+        while (auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget())) { dialog->reject(); }
+    });
+    watchdog.start(3000);
+    QTimer::singleShot(0, &editor, [&] {
+        auto *picker = editor.findChild<QDialog *>("GroundCoverPicker");
+        QVERIFY(picker);
+        picker->accept();
+        QTimer::singleShot(0, &editor, [&] {
+            auto *dialog = editor.findChild<QDialog *>("GroundCoverDialog");
+            QVERIFY(dialog);
+            dialog->findChild<QLineEdit *>("GroundCoverName")->setText("Gravel surface");
+            dialog->findChild<QDialogButtonBox *>()->button(QDialogButtonBox::Save)->click();
+        });
+    });
+    action->trigger();
+    QCOMPARE(document->world().groundCover.size(), 1);
+    const auto id = document->world().groundCover.cbegin().key();
     canvas->fitWorld();
     canvas->setFocus();
     QTest::keyClick(canvas, Qt::Key_L);
@@ -232,12 +250,14 @@ void DesktopChecks::paintGroundCover() {
     const int custom = layers->findText("Gravel surface");
     QVERIFY(custom >= 0);
     layers->setCurrentIndex(custom);
-    QCOMPARE(canvas->brush().groundCover, QStringLiteral("test-cover"));
+    QCOMPARE(canvas->brush().groundCover, id);
     canvas->brush().strength = 100;
     QTest::mouseClick(canvas, Qt::LeftButton, Qt::NoModifier, canvas->rect().center());
-    QVERIFY(document->world().groundCover.constFind("test-cover")->painted.count(true) > 0);
+    QVERIFY(document->world().groundCover.constFind(id)->painted.count(true) > 0);
     document->history().undo();
-    QVERIFY(document->world().groundCover.constFind("test-cover")->painted.isEmpty());
+    QVERIFY(document->world().groundCover.constFind(id)->painted.isEmpty());
+    document->history().undo();
+    QVERIFY(document->world().groundCover.isEmpty());
 }
 } // namespace
 

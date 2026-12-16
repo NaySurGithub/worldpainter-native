@@ -375,6 +375,52 @@ void checkCustomMaterialAuthoring(const QString &original, const QString &edited
     require(restored.customTerrain == document.world().customTerrain && restored.surfaceSettings == document.world().surfaceSettings &&
             restored.at({13, 14}).terrain == slot(5), "Edited Java material identities, assignments, and mixes round trip");
 }
+
+void authorGroundCover(const QString &original, const QString &edited) {
+    using namespace wp;
+    const auto identity = [](int offset) { return QUuid(0x456789ab, 0xcd12, 0x4000, 0x81, 0, 0, 0, 0, 0, 0, offset); };
+    const QString riverId = "river-gravel.1", snowId = "snow-trim.2", clayId = "clay-bed.3";
+    Document document;
+    document.replace(flatJavaProject());
+    auto river = GroundCoverSettings{.name = "River gravel", .palette = "Rivers",
+        .material = {.name = "Gravel mix", .rows = {{legacyTerrainMaterial(13, 0), 3}}, .identity = identity(17)},
+        .exportIndex = 31, .color = qRgb(128, 72, 59), .opacity = 0.625f, .thickness = 5, .edgeWidth = 6,
+        .edge = GroundCoverSettings::Edge::Linear, .variation = CustomTerrain::Variation{3, 2, 0.875f, 27}};
+    document.setGroundCover(riverId, river);
+    document.setGroundCover(snowId, GroundCoverSettings{.name = "Snow trim",
+        .material = {.name = "Snow", .rows = {{legacyTerrainMaterial(78, 7), 3}}, .identity = identity(18)},
+        .color = qRgb(255, 255, 255), .thickness = 2});
+    auto brush = Brush{.tool = Tool::Layer, .shape = BrushShape::Square, .radius = 1, .strength = 100, .groundCover = riverId};
+    document.applyBrush(brush, {12, 14});
+    auto project = document.project();
+    auto &authored = project.dimensions[Overworld];
+    auto &snow = authored.groundCover[snowId].painted;
+    snow.resize(authored.cells.size());
+    snow.setBit(authored.index({52, 33}));
+    writeJavaProject(project, original, 1700000000000LL);
+    const auto opened = readLegacyWorld(original);
+    require(opened.world.groundCover == authored.groundCover, "New Java project retained authored Ground Cover");
+
+    document.replace(opened.project());
+    river.name = "Shallow gravel";
+    river.thickness = -3;
+    river.color = qRgb(76, 113, 95);
+    document.setGroundCover(riverId, river);
+    document.setGroundCover(snowId, std::nullopt);
+    document.history().undo();
+    require(document.world().hasGroundCover(*document.world().groundCover.constFind(snowId), {52, 33}),
+            "Undo restored the removed Ground Cover and its paint");
+    document.history().redo();
+    document.setGroundCover(clayId, GroundCoverSettings{.name = "Clay bed",
+        .material = {.name = "Clay mix", .rows = {{legacyTerrainMaterial(82, 0), 3}}, .identity = identity(19)},
+        .color = qRgb(208, 166, 117), .thickness = -5});
+    brush.groundCover = clayId;
+    document.applyBrush(brush, {72, 74});
+    project = document.project();
+    writeLegacyCopy(project.legacySource, project, edited);
+    require(readLegacyWorld(edited).world.groundCover == project.dimensions.constFind(Overworld)->groundCover,
+            "Edited Java project retained the added and edited Ground Cover layers");
+}
 }
 
 int main(int argc, char **argv) {
@@ -412,6 +458,25 @@ int main(int argc, char **argv) {
         if (arguments.size() >= 5 && arguments[1] == "--export-ground-cover") {
             exportGroundCover(arguments[2], arguments[3],
                 arguments[4] == "1.12" ? ExportSettings::Edition::Java112 : ExportSettings::Edition::Java12111, arguments.value(5));
+            return 0;
+        }
+        if (arguments.size() == 4 && arguments[1] == "--author-ground-cover") {
+            authorGroundCover(arguments[2], arguments[3]);
+            return 0;
+        }
+        if (arguments.size() == 2 && arguments[1] == "--check-ground-cover-authoring") {
+            QTemporaryDir directory;
+            require(directory.isValid(), "Could not create a Ground Cover authoring directory");
+            const auto original = directory.filePath("authored.world");
+            const auto edited = directory.filePath("edited.world");
+            authorGroundCover(original, edited);
+            for (const auto &[path, digest] : {std::pair{original, "b45638afb7a4773d075d0f843022fec31354059cfb24ecd8bdef02afefd2b510"},
+                                              {edited, "33f4e92d9ab89b03ea4181ab6fdc0b75494255c41cb386df1e9100b724c83409"}}) {
+                QFile created(path);
+                require(created.open(QIODevice::ReadOnly) &&
+                    QCryptographicHash::hash(created.readAll(), QCryptographicHash::Sha256).toHex() == digest,
+                    "Authored Ground Cover project differs from the Java reference");
+            }
             return 0;
         }
         if (arguments.size() == 4 && arguments[1] == "--check-ground-cover") {
