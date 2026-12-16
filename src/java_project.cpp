@@ -29,6 +29,7 @@ constexpr auto GroundCoverClass = "org.pepsoft.worldpainter.layers.groundcover.G
 constexpr auto UndergroundPocketsClass = "org.pepsoft.worldpainter.layers.pockets.UndergroundPocketsLayer";
 constexpr auto CombinedLayerClass = "org.pepsoft.worldpainter.layers.CombinedLayer";
 constexpr auto PlantLayerClass = "org.pepsoft.worldpainter.layers.plants.PlantLayer";
+constexpr auto ObjectLayerClass = "org.pepsoft.worldpainter.layers.Bo2Layer";
 
 const Object &field(const Object &object, const QString &name) {
     if (const auto *value = object.get(name)) { return *value; }
@@ -36,7 +37,7 @@ const Object &field(const Object &object, const QString &name) {
 }
 
 bool isCustomLayer(const Object *layer, QStringView id, bool bitLayer) {
-    if (!layer || !(bitLayer ? layer->is(GroundCoverClass) || layer->is(PlantLayerClass) : layer->is(UndergroundPocketsClass) || layer->is(CombinedLayerClass))) {
+    if (!layer || !(bitLayer ? layer->is(GroundCoverClass) || layer->is(PlantLayerClass) : layer->is(UndergroundPocketsClass) || layer->is(CombinedLayerClass) || layer->is(ObjectLayerClass))) {
         return false;
     }
     const auto *identity = layer->get("id");

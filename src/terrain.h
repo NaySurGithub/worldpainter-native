@@ -52,7 +52,7 @@ enum class FlattenMode { Both, RaiseOnly, LowerOnly };
 enum class SelectionFilter { Anywhere, Inside, Outside };
 enum class Landscape { Archipelago, Mountains, Hills, Flat };
 struct CustomLayerTarget {
-    enum class Type { GroundCover, UndergroundPockets, Combined, Plants };
+    enum class Type { GroundCover, UndergroundPockets, Combined, Plants, Objects };
     Type type;
     QString id;
     bool operator==(const CustomLayerTarget &) const = default;
@@ -105,6 +105,7 @@ struct Brush {
     BrushTarget exceptOn;
     SelectionFilter selection = SelectionFilter::Anywhere;
     QString groundCover;
+    // A layer painted with intensities 0 to 15: Underground Pockets or Custom Objects.
     QString undergroundPockets;
     QString combinedLayer;
     quint8 annotation = 14;
@@ -502,6 +503,11 @@ struct World {
     quint8 pocketIntensity(const UndergroundPockets &pockets, QPoint point) const;
     void setPocketIntensity(UndergroundPockets &pockets, QPoint point, quint8 value) const;
     quint8 objectIntensity(const CustomObjectLayer &layer, QPoint point) const;
+    // Paint of an intensity custom layer (Underground Pockets or Custom Objects), or null.
+    QByteArray *nibbleLayerPaint(const QString &id);
+    const QByteArray *nibbleLayerPaint(const QString &id) const;
+    quint8 nibbleIntensity(const QString &id, QPoint point) const;
+    void setNibbleIntensity(const QString &id, QPoint point, quint8 value);
     void setObjectIntensity(CustomObjectLayer &layer, QPoint point, quint8 value) const;
 };
 

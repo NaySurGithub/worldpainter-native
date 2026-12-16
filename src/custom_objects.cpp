@@ -5,6 +5,7 @@
 #include "nbt.h"
 
 #include <QFileInfo>
+#include <QDataStream>
 #include <QFile>
 #include <QHash>
 #include <QSet>
@@ -15,6 +16,7 @@
 #include <climits>
 #include <functional>
 #include <cmath>
+#include <cstring>
 #include <map>
 #include <stdexcept>
 
@@ -1131,6 +1133,152 @@ void postProcessObjects(ObjectWorld &world, int x1, int x2, int y1, int y2) {
             }
         }
     }
+}
+
+// --- Native project storage ---------------------------------------------------------------------------------------
+
+namespace {
+
+void writeMaterial(QDataStream &stream, const TerrainMaterial &material) {
+    const auto names = material.orderedPropertyNames();
+    stream << material.id << qint32(material.blockType) << qint32(material.blockData) << quint16(names.size());
+    for (const auto &name : names) { stream << name << material.properties.value(name); }
+}
+
+TerrainMaterial readMaterial(QDataStream &stream) {
+    TerrainMaterial material;
+    qint32 type, data;
+    quint16 count;
+    stream >> material.id >> type >> data >> count;
+    if (stream.status() != QDataStream::Ok || count > 64) { throw std::runtime_error("Invalid custom object material."); }
+    material.blockType = type;
+    material.blockData = data;
+    for (int i = 0; i < count; ++i) {
+        QString name, value;
+        stream >> name >> value;
+        material.properties.insert(name, value);
+        material.propertyOrder.append(name);
+    }
+    return material;
+}
+
+constexpr quint32 ObjectStorageVersion = 1;
+
+} // namespace
+
+QByteArray encodeObjectLayers(const QMap<QString, CustomObjectLayer> &layers) {
+    QByteArray bytes;
+    QDataStream stream(&bytes, QIODevice::WriteOnly);
+    stream.setVersion(QDataStream::Qt_6_5);
+    stream << ObjectStorageVersion << quint32(layers.size());
+    for (auto it = layers.cbegin(); it != layers.cend(); ++it) {
+        const auto &layer = it.value();
+        const quint8 flags = quint8(layer.hidden) | (quint8(layer.exportLayer) << 1) | (quint8(layer.discrete) << 2) | (quint8(layer.palette.isNull()) << 3);
+        stream << it.key() << layer.name << layer.description << layer.palette << qint32(layer.exportIndex.value_or(-1))
+               << qint32(layer.paletteIndex.value_or(-1)) << quint32(layer.color) << layer.opacity << qint32(layer.biome) << flags
+               << layer.icon << layer.pattern << layer.providerName << qint32(layer.density) << qint32(layer.gridX) << qint32(layer.gridY)
+               << qint32(layer.randomDisplacement) << layer.painted << quint32(layer.objects.size());
+        for (const auto &object : layer.objects) {
+            stream << quint8(object.kind) << object.name << qint32(object.size.x) << qint32(object.size.y) << qint32(object.size.z);
+            QByteArray blocks(reinterpret_cast<const char *>(object.blocks.constData()), object.blocks.size() * qsizetype(sizeof(qint32)));
+            stream << blocks << quint32(object.palette.size());
+            for (const auto &material : object.palette) { writeMaterial(stream, material); }
+            const auto &a = object.attributes;
+            stream << quint8(a.offset.has_value()) << qint32(a.offset.value_or(ObjectVector{}).x) << qint32(a.offset.value_or(ObjectVector{}).y)
+                   << qint32(a.offset.value_or(ObjectVector{}).z);
+            const quint32 bits = quint32(a.randomRotation) | quint32(a.needsFoundation) << 1 | quint32(a.spawnInWater) << 2 |
+                quint32(a.spawnInLava) << 3 | quint32(a.spawnOnLand) << 4 | quint32(a.spawnOnWater) << 5 | quint32(a.spawnOnLava) << 6 |
+                quint32(a.spawnOnWaterNoCollide) << 7 | quint32(a.extendFoundation) << 8 | quint32(a.randomRotationOnly) << 9 |
+                quint32(a.randomMirroringOnly) << 10 | quint32(a.connectBlocks) << 11 | quint32(a.manageWaterlogged) << 12 |
+                quint32(object.ignoreAir) << 13 | quint32(a.replaceWithAir.has_value()) << 14;
+            stream << bits << qint32(a.frequency) << qint32(a.collisionMode) << qint32(a.undergroundMode) << qint32(a.leafDecay)
+                   << qint32(a.heightMode) << qint32(a.verticalOffset) << qint32(a.yVariation) << a.file;
+            if (a.replaceWithAir) { writeMaterial(stream, *a.replaceWithAir); }
+            stream << quint32(object.blockEntities.size());
+            for (const auto &entity : object.blockEntities) { stream << entity; }
+            stream << quint32(object.deserializedNames.size());
+            for (const bool flag : object.deserializedNames) { stream << quint8(flag); }
+            stream << object.java << object.source;
+        }
+    }
+    return bytes;
+}
+
+QMap<QString, CustomObjectLayer> decodeObjectLayers(const QByteArray &bytes, qsizetype cells) {
+    QDataStream stream(bytes);
+    stream.setVersion(QDataStream::Qt_6_5);
+    quint32 version, count;
+    stream >> version >> count;
+    if (stream.status() != QDataStream::Ok || version != ObjectStorageVersion || count > 1024) { throw std::runtime_error("Invalid Custom Objects layers."); }
+    QMap<QString, CustomObjectLayer> layers;
+    for (quint32 i = 0; i < count; ++i) {
+        CustomObjectLayer layer;
+        QString id;
+        qint32 exportIndex, paletteIndex, biome, density, gridX, gridY, displacement;
+        quint32 color, objects;
+        quint8 flags;
+        stream >> id >> layer.name >> layer.description >> layer.palette >> exportIndex >> paletteIndex >> color >> layer.opacity >> biome >> flags
+               >> layer.icon >> layer.pattern >> layer.providerName >> density >> gridX >> gridY >> displacement >> layer.painted >> objects;
+        if (stream.status() != QDataStream::Ok || objects > 65536 || id.isEmpty() || (!layer.painted.isEmpty() && layer.painted.size() != (cells + 1) / 2)) {
+            throw std::runtime_error("Invalid Custom Objects layer.");
+        }
+        if (exportIndex >= 0) { layer.exportIndex = exportIndex; }
+        if (paletteIndex >= 0) { layer.paletteIndex = paletteIndex; }
+        if (flags & 8) { layer.palette = QString(); }
+        layer.color = color;
+        layer.biome = biome;
+        layer.hidden = flags & 1;
+        layer.exportLayer = flags & 2;
+        layer.discrete = flags & 4;
+        layer.density = density;
+        layer.gridX = gridX;
+        layer.gridY = gridY;
+        layer.randomDisplacement = displacement;
+        for (quint32 j = 0; j < objects; ++j) {
+            CustomObject object;
+            quint8 kind;
+            qint32 x, y, z;
+            QByteArray blocks;
+            quint32 paletteSize;
+            stream >> kind >> object.name >> x >> y >> z >> blocks >> paletteSize;
+            if (stream.status() != QDataStream::Ok || kind > quint8(CustomObject::Kind::Structure) || paletteSize > 1 << 20) {
+                throw std::runtime_error("Invalid custom object.");
+            }
+            object.kind = CustomObject::Kind(kind);
+            object.size = {x, y, z};
+            if (x <= 0 || y <= 0 || z <= 0 || qint64(x) * y * z * 4 != blocks.size()) { throw std::runtime_error("Invalid custom object blocks."); }
+            object.blocks.resize(blocks.size() / 4);
+            std::memcpy(object.blocks.data(), blocks.constData(), blocks.size());
+            for (quint32 k = 0; k < paletteSize; ++k) { object.palette.append(readMaterial(stream)); }
+            auto &a = object.attributes;
+            quint8 hasOffset;
+            qint32 ox, oy, oz;
+            quint32 bits;
+            qint32 frequency, collision, underground, leaf, heightMode, verticalOffset, yVariation;
+            stream >> hasOffset >> ox >> oy >> oz >> bits >> frequency >> collision >> underground >> leaf >> heightMode >> verticalOffset >> yVariation >> a.file;
+            if (hasOffset) { a.offset = ObjectVector{ox, oy, oz}; }
+            a.randomRotation = bits & 1; a.needsFoundation = bits & 2; a.spawnInWater = bits & 4; a.spawnInLava = bits & 8;
+            a.spawnOnLand = bits & 16; a.spawnOnWater = bits & 32; a.spawnOnLava = bits & 64; a.spawnOnWaterNoCollide = bits & 128;
+            a.extendFoundation = bits & 256; a.randomRotationOnly = bits & 512; a.randomMirroringOnly = bits & 1024;
+            a.connectBlocks = bits & 2048; a.manageWaterlogged = bits & 4096; object.ignoreAir = bits & 8192;
+            a.frequency = frequency; a.collisionMode = collision; a.undergroundMode = underground; a.leafDecay = leaf;
+            a.heightMode = heightMode; a.verticalOffset = verticalOffset; a.yVariation = yVariation;
+            if (bits & 16384) { a.replaceWithAir = readMaterial(stream); }
+            quint32 entities;
+            stream >> entities;
+            if (stream.status() != QDataStream::Ok || entities > 1 << 20) { throw std::runtime_error("Invalid custom object block entities."); }
+            for (quint32 k = 0; k < entities; ++k) { QByteArray entity; stream >> entity; object.blockEntities.append(entity); }
+            quint32 names;
+            stream >> names;
+            if (stream.status() != QDataStream::Ok || names > paletteSize) { throw std::runtime_error("Invalid custom object palette."); }
+            for (quint32 k = 0; k < names; ++k) { quint8 flag; stream >> flag; object.deserializedNames.append(flag != 0); }
+            stream >> object.java >> object.source;
+            layer.objects.append(std::move(object));
+        }
+        if (stream.status() != QDataStream::Ok || !validCustomObjectLayer(layer)) { throw std::runtime_error("Invalid Custom Objects layer."); }
+        layers.insert(id, std::move(layer));
+    }
+    return layers;
 }
 
 // --- Object files -------------------------------------------------------------------------------------------------

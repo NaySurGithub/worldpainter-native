@@ -2,6 +2,7 @@
 #include <QDateTime>
 #include "terrain.h"
 #include "combined_layers.h"
+#include "custom_objects.h"
 #include "custom_terrain.h"
 #include "java_project.h"
 #include "legacy_world.h"
@@ -86,8 +87,7 @@ bool matches(const World &world, const Cell &cell, QPoint point, const BrushTarg
             const auto combined = world.combinedLayers.constFind(layer->id);
             return combined != world.combinedLayers.cend() && combined->intensityAt(point) > 0;
         }
-        const auto pockets = world.undergroundPockets.constFind(layer->id);
-        return pockets != world.undergroundPockets.cend() && world.pocketIntensity(*pockets, point) > 0;
+        return world.nibbleIntensity(layer->id, point) > 0;
     }
     return false;
 }
@@ -389,6 +389,35 @@ void World::setObjectIntensity(CustomObjectLayer &layer, QPoint point, quint8 va
     byte = char((quint8(byte) & ~(15 << shift)) | ((value & 15) << shift));
 }
 
+QByteArray *World::nibbleLayerPaint(const QString &id) {
+    if (auto pockets = undergroundPockets.find(id); pockets != undergroundPockets.end()) { return &pockets->painted; }
+    if (auto objects = objectLayers.find(id); objects != objectLayers.end()) { return &objects->painted; }
+    return nullptr;
+}
+
+const QByteArray *World::nibbleLayerPaint(const QString &id) const {
+    if (const auto pockets = undergroundPockets.constFind(id); pockets != undergroundPockets.cend()) { return &pockets->painted; }
+    if (const auto objects = objectLayers.constFind(id); objects != objectLayers.cend()) { return &objects->painted; }
+    return nullptr;
+}
+
+quint8 World::nibbleIntensity(const QString &id, QPoint point) const {
+    const auto *paint = nibbleLayerPaint(id);
+    if (!paint || paint->isEmpty() || !bounds.contains(point)) { return 0; }
+    const auto offset = index(point);
+    return (quint8((*paint)[offset / 2]) >> (offset % 2 * 4)) & 15;
+}
+
+void World::setNibbleIntensity(const QString &id, QPoint point, quint8 value) {
+    auto *paint = nibbleLayerPaint(id);
+    if (!paint || !bounds.contains(point) || (paint->isEmpty() && value == 0)) { return; }
+    if (paint->isEmpty()) { *paint = QByteArray((cells.size() + 1) / 2, 0); }
+    const auto offset = index(point);
+    const int shift = offset % 2 * 4;
+    auto &byte = paint->data()[offset / 2];
+    byte = char((quint8(byte) & ~(15 << shift)) | ((value & 15) << shift));
+}
+
 bool groundCoverOrder(const GroundCoverSettings &a, const GroundCoverSettings &b) {
     if (a.exportIndex || b.exportIndex) {
         return a.exportIndex && (!b.exportIndex || *a.exportIndex < *b.exportIndex);
@@ -512,7 +541,7 @@ private:
             if (auto *paint = world.bitLayerPaint(it.key())) { it.value().swap(*paint); }
         }
         for (auto it = undergroundPockets_.begin(); it != undergroundPockets_.end(); ++it) {
-            it.value().swap(world.undergroundPockets[it.key()].painted);
+            if (auto *paint = world.nibbleLayerPaint(it.key())) { it.value().swap(*paint); }
         }
         for (auto it = combinedLayers_.begin(); it != combinedLayers_.end(); ++it) {
             it.value().swap(world.combinedLayers[it.key()].tiles);
@@ -920,6 +949,17 @@ World Document::resizedWorld(QRect bounds, const QSet<QPoint> &newTiles) const {
             for (int x = overlap.left(); x <= overlap.right(); ++x) {
                 const QPoint point(x, z);
                 next.setPocketIntensity(it.value(), point, world_.pocketIntensity(original, point));
+            }
+        }
+    }
+    for (auto it = next.objectLayers.begin(); it != next.objectLayers.end(); ++it) {
+        const auto &original = *world_.objectLayers.constFind(it.key());
+        it->painted.clear();
+        if (original.painted.isEmpty()) { continue; }
+        for (int z = overlap.top(); z <= overlap.bottom(); ++z) {
+            for (int x = overlap.left(); x <= overlap.right(); ++x) {
+                const QPoint point(x, z);
+                next.setObjectIntensity(it.value(), point, world_.objectIntensity(original, point));
             }
         }
     }
@@ -1347,7 +1387,15 @@ bool Document::copySelection(QPoint destination, const SelectionCopy &options) {
     const auto source = world_.cells;
     const auto sourceGroundCover = options.layers ? world_.groundCover : QMap<QString, GroundCoverLayer>{};
     const auto sourcePlants = options.layers ? world_.plantLayers : QMap<QString, PlantLayer>{};
-    const auto sourcePockets = options.layers ? world_.undergroundPockets : QMap<QString, UndergroundPockets>{};
+    QMap<QString, UndergroundPockets> sourcePockets;
+    if (options.layers) {
+        sourcePockets = world_.undergroundPockets;
+        for (auto it = world_.objectLayers.cbegin(); it != world_.objectLayers.cend(); ++it) {
+            UndergroundPockets paint;
+            paint.painted = it->painted;
+            sourcePockets.insert(it.key(), std::move(paint));
+        }
+    }
     const auto sourceCombined = options.layers ? world_.combinedLayers : QMap<QString, CombinedLayer>{};
     const auto selected = [&](QPoint point) {
         if (!bounds.contains(point)) { return false; }
@@ -1495,7 +1543,7 @@ bool Document::copySelection(QPoint destination, const SelectionCopy &options) {
                 const auto value = world_.pocketIntensity(it.value(), location);
                 totalLayers += value != 0;
                 if (present && (replace || value)) {
-                    const int previous = world_.pocketIntensity(*world_.undergroundPockets.constFind(it.key()), point);
+                    const int previous = world_.nibbleIntensity(it.key(), point);
                     changeUndergroundPockets(it.key(), point, quint8(interpolate(replace ? 0 : previous, value)), dirty);
                 }
             }
@@ -1620,9 +1668,8 @@ void Document::paintPixel(QPoint point, Cell &cell, const Brush &paint, bool era
     } else if (!paint.groundCover.isEmpty()) {
         changeGroundCover(paint.groundCover, point, !erase, dirty);
     } else if (!paint.undergroundPockets.isEmpty()) {
-        const auto layer = world_.undergroundPockets.constFind(paint.undergroundPockets);
-        if (layer != world_.undergroundPockets.cend()) {
-            changeUndergroundPockets(paint.undergroundPockets, point, level(world_.pocketIntensity(*layer, point)), dirty);
+        if (world_.nibbleLayerPaint(paint.undergroundPockets)) {
+            changeUndergroundPockets(paint.undergroundPockets, point, level(world_.nibbleIntensity(paint.undergroundPockets, point)), dirty);
         }
     } else if (!paint.combinedLayer.isEmpty()) {
         const auto layer = world_.combinedLayers.constFind(paint.combinedLayer);
@@ -1661,13 +1708,13 @@ void Document::fillArea(QPoint point) {
     if (raise && targetHeight > MaxY) { return; }
     const auto intensity = intensityField(brush_.layer);
     const bool cover = world_.bitLayerPaint(brush_.groundCover) != nullptr;
-    const auto pockets = world_.undergroundPockets.constFind(brush_.undergroundPockets);
+    const bool pockets = world_.nibbleLayerPaint(brush_.undergroundPockets) != nullptr;
     const auto combined = world_.combinedLayers.constFind(brush_.combinedLayer);
     const auto mask = [&](QPoint column, const Cell &cell) {
         if (brush_.tool == Tool::Paint) { return int(cell.terrain); }
         if (brush_.tool == Tool::Biome) { return cell.biomeExplicit ? int(cell.biome) : -1; }
         if (cover) { return int(world_.hasBitLayer(brush_.groundCover, column)); }
-        if (pockets != world_.undergroundPockets.cend()) { return int(world_.pocketIntensity(pockets.value(), column)); }
+        if (pockets) { return int(world_.nibbleIntensity(brush_.undergroundPockets, column)); }
         if (combined != world_.combinedLayers.cend()) { return int(combined->intensityAt(column)); }
         if (intensity) { return int(cell.*intensity); }
         if (brush_.layer == Layer::Annotations) { return int(cell.annotation); }
@@ -1676,7 +1723,7 @@ void Document::fillArea(QPoint point) {
     const int from = mask(point, start);
     const bool builtIn = brush_.groundCover.isEmpty() && brush_.undergroundPockets.isEmpty() && brush_.combinedLayer.isEmpty();
     const bool discrete = brush_.tool == Tool::Paint || brush_.tool == Tool::Biome || (builtIn && brush_.layer == Layer::Annotations);
-    const bool graded = brush_.tool == Tool::Layer && (pockets != world_.undergroundPockets.cend() ||
+    const bool graded = brush_.tool == Tool::Layer && (pockets ||
                         combined != world_.combinedLayers.cend() || (intensity && builtIn));
     const auto target = [&] {
         if (brush_.tool == Tool::Paint) { return int(brush_.terrain); }
@@ -1747,10 +1794,10 @@ void Document::changeGroundCover(const QString &id, QPoint point, bool painted, 
 }
 
 void Document::changeUndergroundPockets(const QString &id, QPoint point, quint8 value, QRect &dirty) {
-    auto layer = world_.undergroundPockets.find(id);
-    if (layer == world_.undergroundPockets.end() || world_.pocketIntensity(layer.value(), point) == value) { return; }
-    if (!originalUndergroundPockets_.contains(id)) { originalUndergroundPockets_.insert(id, layer->painted); }
-    world_.setPocketIntensity(layer.value(), point, value);
+    const auto *paint = world_.nibbleLayerPaint(id);
+    if (!paint || world_.nibbleIntensity(id, point) == value) { return; }
+    if (!originalUndergroundPockets_.contains(id)) { originalUndergroundPockets_.insert(id, *paint); }
+    world_.setNibbleIntensity(id, point, value);
     dirty |= QRect(point, QSize(1, 1));
 }
 
@@ -1978,9 +2025,8 @@ void Document::applyStamp(QPointF point) {
     const bool timed = usesTimedBrush(brush_.tool);
     const bool pockets = brush_.tool == Tool::Layer && !brush_.undergroundPockets.isEmpty();
     const bool combined = brush_.tool == Tool::Layer && !brush_.combinedLayer.isEmpty();
-    const auto pocketsLayer = pockets ? world_.undergroundPockets.find(brush_.undergroundPockets) : QMap<QString, UndergroundPockets>::iterator{};
     const auto combinedLayer = combined ? world_.combinedLayers.find(brush_.combinedLayer) : QMap<QString, CombinedLayer>::iterator{};
-    if ((pockets && pocketsLayer == world_.undergroundPockets.end()) || (combined && combinedLayer == world_.combinedLayers.end())) { return; }
+    if ((pockets && !world_.nibbleLayerPaint(brush_.undergroundPockets)) || (combined && combinedLayer == world_.combinedLayers.end())) { return; }
     const bool builtInLayer = brush_.tool == Tool::Layer && brush_.groundCover.isEmpty() && !pockets && !combined;
     const auto intensity = builtInLayer ? intensityField(brush_.layer) : nullptr;
     const bool chunkLayer = builtInLayer && brush_.layer == Layer::ReadOnly;
@@ -2072,7 +2118,7 @@ void Document::applyStamp(QPointF point) {
                     if (intensity || pockets || combined) {
                         const QPoint column(x, z);
                         quint8 value;
-                        if (pockets) { value = world_.pocketIntensity(pocketsLayer.value(), column); }
+                        if (pockets) { value = world_.nibbleIntensity(brush_.undergroundPockets, column); }
                         else if (combined) { value = combinedLayer->intensityAt(column); }
                         else { value = current.*intensity; }
                         int changed = value;
@@ -2430,7 +2476,7 @@ static void writeWorld(const World &world, QIODevice &file) {
     const bool cavePatches = lushPatches || std::any_of(caves.cbegin(), caves.cend(), [](const auto *settings) {
         return *settings && settings->value().dripstone.has_value();
     });
-    const bool annotations = !world.plantLayers.isEmpty() || !world.combinedLayers.isEmpty() || cavePatches || world.annotationSettings || std::any_of(world.cells.cbegin(), world.cells.cend(), [](const auto &cell) {
+    const bool annotations = !world.objectLayers.isEmpty() || !world.plantLayers.isEmpty() || !world.combinedLayers.isEmpty() || cavePatches || world.annotationSettings || std::any_of(world.cells.cbegin(), world.cells.cend(), [](const auto &cell) {
         return cell.annotation != 0;
     });
     QByteArray data;
@@ -2456,7 +2502,7 @@ static void writeWorld(const World &world, QIODevice &file) {
     // Store bounded byte lengths so file input never allocates through QDataStream's container deserializers.
     const quint8 anchors = world.surfaceSettings ?
         quint8(world.surfaceSettings->topLayersFollowTerrain) | (quint8(world.surfaceSettings->subsurfaceLayersFollowTerrain) << 1) : 0;
-    const quint16 version = !world.plantLayers.isEmpty() ? 25 : !world.combinedLayers.isEmpty() ? 24 : lushPatches ? 23 : cavePatches ? 22 : annotations ? 21 : !world.undergroundPockets.isEmpty() ? 20 : !world.groundCover.isEmpty() ? 19
+    const quint16 version = !world.objectLayers.isEmpty() ? 26 : !world.plantLayers.isEmpty() ? 25 : !world.combinedLayers.isEmpty() ? 24 : lushPatches ? 23 : cavePatches ? 22 : annotations ? 21 : !world.undergroundPockets.isEmpty() ? 20 : !world.groundCover.isEmpty() ? 19
         : !world.customTerrain.isEmpty() || anchors ? 18 : world.tileFactory ? 17 : 16;
     stream << version << world.seed << qint16(world.seaLevel) << world.bounds << world.spawn << quint16(title.size());
     require(stream.writeRawData(title.constData(), title.size()) == title.size(), file.errorString());
@@ -2566,6 +2612,11 @@ static void writeWorld(const World &world, QIODevice &file) {
     }
     if (version >= 24) { writeCombinedLayers(world, stream); }
     if (version >= 25) { writePlantLayers(world, stream); }
+    if (version >= 26) {
+        const auto objects = encodeObjectLayers(world.objectLayers);
+        stream << quint32(objects.size());
+        require(stream.writeRawData(objects.constData(), objects.size()) == objects.size(), "Could not write the Custom Objects layers.");
+    }
     require(file.write(payload) == payload.size() && stream.status() == QDataStream::Ok, file.errorString());
 }
 
@@ -2578,7 +2629,7 @@ static World readWorld(QIODevice &file, qint64 length) {
     quint16 version, titleSize;
     qint16 sea;
     stream >> version >> world.seed >> sea >> world.bounds >> world.spawn >> titleSize;
-    require(stream.status() == QDataStream::Ok && version >= 1 && version <= 25, "Unsupported Native project format.");
+    require(stream.status() == QDataStream::Ok && version >= 1 && version <= 26, "Unsupported Native project format.");
     validateBounds(world.bounds);
     require(sea >= MinY && sea <= MaxY && titleSize <= 4096 && world.bounds.contains(world.spawn),
             "Invalid project metadata.");
@@ -2816,6 +2867,14 @@ static World readWorld(QIODevice &file, qint64 length) {
     }
     if (version >= 24) { readCombinedLayers(world, stream, file, end); }
     if (version >= 25) { readPlantLayers(world, stream, file, end); }
+    if (version >= 26) {
+        quint32 length;
+        stream >> length;
+        require(stream.status() == QDataStream::Ok && length < end - file.pos(), "Invalid Custom Objects layer data.");
+        const auto objects = file.read(length);
+        require(objects.size() == qsizetype(length), "Incomplete Custom Objects layer data.");
+        world.objectLayers = decodeObjectLayers(objects, qsizetype(world.bounds.width()) * world.bounds.height());
+    }
     const int cellBytes = version == 1 ? FirstCellBytes : version == 2 ? SecondCellBytes : version < 5 ? ResourceCellBytes
         : version >= 21 ? AnnotatedCellBytes : CellBytes;
     const auto remaining = end - file.pos();

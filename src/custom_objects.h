@@ -52,6 +52,10 @@ struct ObjectPlacementFixup {
 std::vector<ObjectPlacementFixup> exportCustomObjects(const World &world, const CustomObjectLayer &layer, ObjectWorld &target,
                                                       QRect area, QRect exported, qint64 seed, bool bottomless);
 
+// Native project storage of a world's Custom Objects layers.
+QByteArray encodeObjectLayers(const QMap<QString, CustomObjectLayer> &layers);
+QMap<QString, CustomObjectLayer> decodeObjectLayers(const QByteArray &bytes, qsizetype cells);
+
 // The parts of WorldPainter's post processors (Java1_15PostProcessor, Java1_2PostProcessor) that apply to placed
 // objects: covered grass, mycelium and farmland turn to dirt, and leaves become persistent because the exporter does
 // not calculate leaf distances (WorldPainter's behaviour when the leaves step is skipped).

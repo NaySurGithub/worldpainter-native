@@ -1203,9 +1203,18 @@ void writeLegacyCopy(QByteArrayView source, const Project &project, const QStrin
         for (auto before = initial.plantLayers.cbegin(); before != initial.plantLayers.cend(); ++before) {
             if (!world.plantLayers.contains(before.key())) { customLayerEdits.emplace_back(key, &world, before.key(), std::optional(plantDefinition(before.value()))); }
         }
+        {
+            const auto definitions = [](QMap<QString, CustomObjectLayer> layers) {
+                for (auto &layer : layers) { layer.painted.clear(); }
+                return layers;
+            };
+            require(definitions(world.objectLayers) == definitions(initial.objectLayers),
+                    "Changed Custom Objects layers can only be saved in a native project for now.");
+        }
         if (world.bounds == initial.bounds && world.cells == initial.cells && world.spawn == initial.spawn &&
             world.groundCover == initial.groundCover && world.undergroundPockets == initial.undergroundPockets &&
-            world.combinedLayers == initial.combinedLayers && world.plantLayers == initial.plantLayers) { continue; }
+            world.combinedLayers == initial.combinedLayers && world.plantLayers == initial.plantLayers &&
+            world.objectLayers == initial.objectLayers) { continue; }
         altered = true;
         if (surface.key == Overworld && world.spawn != initial.spawn) {
             const auto *spawn = surface.root->get("spawnPoint");
@@ -1283,6 +1292,18 @@ void writeLegacyCopy(QByteArrayView source, const Project &project, const QStrin
                 if (nibbles.isEmpty() && layer->painted.isEmpty()) { continue; }
                 for (int i = 0; i < TileArea; ++i) {
                     const auto value = world.pocketIntensity(layer.value(), origin + QPoint(i % TileSize, i / TileSize));
+                    if (value == nibble(nibbles, i)) { continue; }
+                    auto *byte = writableLayer(layer.key(), nibbles, i / 2, 1, TileArea / 2, false, true);
+                    const int shift = i % 2 * 4;
+                    *byte = char((quint8(*byte) & ~(15 << shift)) | (value << shift));
+                }
+            }
+            for (auto layer = world.objectLayers.cbegin(); layer != world.objectLayers.cend(); ++layer) {
+                const auto before = masks.objects.constFind(layer.key());
+                const auto nibbles = before != masks.objects.cend() ? before->second : QByteArrayView{};
+                if (nibbles.isEmpty() && layer->painted.isEmpty()) { continue; }
+                for (int i = 0; i < TileArea; ++i) {
+                    const auto value = world.objectIntensity(layer.value(), origin + QPoint(i % TileSize, i / TileSize));
                     if (value == nibble(nibbles, i)) { continue; }
                     auto *byte = writableLayer(layer.key(), nibbles, i / 2, 1, TileArea / 2, false, true);
                     const int shift = i % 2 * 4;

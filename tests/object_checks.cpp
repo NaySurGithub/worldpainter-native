@@ -79,6 +79,54 @@ void printGraph(const java::Object *object, int depth, std::set<const java::Obje
     }
 }
 
+// --edit <project.world> <directory>: paint, undo and save a Custom Objects layer, then export the edited project.
+int editProject(const QStringList &arguments) {
+    const auto imported = readLegacyWorld(arguments[2]);
+    const QString forest = "Reference objects forest";
+    require(imported.world.objectLayers.contains(forest), "The fixture has the forest layer");
+    QDir directory(arguments[3]);
+    require(directory.mkpath("."), "Could not create the output directory");
+    Document document;
+    document.replace(imported.project());
+    const auto intensity = [&](QPoint point) { return int(document.world().nibbleIntensity(forest, point)); };
+    const QPoint added(88, 40), erased(30, 30);
+    require(intensity(added) == 0 && intensity(erased) > 0, "The fixture paint is where the test expects it");
+    Brush brush{.tool = Tool::Layer, .shape = BrushShape::Square, .radius = 3, .strength = 100, .undergroundPockets = forest};
+    document.applyBrush(brush, added);
+    require(intensity(added) == 15, "The layer brush paints a Custom Objects layer");
+    document.applyBrush(brush, erased, true);
+    require(intensity(erased) == 0, "The layer brush erases a Custom Objects layer");
+    const auto painted = document.world().objectLayers;
+    document.history().undo();
+    document.history().undo();
+    require(document.world().objectLayers == imported.world.objectLayers, "Undo restores the Custom Objects paint");
+    document.history().redo();
+    document.history().redo();
+    require(document.world().objectLayers == painted, "Redo repaints the Custom Objects layer");
+    Brush filtered{.tool = Tool::Paint, .shape = BrushShape::Square, .radius = 2, .strength = 100, .terrain = Terrain::Sand,
+                   .onlyOn = CustomLayerTarget{CustomLayerTarget::Type::Objects, forest}};
+    document.applyBrush(filtered, {40, 40});
+    require(document.world().at({40, 40}).terrain == Terrain::Sand && document.world().at({70, 40}).terrain != Terrain::Sand,
+            "Brushes filter by Custom Objects paint");
+    document.history().undo();
+    const auto project = document.project();
+    const auto workspace = directory.filePath("edited.wpnative");
+    writeWorkspace(project, workspace);
+    require(readWorkspace(workspace).dimensions.constFind(Overworld)->objectLayers == painted, "Native projects keep Custom Objects layers");
+    const auto copy = directory.filePath("edited.world");
+    writeLegacyCopy(imported.sourceBytes, project, copy);
+    require(readLegacyWorld(copy).world.objectLayers == painted, "Java copies keep Custom Objects paint");
+    const ExportSettings options{.mode = ExportSettings::Mode::Survival, .allowCommands = false, .edition = ExportSettings::Edition::Java12111,
+        .layout = ExportSettings::Layout::WorldPainter, .subsurface = ExportSettings::Subsurface::Project,
+        .scheduleFluids = true, .clockMillis = 1700000000000LL, .plantSeed = imported.world.seed};
+    const auto output = directory.filePath("native-export");
+    QDir(output).removeRecursively();
+    exportAnvil(project, output, options);
+    const auto bytes = readFile(QDir(output).filePath("region/r.0.0.mca"));
+    std::cout << QCryptographicHash::hash(bytes, QCryptographicHash::Sha256).toHex().constData() << '\n';
+    return 0;
+}
+
 } // namespace
 
 int main(int argc, char **argv) {
@@ -86,6 +134,7 @@ int main(int argc, char **argv) {
     const auto arguments = app.arguments();
     try {
         if ((arguments.size() == 5 || arguments.size() == 6) && arguments[1] == "--export") { return exportProject(arguments); }
+        if (arguments.size() == 4 && arguments[1] == "--edit") { return editProject(arguments); }
         if (arguments.size() == 5 && arguments[1] == "--graph") {
             const auto stream = java::read(nbt::unzip(readFile(arguments[2]), 512 * 1024 * 1024));
             std::set<const java::Object *> seen;
