@@ -58,7 +58,7 @@ The host can then inspect the map, paint with brushes, use undo and redo, save t
 This is a work in progress. These features are not ported yet:
 
 - custom object and plant layers
-- Combined Layer presets and the Apply command
+- Combined Layer presets
 - Java scripts and plugins
 
 [docs/REFERENCE.md](docs/REFERENCE.md) has every feature in detail and how the byte-for-byte checks against Java WorldPainter work.

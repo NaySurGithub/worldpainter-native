@@ -46,10 +46,13 @@ void eachColumn(Action apply) {
     }
 }
 
-void paintBiome(Cell &cell, int id) {
+void paintBiome(Cell &cell, int id, bool editing) {
     if (id == 255) { cell.biomeExplicit = false; return; }
     const auto known = std::find(std::begin(JavaBiomeIds), std::end(JavaBiomeIds), id);
-    if (known == std::end(JavaBiomeIds)) { return; }
+    if (known == std::end(JavaBiomeIds)) {
+        if (editing) { throw std::runtime_error(QStringLiteral("This Combined Layer writes unsupported biome %1.").arg(id).toStdString()); }
+        return;
+    }
     cell.biome = Biome(known - std::begin(JavaBiomeIds));
     cell.biomeExplicit = true;
 }
@@ -66,8 +69,8 @@ std::optional<Terrain> mappedTerrain(const World &world, const QString &name) {
 
 class TileExpansion {
 public:
-    TileExpansion(World &world, QPoint origin, JavaRandom &random, const QByteArray &paint)
-        : world_(world), origin_(origin), random_(random), paint_(paint) {}
+    TileExpansion(World &world, QPoint origin, JavaRandom &random, const QByteArray &paint, bool editing)
+        : world_(world), origin_(origin), random_(random), paint_(paint), editing_(editing) {}
 
     void applySurface(const CombinedLayer &layer) {
         if (!layer.applyTerrainAndBiome || (layer.terrain.isEmpty() && layer.biome == -1)) { return; }
@@ -80,8 +83,13 @@ public:
             const auto point = origin_ + QPoint(x, z);
             if (!world_.bounds.contains(point)) { return; }
             auto &cell = world_.at(point);
-            if (paintTerrain && terrain) { cell.terrain = *terrain; }
-            if (paintExplicitBiome) { paintBiome(cell, layer.biome); }
+            if (paintTerrain) {
+                if (terrain) { cell.terrain = *terrain; }
+                else if (editing_) {
+                    throw std::runtime_error(QStringLiteral("This Combined Layer writes unsupported terrain %1.").arg(layer.terrain).toStdString());
+                }
+            }
+            if (paintExplicitBiome) { paintBiome(cell, layer.biome, editing_); }
         });
     }
 
@@ -118,7 +126,7 @@ public:
         }
         if (id == "Biome") {
             return paintNumber(component.factor, 255, [&](int x, int z, int value) {
-                paintBiome(world_.at(origin_ + QPoint(x, z)), value);
+                paintBiome(world_.at(origin_ + QPoint(x, z)), value, editing_);
             });
         }
         const auto pockets = world_.undergroundPockets.find(id);
@@ -134,8 +142,13 @@ public:
             });
         }
         using Size = CombinedLayer::Component::Size;
+        const auto unsupported = [&] {
+            throw std::runtime_error(QStringLiteral("This Combined Layer writes unsupported component %1.").arg(id).toStdString());
+        };
         if (component.size == Size::Bit || component.size == Size::ChunkBit) {
-            paintBit(component.factor, [](QPoint) {});
+            paintBit(component.factor, [&](QPoint) { if (editing_) { unsupported(); } });
+        } else if (editing_) {
+            paintNumber(component.factor, component.size == Size::Byte ? 255 : 15, [&](int, int, int) { unsupported(); });
         }
         return false;
     }
@@ -177,7 +190,43 @@ private:
     QPoint origin_;
     JavaRandom &random_;
     QByteArrayView paint_;
+    bool editing_;
 };
+
+QVector<QPoint> expansionTileOrder(const QVector<QPoint> &known, QSet<QPoint> painted, bool selected) {
+    QVector<QPoint> result;
+    for (const auto origin : known) {
+        if (!selected || painted.contains(origin)) { result.push_back(origin); }
+        painted.remove(origin);
+    }
+    if (selected || !painted.isEmpty()) {
+        auto added = painted.values();
+        std::sort(added.begin(), added.end(), [](QPoint a, QPoint b) { return std::pair(a.y(), a.x()) < std::pair(b.y(), b.x()); });
+        result.append(added);
+        const auto mask = tableMask(result.size());
+        std::stable_sort(result.begin(), result.end(), [mask](QPoint a, QPoint b) {
+            return (tileHash(a) & mask) < (tileHash(b) & mask);
+        });
+    }
+    return result;
+}
+
+QRect expandLayer(World &world, CombinedLayer &layer, const QVector<QPoint> &tiles, JavaRandom &random, QSet<QString> *nested) {
+    QRect applied;
+    for (const auto origin : tiles) {
+        const auto paint = layer.tiles.take(origin);
+        if (paint.isEmpty()) { continue; }
+        TileExpansion expansion(world, origin, random, paint, !nested);
+        expansion.applySurface(layer);
+        for (const auto &component : layer.components) {
+            if (expansion.applyComponent(component) && nested && world.combinedLayers.contains(component.id)) {
+                nested->insert(component.id);
+            }
+        }
+        applied |= QRect(origin, QSize(TileSize, TileSize)).intersected(world.bounds);
+    }
+    return applied;
+}
 
 void verifyAcyclic(const QMap<QString, CombinedLayer> &layers, const QString &id, QSet<QString> &path, QSet<QString> &verified) {
     if (verified.contains(id)) { return; }
@@ -236,25 +285,18 @@ void CombinedLayer::setIntensityAt(QPoint point, quint8 value) {
 void expandCombinedLayers(World &world, JavaRandom &random, std::optional<QRect> selection) {
     if (world.combinedLayers.isEmpty()) { return; }
     const auto selected = [&](QPoint origin) { return !selection || selection->intersects(QRect(origin, QSize(TileSize, TileSize))); };
-    auto tiles = world.combinedTileOrder;
-    QSet<QPoint> known(tiles.cbegin(), tiles.cend());
-    QVector<QPoint> added;
+    QSet<QPoint> painted;
     QSet<QString> active;
     for (auto it = world.combinedLayers.cbegin(); it != world.combinedLayers.cend(); ++it) {
         for (auto tile = it->tiles.cbegin(); tile != it->tiles.cend(); ++tile) {
             if (!selected(tile.key())) { continue; }
             active.insert(it.key());
-            if (!known.contains(tile.key())) { added.push_back(tile.key()); known.insert(tile.key()); }
+            painted.insert(tile.key());
         }
     }
-    tiles.removeIf([&](QPoint origin) { return !selected(origin); });
-    tiles.append(added);
-    if (selection || !added.isEmpty()) {
-        const auto mask = tableMask(tiles.size());
-        std::stable_sort(tiles.begin(), tiles.end(), [mask](QPoint a, QPoint b) {
-            return (tileHash(a) & mask) < (tileHash(b) & mask);
-        });
-    }
+    auto known = world.combinedTileOrder;
+    if (selection) { known.removeIf([&](QPoint origin) { return !selected(origin); }); }
+    const auto tiles = expansionTileOrder(known, std::move(painted), selection.has_value());
     QSet<QString> path, verified;
     for (const auto &id : active) { verifyAcyclic(world.combinedLayers, id, path, verified); }
     while (!active.isEmpty()) {
@@ -267,17 +309,17 @@ void expandCombinedLayers(World &world, JavaRandom &random, std::optional<QRect>
             active.remove(id);
             auto &layer = world.combinedLayers[id];
             if (!layer.exportLayer) { continue; }
-            for (const auto origin : tiles) {
-                const auto paint = layer.tiles.take(origin);
-                if (paint.isEmpty()) { continue; }
-                TileExpansion expansion(world, origin, random, paint);
-                expansion.applySurface(layer);
-                for (const auto &component : layer.components) {
-                    if (expansion.applyComponent(component) && world.combinedLayers.contains(component.id)) { active.insert(component.id); }
-                }
-            }
+            expandLayer(world, layer, tiles, random, &active);
         }
     }
+}
+
+QRect applyCombinedLayer(World &world, const QString &id, JavaRandom &random) {
+    const auto layer = world.combinedLayers.find(id);
+    if (layer == world.combinedLayers.end()) { throw std::runtime_error("Choose a Combined Layer from this dimension."); }
+    const auto origins = layer->tiles.keys();
+    const auto tiles = expansionTileOrder(world.combinedTileOrder, QSet<QPoint>(origins.cbegin(), origins.cend()), false);
+    return expandLayer(world, layer.value(), tiles, random, nullptr);
 }
 
 } // namespace wp

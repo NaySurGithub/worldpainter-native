@@ -642,6 +642,43 @@ public final class ProjectReference {
             case "authored-underground-pockets" -> authorUndergroundPockets(args[1], args[2]);
             case "paint-combined-layers" -> paintCombinedLayers(args[1], args[2]);
             case "check-combined-layer-paint" -> checkCombinedLayerPaint(args[1], args[2]);
+            case "apply-combined" -> {
+                final var world = load(args[1]);
+                final var surface = world.getDimension(Dimension.Anchor.NORMAL_DETAIL);
+                final var holder = Class.forName("java.lang.Math$RandomNumberGeneratorHolder").getDeclaredField("randomNumberGenerator");
+                holder.setAccessible(true);
+                ((Random) holder.get(null)).setSeed(Long.parseLong(args[4]));
+                combinedLayer(surface, args[3]).apply(surface);
+                write(args[2], world, null);
+            }
+            case "compare-tiles" -> {
+                final var a = load(args[1]).getDimension(Dimension.Anchor.NORMAL_DETAIL);
+                final var b = load(args[2]).getDimension(Dimension.Anchor.NORMAL_DETAIL);
+                int differences = 0;
+                for (final var tile : a.getTiles()) {
+                    final var other = b.getTile(tile.getX(), tile.getY());
+                    if (other == null) { System.out.println("missing tile " + tile.getX() + "," + tile.getY()); differences++; continue; }
+                    final var layers = new java.util.TreeMap<String, org.pepsoft.worldpainter.layers.Layer>();
+                    for (final var layer : tile.getLayers()) { layers.put(layer.getId(), layer); }
+                    for (final var layer : other.getLayers()) { layers.put(layer.getId(), layer); }
+                    for (int x = 0; x < 128; x++) {
+                        for (int z = 0; z < 128; z++) {
+                            final java.util.List<String> diff = new java.util.ArrayList<>();
+                            if (tile.getTerrain(x, z) != other.getTerrain(x, z)) { diff.add("terrain " + tile.getTerrain(x, z) + "/" + other.getTerrain(x, z)); }
+                            if (tile.getRawHeight(x, z) != other.getRawHeight(x, z)) { diff.add("height"); }
+                            for (final var layer : layers.values()) {
+                                final var left = layer.getDataSize().maxValue == 1 ? (tile.getBitLayerValue(layer, x, z) ? 1 : 0) : tile.getLayerValue(layer, x, z);
+                                final var otherLayer = other.getLayers().stream().filter(l -> l.getId().equals(layer.getId())).findFirst().orElse(layer);
+                                final var right = layer.getDataSize().maxValue == 1 ? (other.getBitLayerValue(otherLayer, x, z) ? 1 : 0) : other.getLayerValue(otherLayer, x, z);
+                                if (left != right) { diff.add(layer.getId() + " " + left + "/" + right); }
+                            }
+                            if (!diff.isEmpty() && differences++ < 20) { System.out.println((tile.getX() * 128 + x) + "," + (tile.getY() * 128 + z) + ": " + diff); }
+                        }
+                    }
+                }
+                System.out.println(differences == 0 ? "identical" : differences + " differing columns");
+                if (differences != 0) { System.exit(1); }
+            }
             case "check-authored-combined" -> checkAuthoredCombined(args[1], args[2].equals("edited"));
             case "edit-authored-combined" -> editAuthoredCombined(args[1], args[2]);
             case "authored-annotations" -> {

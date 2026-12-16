@@ -448,6 +448,7 @@ public:
     void setGroundCover(QString id, std::optional<GroundCoverSettings> settings);
     void setUndergroundPockets(QString id, std::optional<UndergroundPockets> settings);
     void setCombinedLayer(QString id, std::optional<CombinedLayer> settings);
+    QRect applyCombinedLayer(const QString &id, std::optional<qint64> seed = {});
     void setAnnotationSettings(AnnotationSettings settings);
     void importGroundCoverPresets(QMap<QString, GroundCoverSettings> presets);
     void importLayerPresets(QMap<QString, CustomLayerPreset> presets);

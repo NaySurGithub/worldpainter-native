@@ -92,5 +92,8 @@ if(BUILD_TESTING)
     add_executable(height_map_parity tests/height_map_parity.cpp)
     target_link_libraries(height_map_parity PRIVATE worldpainter_core)
     add_test(NAME height_map_parity COMMAND height_map_parity)
+    add_test(NAME combined_layer_apply COMMAND worldpainter_checks --apply-combined-layer
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/combined-layers.world" "${CMAKE_CURRENT_BINARY_DIR}/combined-applied.world"
+        "Reference combined outer" 4242)
     add_test(NAME worldpainter_core COMMAND worldpainter_checks "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/upstream")
 endif()

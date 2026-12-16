@@ -811,6 +811,22 @@ int main(int argc, char **argv) {
             paintCombinedLayers(arguments[2], arguments[3], arguments[4], arguments.value(5));
             return 0;
         }
+        if (arguments.size() == 6 && arguments[1] == "--apply-combined-layer") {
+            using namespace wp;
+            const auto imported = readLegacyWorld(arguments[2]);
+            Document document;
+            document.replace(imported.project());
+            const auto before = document.world();
+            require(!document.applyCombinedLayer(arguments[4], arguments[5].toLongLong()).isEmpty(), "Apply changes the painted tiles");
+            require(!document.world().combinedLayers.value(arguments[4]).tiles.size(), "Apply clears the Combined Layer paint");
+            const auto applied = document.world();
+            document.history().undo();
+            require(document.world().combinedLayers == before.combinedLayers && document.world().cells == before.cells, "Undo restores the painted layer");
+            document.history().redo();
+            require(document.world().cells == applied.cells, "Redo restores the applied layers");
+            writeLegacyCopy(imported.sourceBytes, document.project(), arguments[3]);
+            return 0;
+        }
         if (arguments.size() == 3 && arguments[1] == "--check-combined-paint") {
             QTemporaryDir directory;
             require(directory.isValid(), "Could not create a Combined Layer project directory");

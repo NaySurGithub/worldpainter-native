@@ -258,6 +258,8 @@ private:
                 schema({{"x", coordinate}, {"z", coordinate}, {"height", flag}, {"materials", flag}, {"fluids", flag},
                         {"layers", flag}, {"biomes", flag}, {"replaceLayers", flag}, {"annotations", flag},
                         {"createNewTiles", flag}, {"blendEdges", flag}}, {"x", "z"}), false),
+            tool("combined_layer_apply", "Convert a Combined Layer's paint into its terrain, biome and component layers as one undoable edit.",
+                schema({{"layerId", QJsonObject{{"type", "string"}, {"description", "A Combined Layer ID from world_info."}}}}, {"layerId"}), false),
             tool("dimension_select", "Switch to a playable dimension in the open project.",
                 schema({{"dimension", QJsonObject{{"type", "string"}, {"enum", QJsonArray{"overworld", "nether", "end"}}}}},
                        {"dimension"}), false),
@@ -381,6 +383,10 @@ private:
                 .annotations = boolean(arguments, "annotations"), .createNewTiles = boolean(arguments, "createNewTiles"),
                 .blendEdges = boolean(arguments, "blendEdges")};
             return {{"changed", document_.copySelection(point, options)}};
+        }
+        if (tool == "combined_layer_apply") {
+            const auto area = document_.applyCombinedLayer(arguments.value("layerId").toString());
+            return {{"changed", !area.isEmpty()}};
         }
         if (tool == "terrain_undo" || tool == "terrain_redo") {
             auto &history = document_.history();

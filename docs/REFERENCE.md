@@ -292,6 +292,16 @@ java -Djava.awt.headless=true -cp '/path/to/worldpainter/lib/*' \
   reference/ProjectReference.java check-combined-layer-paint "$ref/combined-java.world" "$ref/combined-native.world"
 ```
 
+The `combined_layer_apply` test runs **Apply** on the outer Combined Layer with a fixed random seed, then checks undo and redo. To compare it with Java, seed Java's shared random generator the same way and compare every column:
+
+```sh
+build/worldpainter_checks --apply-combined-layer "$fixture" "$ref/applied-native.world" "Reference combined outer" 4242
+java --add-opens java.base/java.lang=ALL-UNNAMED -Djava.awt.headless=true -Duser.home="$ref" -cp '/path/to/worldpainter/lib/*' \
+  reference/ProjectReference.java apply-combined "$fixture" "$ref/applied-java.world" "Reference combined outer" 4242
+java -Djava.awt.headless=true -Duser.home="$ref" -cp '/path/to/worldpainter/lib/*' \
+  reference/ProjectReference.java compare-tiles "$ref/applied-java.world" "$ref/applied-native.world"
+```
+
 The `combined_layer_authoring` test creates and edits nested Combined Layers, including a custom terrain, and checks all resulting Minecraft save files against Java WorldPainter.
 
 ## Remaining parity work

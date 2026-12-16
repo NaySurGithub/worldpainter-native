@@ -1,3 +1,5 @@
+#include <QRandomGenerator>
+#include <QDateTime>
 #include "terrain.h"
 #include "combined_layers.h"
 #include "custom_terrain.h"
@@ -495,8 +497,8 @@ private:
 
 class ResizeCommand : public QUndoCommand {
 public:
-    ResizeCommand(Document &document, World world)
-        : QUndoCommand("Resize world"), document_(document), alternate_(std::move(world)), dimension_(document.active_) {}
+    ResizeCommand(Document &document, World world, QString label = "Resize world")
+        : QUndoCommand(label), document_(document), alternate_(std::move(world)), dimension_(document.active_) {}
     void undo() override { swap(); }
     void redo() override { swap(); }
 private:
@@ -1072,6 +1074,17 @@ void Document::setCombinedLayer(QString id, std::optional<CombinedLayer> setting
         history_.push(new CustomLayerCommand(*this, &World::combinedLayers, std::move(layers),
                                             settings ? "Edit Combined Layer" : "Remove Combined Layer"));
     }
+}
+
+QRect Document::applyCombinedLayer(const QString &id, std::optional<qint64> seed) {
+    endStroke();
+    require(world_.combinedLayers.contains(id), "Choose a Combined Layer from this dimension.");
+    auto next = world_;
+    JavaRandom random(seed ? *seed : QDateTime::currentMSecsSinceEpoch() ^ QRandomGenerator::global()->generate64());
+    const auto area = wp::applyCombinedLayer(next, id, random);
+    if (area.isEmpty()) { return area; }
+    history_.push(new ResizeCommand(*this, std::move(next), "Apply Combined Layer"));
+    return area;
 }
 
 void Document::setAnnotationSettings(AnnotationSettings settings) {

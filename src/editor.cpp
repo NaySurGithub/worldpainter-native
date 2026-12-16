@@ -989,20 +989,31 @@ void Editor::manageCombinedLayers() {
     auto *buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &picker);
     auto *removeLayer = buttons->addButton("Remove", QDialogButtonBox::DestructiveRole);
     constexpr int Remove = 2;
+    auto *applyLayer = buttons->addButton("Apply", QDialogButtonBox::ActionRole);
+    applyLayer->setObjectName("ApplyCombinedLayer");
+    applyLayer->setToolTip("Replace this layer's paint with its terrain, biome and component layers");
+    constexpr int Apply = 3;
     const auto refresh = [&] {
         const bool existing = choices->currentIndex() > 0;
         buttons->button(QDialogButtonBox::Ok)->setText(existing ? "Edit" : "Create");
         removeLayer->setEnabled(existing);
+        applyLayer->setEnabled(existing);
     };
     connect(choices, &QComboBox::currentIndexChanged, &picker, refresh);
     connect(buttons, &QDialogButtonBox::accepted, &picker, &QDialog::accept);
     connect(buttons, &QDialogButtonBox::rejected, &picker, &QDialog::reject);
     connect(removeLayer, &QPushButton::clicked, &picker, [&] { picker.done(Remove); });
+    connect(applyLayer, &QPushButton::clicked, &picker, [&] { picker.done(Apply); });
     pickerLayout->addRow(buttons);
     refresh();
     const int result = picker.exec();
     if (result == QDialog::Rejected) { return; }
     auto id = choices->currentData().toString();
+    if (result == Apply) {
+        try { document_.applyCombinedLayer(id); }
+        catch (const std::exception &error) { showError(QString::fromUtf8(error.what())); }
+        return;
+    }
     if (result == Remove) {
         try { document_.setCombinedLayer(id, std::nullopt); }
         catch (const std::exception &error) { showError(QString::fromUtf8(error.what())); }
