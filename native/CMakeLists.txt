@@ -72,6 +72,8 @@ if(BUILD_TESTING)
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/annotations-1.12.world")
     add_test(NAME selection_new_tiles_parity COMMAND worldpainter_checks --check-selection-new-tiles
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/selection-new-tile.world")
+    add_test(NAME selection_blending_parity COMMAND worldpainter_checks --check-blend-selection
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/blend-selection.world")
     add_executable(export_parity tests/export_parity.cpp)
     target_link_libraries(export_parity PRIVATE worldpainter_core)
     add_test(NAME export_parity COMMAND export_parity)

@@ -406,6 +406,31 @@ void copySelectionToNewTiles(const QString &source, const QString &destination) 
             "Java copy retained the pasted tile, its annotations, and the gap");
 }
 
+void blendSelection(const QString &source, const QString &destination) {
+    using namespace wp;
+    const auto imported = readLegacyWorld(source);
+    Document document;
+    document.replace(imported.project());
+    document.copySelection({108, 27}, {.annotations = true, .blendEdges = true});
+    const auto &blended = document.world();
+    const QPoint edge(108, 27);
+    const auto edgeHeight = blended.at(edge).rawHeight();
+    require(edgeHeight != imported.world.at(edge).rawHeight() && edgeHeight != imported.world.at({98, 18}).rawHeight(),
+            "The edge elevation was blended with the destination");
+    const QPoint interior(132, 53);
+    const auto &center = blended.at(interior);
+    require(center.rawHeight() == imported.world.at(interior - QPoint(10, 9)).rawHeight(),
+            "The center kept the source elevation");
+    const auto updated = blended.cells;
+    require(document.history().count() == 1, "Blending a selection produced one undo command");
+    document.history().undo();
+    require(document.world().cells == imported.world.cells, "Undo restored the original selection destination");
+    document.history().redo();
+    require(document.world().cells == updated, "Redo restored the blended cells");
+    const auto written = document.project();
+    writeLegacyCopy(written.legacySource, written, destination);
+}
+
 void checkCustomMaterialAuthoring(const QString &original, const QString &edited) {
     using namespace wp;
     const auto slot = [](int offset) { return Terrain(int(Terrain::CustomFirst) + offset); };
@@ -639,6 +664,22 @@ int main(int argc, char **argv) {
         }
         if (arguments.size() == 4 && arguments[1] == "--copy-selection-new-tiles") {
             copySelectionToNewTiles(arguments[2], arguments[3]);
+            return 0;
+        }
+        if (arguments.size() == 4 && arguments[1] == "--blend-selection") {
+            blendSelection(arguments[2], arguments[3]);
+            return 0;
+        }
+        if (arguments.size() == 3 && arguments[1] == "--check-blend-selection") {
+            QTemporaryDir directory;
+            require(directory.isValid(), "Could not create a selection blending directory");
+            const auto output = directory.filePath("blended.world");
+            blendSelection(arguments[2], output);
+            QFile created(output);
+            require(created.open(QIODevice::ReadOnly) &&
+                    QCryptographicHash::hash(created.readAll(), QCryptographicHash::Sha256).toHex() ==
+                    "fc5fdb6f691241a07459def0d9eff4975b68af738deb826f69bcc7ec773623f2",
+                    "Selection blending differs from the Java project");
             return 0;
         }
         if (arguments.size() == 3 && arguments[1] == "--check-selection-new-tiles") {

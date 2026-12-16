@@ -1973,13 +1973,15 @@ void Editor::copySelection() {
     auto *biomes = checkbox("Biomes");
     auto *annotations = checkbox("Annotations");
     annotations->setChecked(false);
+    auto *blend = checkbox("Blend edges");
+    blend->setChecked(false);
     auto *create = checkbox("Create missing tiles");
     create->setChecked(false);
     connect(layers, &QCheckBox::toggled, replace, &QCheckBox::setEnabled);
     if (!accept(dialog, layout, "Choose destination")) { return; }
     canvas_->beginSelectionCopy(selection.size(), {height->isChecked(), material->isChecked(), fluids->isChecked(),
                                                    layers->isChecked(), biomes->isChecked(), replace->isChecked(),
-                                                   annotations->isChecked(), create->isChecked()});
+                                                   annotations->isChecked(), create->isChecked(), blend->isChecked()});
     toolLabel_->setText("Copy selection");
     toolHint_->setText(create->isChecked()
         ? "Click to place the selection. Zoom out to reach new tiles. Press Escape to cancel."

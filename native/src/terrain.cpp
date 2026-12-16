@@ -11,6 +11,7 @@
 #include <QImageReader>
 #include <QImageWriter>
 #include <QSaveFile>
+#include <QVarLengthArray>
 #include <QtEndian>
 #include <algorithm>
 #include <array>
@@ -1076,55 +1077,214 @@ void Document::copySelection(QPoint destination, const SelectionCopy &options) {
             return;
         }
     }
-    const auto area = bounds.intersected(world_.bounds.translated(-offset));
+    const auto area = options.blendEdges ? bounds : bounds.intersected(world_.bounds.translated(-offset));
     if (area.isEmpty()) { return; }
     const auto source = world_.cells;
     const auto sourceGroundCover = options.layers ? world_.groundCover : QMap<QString, GroundCoverLayer>{};
     const auto sourcePockets = options.layers ? world_.undergroundPockets : QMap<QString, UndergroundPockets>{};
-    QRect dirty;
-    const auto copyIntensity = [&](quint8 sourceValue, quint8 &target) {
-        if (options.replaceLayers || sourceValue) { target = sourceValue; }
+    const auto selected = [&](QPoint point) {
+        if (!bounds.contains(point)) { return false; }
+        const auto &cell = source.at(world_.index(point));
+        return cell.present && cell.selected;
     };
-    const quint8 lava = quint8(Layer::Lava);
-    for (int z = area.top(); z <= area.bottom(); ++z) {
-        for (int x = area.left(); x <= area.right(); ++x) {
-            const auto &from = source.at(world_.index({x, z}));
-            const auto point = QPoint(x, z) + offset;
-            if (!from.present || !from.selected || !world_.contains(point)) { continue; }
-            auto next = world_.at(point);
-            if (options.height) {
-                next.height = from.height;
-                next.rawHeightOverride = from.rawHeightOverride;
-            }
-            if (options.material) { next.terrain = from.terrain; }
-            if (options.fluids) {
-                next.water = from.water;
-                next.layers = (next.layers & ~lava) | (from.layers & lava);
-            }
-            if (options.layers) {
-                if (options.replaceLayers) { next.layers &= lava; }
-                next.layers |= from.layers & ~lava;
-                copyIntensity(from.resourceLevel, next.resourceLevel);
-                copyIntensity(from.cavernLevel, next.cavernLevel);
-                copyIntensity(from.chasmLevel, next.chasmLevel);
-                copyIntensity(from.caveLevel, next.caveLevel);
-                for (auto it = sourceGroundCover.cbegin(); it != sourceGroundCover.cend(); ++it) {
-                    const bool painted = world_.hasGroundCover(it.value(), {x, z});
-                    if (options.replaceLayers || painted) { changeGroundCover(it.key(), point, painted, dirty); }
+    constexpr int featherWidth = 16;
+    constexpr int tileShift = 7;
+    const QPoint firstChunk(bounds.left() >> 4, bounds.top() >> 4);
+    const QPoint lastChunk(bounds.right() >> 4, bounds.bottom() >> 4);
+    const QRect selectionChunks(firstChunk, lastChunk);
+    const auto chunkIndex = [&](QPoint chunk) {
+        return qsizetype(chunk.y() - firstChunk.y()) * selectionChunks.width() + chunk.x() - firstChunk.x();
+    };
+    QBitArray wholeChunks(options.blendEdges ? qsizetype(selectionChunks.width()) * selectionChunks.height() : 0);
+    if (options.blendEdges) {
+        for (int z = firstChunk.y(); z <= lastChunk.y(); ++z) {
+            for (int x = firstChunk.x(); x <= lastChunk.x(); ++x) {
+                const QPoint origin(x * 16, z * 16);
+                bool full = true;
+                for (int dz = 0; dz < 16 && full; ++dz) {
+                    for (int dx = 0; dx < 16; ++dx) {
+                        if (!selected(origin + QPoint(dx, dz))) { full = false; break; }
+                    }
                 }
-                for (auto it = sourcePockets.cbegin(); it != sourcePockets.cend(); ++it) {
-                    const auto value = world_.pocketIntensity(it.value(), {x, z});
-                    if (options.replaceLayers || value) { changeUndergroundPockets(it.key(), point, value, dirty); }
-                }
+                wholeChunks.setBit(chunkIndex({x, z}), full);
             }
-            if (options.annotations) { next.annotation = from.annotation; }
-            if (options.biomes) {
-                next.biome = from.biome;
-                next.biomeExplicit = from.biomeExplicit;
-            }
-            changeCell(point, next, dirty);
         }
     }
+    const auto canBlend = [&](QPoint point) {
+        const QPoint chunk(point.x() >> 4, point.y() >> 4);
+        for (int z = -1; z <= 1; ++z) {
+            for (int x = -1; x <= 1; ++x) {
+                const auto neighbor = chunk + QPoint(x, z);
+                if (!selectionChunks.contains(neighbor) || !wholeChunks.testBit(chunkIndex(neighbor))) { return true; }
+            }
+        }
+        return false;
+    };
+    const auto blendFactor = [&](QPoint point) -> float {
+        if (!options.blendEdges || !canBlend(point)) { return 1; }
+        int nearest = featherWidth * featherWidth;
+        for (int radius = 1; radius * radius < nearest; ++radius) {
+            if (!selected(point + QPoint(radius, 0)) || !selected(point + QPoint(-radius, 0)) ||
+                !selected(point + QPoint(0, radius)) || !selected(point + QPoint(0, -radius))) {
+                nearest = radius * radius;
+                break;
+            }
+            for (int side = 1; side <= radius; ++side) {
+                const int squared = radius * radius + side * side;
+                if (squared >= nearest) { break; }
+                if (!selected(point + QPoint(-radius, -side)) || !selected(point + QPoint(side, -radius)) ||
+                    !selected(point + QPoint(radius, side)) || !selected(point + QPoint(-side, radius)) ||
+                    (side < radius && (!selected(point + QPoint(-radius, side)) || !selected(point + QPoint(-side, -radius)) ||
+                                       !selected(point + QPoint(radius, -side)) || !selected(point + QPoint(side, radius))))) {
+                    nearest = squared;
+                    break;
+                }
+            }
+        }
+        if (nearest == featherWidth * featherWidth) { return 1; }
+        const auto distance = float(std::sqrt(double(nearest)));
+        return float(0.5 - std::cos(distance / (featherWidth / std::numbers::pi)) * 0.5);
+    };
+    const auto layerHash = [](QStringView id) {
+        quint32 hash = 0;
+        for (const auto letter : id) { hash = hash * 31 + letter.unicode(); }
+        return hash ^ (hash >> 16);
+    };
+    // These are the IDs used by the Java HashMap for the supported discrete layers.
+    static const std::array bitLayers{
+        std::pair{Layer::Trees, u"DeciduousForest"}, std::pair{Layer::Snow, u"Snow cover"},
+        std::pair{Layer::Frost, u"Frost"}, std::pair{Layer::Sand, u"Sand cover"}, std::pair{Layer::Void, u"Void"},
+        std::pair{Layer::ReadOnly, u"Read Only"}
+    };
+    struct DiscreteLayer {
+        quint32 hash;
+        Layer builtin;
+        QString cover;
+    };
+    JavaRandom random(world_.seed);
+    QRect dirty;
+    const auto pasteColumn = [&](QPoint location) {
+        if (!selected(location)) { return; }
+        const auto point = location + offset;
+        const bool present = world_.contains(point);
+        if (!present && !options.blendEdges) { return; }
+        const auto &from = source.at(world_.index(location));
+        auto next = present ? std::as_const(world_).at(point) : Cell{};
+        const auto factor = blendFactor(location);
+        const auto wins = [&] { return factor == 1 || random.nextFloat() <= factor; };
+        const auto interpolate = [factor](int previous, int incoming) {
+            if (factor == 1) { return incoming; }
+            const float selectedPart = factor * incoming;
+            const float destinationPart = (1.f - factor) * previous;
+            const float weighted = selectedPart + destinationPart;
+            return int(std::floor(double(weighted) + 0.5));
+        };
+        const auto setChunkReadOnly = [&](bool value) {
+            if (!present || next.readOnly == value) { return; }
+            next.readOnly = value;
+            const auto chunk = QRect(point.x() & ~15, point.y() & ~15, 16, 16).intersected(world_.bounds);
+            for (int z = chunk.top(); z <= chunk.bottom(); ++z) {
+                for (int x = chunk.left(); x <= chunk.right(); ++x) {
+                    const QPoint neighbor(x, z);
+                    if (neighbor == point || !world_.contains(neighbor)) { continue; }
+                    auto cell = std::as_const(world_).at(neighbor);
+                    cell.readOnly = value;
+                    changeCell(neighbor, cell, dirty);
+                }
+            }
+        };
+        constexpr quint8 lava = quint8(Layer::Lava);
+        if (options.height) {
+            if (factor == 1) {
+                next.height = from.height;
+                next.rawHeightOverride = from.rawHeightOverride;
+            } else {
+                const int base = (world_.heightMapBase - MinY) * 256;
+                next.setRawHeight(interpolate(next.rawHeight() - base, from.rawHeight() - base) + base);
+            }
+        }
+        if (options.material && wins()) { next.terrain = from.terrain; }
+        if (options.fluids) {
+            next.water = qint16(interpolate(next.water, from.water));
+            if (wins()) { next.layers = (next.layers & ~lava) | (from.layers & lava); }
+        }
+        if (options.layers) {
+            const bool replace = options.replaceLayers && wins();
+            if (replace) {
+                next.layers &= lava;
+                setChunkReadOnly(false);
+            }
+            const auto intensity = [&](quint8 incoming, quint8 &target) {
+                if (incoming || replace) { target = quint8(interpolate(replace ? 0 : target, incoming)); }
+            };
+            intensity(from.resourceLevel, next.resourceLevel);
+            intensity(from.cavernLevel, next.cavernLevel);
+            intensity(from.chasmLevel, next.chasmLevel);
+            intensity(from.caveLevel, next.caveLevel);
+            int totalLayers = from.resourceLevel != 0;
+            totalLayers += (from.cavernLevel != 0) + (from.chasmLevel != 0) + (from.caveLevel != 0) +
+                           (from.annotation != 0) + from.biomeExplicit + bool(from.layers & lava) + 1;
+            for (auto it = sourcePockets.cbegin(); it != sourcePockets.cend(); ++it) {
+                const auto value = world_.pocketIntensity(it.value(), location);
+                totalLayers += value != 0;
+                if (present && (replace || value)) {
+                    const int previous = world_.pocketIntensity(*world_.undergroundPockets.constFind(it.key()), point);
+                    changeUndergroundPockets(it.key(), point, quint8(interpolate(replace ? 0 : previous, value)), dirty);
+                }
+            }
+            QVarLengthArray<DiscreteLayer, 8> discrete;
+            for (const auto &[layer, id] : bitLayers) {
+                const bool painted = layer == Layer::ReadOnly ? std::as_const(world_).at(location).readOnly : hasLayer(from, layer);
+                if (painted) { discrete.append({layerHash(QStringView(id)), layer, {}}); }
+            }
+            for (auto it = sourceGroundCover.cbegin(); it != sourceGroundCover.cend(); ++it) {
+                const bool painted = world_.hasGroundCover(it.value(), location);
+                if (replace && present) { changeGroundCover(it.key(), point, false, dirty); }
+                if (painted) { discrete.append({layerHash(it.key()), Layer{}, it.key()}); }
+            }
+            if (factor != 1 && discrete.size() > 1) {
+                // Java HashMap visits entries in bucket order.
+                quint32 mask = 15;
+                while (totalLayers + discrete.size() > (mask + 1) * 3 / 4) { mask = (mask << 1) | 1; }
+                std::stable_sort(discrete.begin(), discrete.end(), [mask](const auto &a, const auto &b) {
+                    return (a.hash & mask) < (b.hash & mask);
+                });
+            }
+            for (const auto &layer : discrete) {
+                if (!wins()) { continue; }
+                if (!layer.cover.isEmpty()) {
+                    if (present) { changeGroundCover(layer.cover, point, true, dirty); }
+                } else if (layer.builtin == Layer::ReadOnly) {
+                    setChunkReadOnly(true);
+                } else {
+                    next.layers |= quint8(layer.builtin);
+                }
+            }
+        }
+        if (options.annotations && wins()) { next.annotation = from.annotation; }
+        if (options.biomes && wins()) {
+            next.biome = from.biome;
+            next.biomeExplicit = from.biomeExplicit;
+        }
+        if (present) { changeCell(point, next, dirty); }
+    };
+    const auto visit = [](int from, int to, int step, auto callback) {
+        for (int value = from; value != to + step; value += step) { callback(value); }
+    };
+    const int dx = offset.x() > 0 ? -1 : 1;
+    const int dz = offset.y() > 0 ? -1 : 1;
+    const int tileSize = 1 << tileShift;
+    visit((dx < 0 ? area.right() : area.left()) >> tileShift,
+          (dx < 0 ? area.left() : area.right()) >> tileShift, dx, [&](int tileX) {
+        visit((dz < 0 ? area.bottom() : area.top()) >> tileShift,
+              (dz < 0 ? area.top() : area.bottom()) >> tileShift, dz, [&](int tileZ) {
+            const auto tile = QRect(tileX * tileSize, tileZ * tileSize, tileSize, tileSize).intersected(area);
+            visit(dx < 0 ? tile.right() : tile.left(), dx < 0 ? tile.left() : tile.right(), dx, [&](int x) {
+                visit(dz < 0 ? tile.bottom() : tile.top(), dz < 0 ? tile.top() : tile.bottom(), dz,
+                      [&](int z) { pasteColumn({x, z}); });
+            });
+        });
+    });
     if (!original_.empty() || !originalGroundCover_.isEmpty() || !originalUndergroundPockets_.isEmpty()) {
         history_.push(new StrokeCommand(*this, dirty, std::move(original_), "Copy selection", std::move(originalGroundCover_),
                                        std::move(originalUndergroundPockets_)));

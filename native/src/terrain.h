@@ -363,6 +363,7 @@ struct SelectionCopy {
     bool replaceLayers = true;
     bool annotations = false;
     bool createNewTiles = false;
+    bool blendEdges = false;
 };
 
 QString dimensionName(DimensionKey key);

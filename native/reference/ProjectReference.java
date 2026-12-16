@@ -544,6 +544,39 @@ public final class ProjectReference {
                 selection.copySelection(260, 30, null);
                 write(args[2], world, null);
             }
+            case "blend-selection" -> {
+                final var world = flatWorld("Created in C++ 🌍");
+                final var surface = world.getDimension(Dimension.Anchor.NORMAL_DETAIL);
+                surface.setLayerSettings(Resources.INSTANCE, null);
+                surface.addTile(surface.getTileFactory().createTile(1, 0));
+                for (int z = 12; z < 94; z++) {
+                    for (int x = 89; x < 166; x++) {
+                        surface.setRawHeightAt(x, z, 30299 + (x * 53 + z * 137) % 19193);
+                        surface.setWaterLevelAt(x, z, 61 + (x + z) % 17);
+                        surface.setTerrainAt(x, z, (x + z) % 3 == 0 ? Terrain.SANDSTONE : Terrain.GRASS);
+                        surface.setLayerValueAt(Annotations.INSTANCE, x, z, (x + z * 2) % 16);
+                        surface.setLayerValueAt(Biome.INSTANCE, x, z, (x + z) % 10 == 0 ? 255 : (x + z) % 2 == 0 ? 37 : 2);
+                        surface.setLayerValueAt(Resources.INSTANCE, x, z, (x + z) % 16);
+                        surface.setLayerValueAt(Caverns.INSTANCE, x, z, (x * 5 + z) % 16);
+                        surface.setBitLayerValueAt(Frost.INSTANCE, x, z, (x + z) % 4 == 0);
+                        surface.setBitLayerValueAt(org.pepsoft.worldpainter.layers.Void.INSTANCE, x, z, (x + z) % 3 == 0);
+                        surface.setBitLayerValueAt(FloodWithLava.INSTANCE, x, z, (x + z) % 5 == 0);
+                    }
+                }
+                final var selection = new SelectionHelper(surface);
+                selection.addToSelection(new java.awt.Rectangle(98, 18, 54, 57));
+                selection.removeFromSelection(new java.awt.Rectangle(144, 18, 8, 8));
+                write(args[1], world, null);
+                final var options = new SelectionOptions();
+                options.setDoBlending(true);
+                options.setCopyAnnotations(true);
+                selection.setOptions(options);
+                final var random = SelectionHelper.class.getDeclaredField("RANDOM");
+                random.setAccessible(true);
+                ((Random) random.get(null)).setSeed(surface.getMinecraftSeed());
+                selection.copySelection(108, 27, null);
+                write(args[2], world, null);
+            }
             case "ground-cover-presets" -> groundCoverPresets(args[1]);
             case "underground-pockets-presets" -> undergroundPocketsPresets(args[1]);
             case "check-ground-cover-preset" -> {
