@@ -961,6 +961,23 @@ struct RenderedChunk {
     int undergroundTop = MinY;
 };
 
+void applyAnnotations(RenderedChunk &chunk, const World &world, QPoint origin, const std::array<Block, 16> &wool,
+                      const BlockCatalog &catalog) {
+    if (chunk.blocks.empty()) { return; }
+    const int minimum = chunk.firstSection * ChunkSize;
+    const int height = int(chunk.blocks.size()) * ChunkSize;
+    for (int column = 0; column < ChunkColumns; ++column) {
+        const auto point = origin + QPoint(column % ChunkSize, column / ChunkSize);
+        if (!world.contains(point)) { continue; }
+        const auto annotation = world.at(point).annotation;
+        if (!annotation || annotation >= wool.size()) { continue; }
+        const int offset = chunk.ground[column] + 1 - minimum;
+        if (offset < 0 || offset >= height) { continue; }
+        auto &block = chunk.blocks[offset / ChunkSize][(offset % ChunkSize) * ChunkColumns + column];
+        if (block == Block::Ice || catalog.info(block).veryInsubstantial) { block = wool[annotation]; }
+    }
+}
+
 float groundCoverDistance(const World &world, const GroundCoverLayer &layer, QPoint point, int limit) {
     float best = limit;
     const auto painted = [&](int x, int z) { return world.hasGroundCover(layer, point + QPoint(x, z)); };
@@ -2658,6 +2675,11 @@ static void exportDimension(const World &world, const World *ceiling, const QDir
     }
     int done = 0;
     BlockCatalog catalog;
+    const bool annotations = world.annotationSettings && world.annotationSettings->exportAnnotations;
+    std::array<Block, 16> annotationWool{};
+    if (annotations) {
+        for (int i = 1; i < int(annotationWool.size()); ++i) { annotationWool[i] = catalog.add(legacyTerrainMaterial(35, annotationWoolData(i))); }
+    }
     const SurfacePattern pattern(world, settings, key, catalog);
     const BorderTerrain borderTerrain(world.surfaceSettings ? world.surfaceSettings->terrainSeed : world.seed);
     auto ceilingOptions = settings;
@@ -2711,12 +2733,16 @@ static void exportDimension(const World &world, const World *ceiling, const QDir
         const bool xMajor = usesWorldPainterCodec(settings);
         const bool light = settings.includeLighting && !usesOldBuildHeight(settings.edition);
         JavaRandom frostRandom(qint64(quint64(now) + quint64(qint64(rx) * 65537 + rz)));
+        const auto addFeatures = [&](RenderedChunk &chunk, int x, int z) {
+            applyFrost(chunk, world, x, z, frostRandom, catalog);
+            if (annotations) { applyAnnotations(chunk, world, {x * ChunkSize, z * ChunkSize}, annotationWool, catalog); }
+        };
         RenderCache cache;
         const auto render = [&](int x, int z) -> RenderedChunk & {
             auto [it, added] = cache.try_emplace({x, z});
             if (added) {
                 it->second = renderTerrain(x, z);
-                if (!cacheRegion) { applyFrost(it->second, world, x, z, frostRandom, catalog); }
+                if (!cacheRegion) { addFeatures(it->second, x, z); }
             }
             return it->second;
         };
@@ -2738,7 +2764,7 @@ static void exportDimension(const World &world, const World *ceiling, const QDir
                 JavaRandom random(qint64((seed + quint64(core.x())) & quint64(65537 + core.y())));
                 for (const auto &[y, z, x] : cuts) { decorateCaveBlock(cache, x, z, y, caves, settings.edition, random, minY, maxY); }
             }
-            for (auto &[position, chunk] : cache) { applyFrost(chunk, world, position.first, position.second, frostRandom, catalog); }
+            for (auto &[position, chunk] : cache) { addFeatures(chunk, position.first, position.second); }
             if (fluids) { scheduleFluidUpdates(cache, QRect(QPoint(minX, minZ), QPoint(maxX, maxZ)), fluidRandom); }
         }
         const int inner = xMajor ? maxZ - minZ + 1 : maxX - minX + 1;
@@ -2760,7 +2786,7 @@ static void exportDimension(const World &world, const World *ceiling, const QDir
                     region.add(x, z, chunkData(render(x, z), x, z, now, settings, catalog));
                 } else {
                     auto chunk = renderTerrain(x, z);
-                    applyFrost(chunk, world, x, z, frostRandom, catalog);
+                    addFeatures(chunk, x, z);
                     region.add(x, z, chunkData(chunk, x, z, now, settings, catalog));
                 }
                 ++done;

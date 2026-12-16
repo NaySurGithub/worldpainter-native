@@ -32,6 +32,7 @@ import org.pepsoft.worldpainter.WorldIO;
 import org.pepsoft.worldpainter.exporting.JavaWorldExporter;
 import org.pepsoft.worldpainter.exporting.WorldExportSettings;
 import org.pepsoft.worldpainter.layers.Resources;
+import org.pepsoft.worldpainter.layers.Annotations;
 import org.pepsoft.worldpainter.layers.Caverns;
 import org.pepsoft.worldpainter.layers.Caves;
 import org.pepsoft.worldpainter.layers.Chasms;
@@ -40,6 +41,7 @@ import org.pepsoft.worldpainter.layers.ReadOnly;
 import org.pepsoft.worldpainter.layers.groundcover.GroundCoverLayer;
 import org.pepsoft.worldpainter.layers.pockets.UndergroundPocketsLayer;
 import org.pepsoft.worldpainter.layers.exporters.AbstractCavesExporter.CaveDecorationSettings;
+import org.pepsoft.worldpainter.layers.exporters.AnnotationsExporter.AnnotationsSettings;
 import org.pepsoft.worldpainter.layers.exporters.CavernsExporter.CavernsSettings;
 import org.pepsoft.worldpainter.layers.exporters.CavesExporter.CavesSettings;
 import org.pepsoft.worldpainter.layers.exporters.ChasmsExporter.ChasmsSettings;
@@ -126,7 +128,7 @@ public final class ExportReference {
             case "controlledEndlessWater15" -> DefaultPlugin.JAVA_ANVIL_1_15;
             case "controlledEndlessVoid12" -> DefaultPlugin.JAVA_ANVIL;
             case "controlledEndlessVoidRegion" -> DefaultPlugin.JAVA_MCREGION;
-            case "controlledStoneMix12", "controlledCustom12", "controlledGroundCover12", "controlledPockets12" -> DefaultPlugin.JAVA_ANVIL;
+            case "controlledStoneMix12", "controlledCustom12", "controlledGroundCover12", "controlledPockets12", "controlledAnnotations12" -> DefaultPlugin.JAVA_ANVIL;
             default -> DefaultPlugin.JAVA_ANVIL_1_21_11;
         };
         Configuration.setInstance(new Configuration());
@@ -213,6 +215,17 @@ public final class ExportReference {
         if (args[0].equals("controlledUndergroundBiome")) { surface.setUndergroundBiome(175); }
         final var tile = factory.createTile(0, 0);
         surface.addTile(tile);
+        if (args[0].startsWith("controlledAnnotations")) {
+            final var annotations = new AnnotationsSettings();
+            annotations.setExport(true);
+            surface.setLayerSettings(Annotations.INSTANCE, annotations);
+            for (int z = 4; z < 44; z++) {
+                for (int x = 4; x < 84; x++) {
+                    tile.setHeight(x, z, 57 + (x * 3 + z) % 12 * 0.125f);
+                    if ((x + z) % 6 != 0) { tile.setLayerValue(Annotations.INSTANCE, x, z, (x + z) % 15 + 1); }
+                }
+            }
+        }
         if (args[0].startsWith("controlledPockets")) {
             if (!mineral) { surface.setLayerSettings(Resources.INSTANCE, null); }
             final var west = factory.createTile(-1, 0);
@@ -502,6 +515,21 @@ public final class ExportReference {
                     surface.setLayerValueAt(gravel, 34 + dx, 48 + dz, 0);
                 }
             }
+            writeProject(world, new File(args[2]), metadata);
+            return;
+        }
+        if (args[0].startsWith("controlledAnnotations") && args.length == 3) {
+            final var metadata = projectMetadata(world);
+            writeProject(world, project, metadata);
+            for (int dz = -1; dz <= 1; dz++) {
+                for (int dx = -1; dx <= 1; dx++) {
+                    tile.setLayerValue(Annotations.INSTANCE, 91 + dx, 55 + dz, 14);
+                    tile.setLayerValue(Annotations.INSTANCE, 11 + dx, 12 + dz, 0);
+                }
+            }
+            final var annotations = (AnnotationsSettings) surface.getLayerSettings(Annotations.INSTANCE);
+            annotations.setDefaultFont("Serif");
+            annotations.setDefaultSize(24);
             writeProject(world, new File(args[2]), metadata);
             return;
         }

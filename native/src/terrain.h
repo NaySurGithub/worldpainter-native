@@ -38,7 +38,7 @@ enum class Biome : quint8 {
 };
 enum class Layer : quint16 {
     Trees = 1, Snow = 2, Frost = 4, Sand = 8, Void = 16, Lava = 32, Resources = 64, Caverns = 128, Chasms = 256, Caves = 512,
-    ReadOnly = 1024
+    ReadOnly = 1024, Annotations = 2048
 };
 enum class Tool { Raise, Lower, Smooth, Flatten, Ridge, Erode, Paint, Biome, Layer, Flood, Drain, Pick, Spawn, Pan, Pyramid, RotatedPyramid, Select };
 enum class BrushShape {
@@ -67,6 +67,7 @@ struct Cell {
     bool readOnly = false;
     static constexpr qint32 NoRawOverride = std::numeric_limits<qint32>::max();
     qint32 rawHeightOverride = NoRawOverride;
+    quint8 annotation = 0;
     qint32 rawHeight() const;
     void setRawHeight(qint32 raw);
     bool operator==(const Cell &) const = default;
@@ -94,6 +95,7 @@ struct Brush {
     SelectionFilter selection = SelectionFilter::Anywhere;
     QString groundCover;
     QString undergroundPockets;
+    quint8 annotation = 14;
 };
 
 struct ResourceDeposit {
@@ -189,6 +191,13 @@ struct GroundCoverLayer {
     GroundCoverSettings settings;
     QBitArray painted;
     bool operator==(const GroundCoverLayer &) const = default;
+};
+
+struct AnnotationSettings {
+    bool exportAnnotations = false;
+    QString font = "SansSerif";
+    int size = 18;
+    bool operator==(const AnnotationSettings &) const = default;
 };
 
 struct UndergroundPockets {
@@ -299,6 +308,7 @@ struct World {
     QMap<Terrain, CustomTerrain> customTerrain;
     QMap<QString, GroundCoverLayer> groundCover;
     QMap<QString, UndergroundPockets> undergroundPockets;
+    std::optional<AnnotationSettings> annotationSettings;
 
     qsizetype index(QPoint point) const;
     const Cell &at(QPoint point) const;
@@ -370,6 +380,7 @@ public:
     void setCustomTerrain(Terrain slot, std::optional<CustomTerrain> definition);
     void setGroundCover(QString id, std::optional<GroundCoverSettings> settings);
     void setUndergroundPockets(QString id, std::optional<UndergroundPockets> settings);
+    void setAnnotationSettings(AnnotationSettings settings);
     void importGroundCoverPresets(QMap<QString, GroundCoverSettings> presets);
     QList<Terrain> importCustomTerrains(QVector<CustomTerrain> definitions, bool duplicateIdentities);
     bool usesTerrain(Terrain terrain) const;
@@ -394,6 +405,7 @@ private:
     friend class OverlayCommand;
     friend class DimensionEdgesCommand;
     friend class SurfaceSettingsCommand;
+    friend class AnnotationSettingsCommand;
     friend class CustomTerrainCommand;
     template <typename Layer> friend class CustomLayerCommand;
     friend class SelectionCommand;
@@ -435,6 +447,9 @@ const char *name(Layer layer);
 QColor color(Terrain terrain);
 QColor color(Biome biome);
 QColor color(Layer layer);
+QColor annotationColor(int value);
+const char *annotationColorName(int value);
+inline int annotationWoolData(int value) { return value - (value < 8 ? 1 : 0); }
 bool hasLayer(const Cell &cell, Layer layer);
 World generate(QString name, QRect bounds, qint64 seed, int seaLevel, Landscape landscape);
 World readHeightMap(const QString &path, QString name, int minY, int maxY, int seaLevel);

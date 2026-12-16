@@ -32,6 +32,7 @@ private slots:
     void dropTerrainPresets();
     void paintGroundCover();
     void paintUndergroundPockets();
+    void paintAnnotations();
 };
 
 void DesktopChecks::paintUndoAndOpenMcp() {
@@ -322,6 +323,33 @@ void DesktopChecks::paintUndergroundPockets() {
     QVERIFY(document->world().undergroundPockets.constFind(id)->painted.isEmpty());
     document->history().undo();
     QVERIFY(document->world().undergroundPockets.isEmpty());
+}
+
+void DesktopChecks::paintAnnotations() {
+    using namespace wp;
+    Editor editor;
+    editor.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&editor));
+    auto *canvas = editor.findChild<Canvas *>();
+    auto *document = editor.findChild<Document *>();
+    auto *layers = editor.findChild<QComboBox *>("PaintLayers");
+    auto *colors = editor.findChild<QComboBox *>("AnnotationColors");
+    QVERIFY(canvas && document && layers && colors);
+    document->replace(generate("Notes", {0, 0, 64, 64}, 9, 62, Landscape::Flat));
+    canvas->fitWorld();
+    canvas->setFocus();
+    QTest::keyClick(canvas, Qt::Key_L);
+    const int annotations = layers->findText("Annotations");
+    QVERIFY(annotations >= 0);
+    layers->setCurrentIndex(annotations);
+    QVERIFY(colors->isVisible());
+    colors->setCurrentIndex(colors->findText("Blue"));
+    QCOMPARE(canvas->brush().annotation, 11);
+    canvas->brush().strength = 100;
+    QTest::mouseClick(canvas, Qt::LeftButton, Qt::NoModifier, canvas->rect().center());
+    QVERIFY(std::any_of(document->world().cells.cbegin(), document->world().cells.cend(), [](const auto &cell) { return cell.annotation == 11; }));
+    document->history().undo();
+    QVERIFY(std::none_of(document->world().cells.cbegin(), document->world().cells.cend(), [](const auto &cell) { return cell.annotation != 0; }));
 }
 } // namespace
 

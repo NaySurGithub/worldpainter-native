@@ -476,8 +476,8 @@ private:
         QByteArray waters(TileArea * (tall ? 2 : 1), 0);
         QByteArray terrain(TileArea, char(JavaTerrainIds[int(Terrain::Stone)]));
         QByteArray biomes(TileArea, char(255));
-        std::array<QByteArray, 5> intensities;
-        std::array<bool, 5> anyIntensity{};
+        std::array<QByteArray, 6> intensities;
+        std::array<bool, 6> anyIntensity{};
         for (auto &values : intensities) { values = QByteArray(TileArea / 2, 0); }
         bool anyBiome = false, anyPresent = false, anyHidden = false;
         TileMask voids(TileArea), lava(TileArea), frost(TileArea), selected(TileArea), absentBlocks(TileArea);
@@ -520,8 +520,8 @@ private:
             if (hasLayer(*cell, Layer::Frost)) { frost.set(i); }
             if (cell->selected) { selected.set(i); }
             if (cell->readOnly) { protectedChunks.set(chunk); }
-            const std::array<quint8, 5> values{quint8(hasLayer(*cell, Layer::Trees) ? 15 : 0), cell->resourceLevel,
-                cell->cavernLevel, cell->chasmLevel, cell->caveLevel};
+            const std::array<quint8, 6> values{quint8(hasLayer(*cell, Layer::Trees) ? 15 : 0), cell->resourceLevel,
+                cell->cavernLevel, cell->chasmLevel, cell->caveLevel, cell->annotation};
             for (int l = 0; l < int(values.size()); ++l) {
                 if (values[l] == 0) { continue; }
                 anyIntensity[l] = true;
@@ -561,7 +561,7 @@ private:
         value.fields["bitLayerData"] = &hashMap(field(prototype, "bitLayerData"), std::move(bitLayers));
         Entries otherLayers;
         if (anyBiome) { otherLayers.emplace_back(&layer("Biome"), &array(byteArray, std::move(biomes))); }
-        static constexpr const char *names[]{"DeciduousForest", "Resources", "Caverns", "Chasms", "Caves"};
+        static constexpr const char *names[]{"DeciduousForest", "Resources", "Caverns", "Chasms", "Caves", "Annotations"};
         for (int l = 0; l < int(anyIntensity.size()); ++l) {
             if (anyIntensity[l]) { otherLayers.emplace_back(&layer(QLatin1String(names[l])), &array(byteArray, std::move(intensities[l]))); }
         }
@@ -571,6 +571,17 @@ private:
         }
         value.fields["layerData"] = &hashMap(field(prototype, "layerData"), std::move(otherLayers));
         return &value;
+    }
+
+    Object &annotationSettings(const AnnotationSettings &settings) {
+        auto &value = clone(type("annotationSettings"));
+        value.scalars["export"] = settings.exportAnnotations;
+        value.scalars["defaultSize"] = settings.size;
+        const auto *font = value.get("defaultFont");
+        if (!font || font->text != settings.font) {
+            value.fields["defaultFont"] = settings.font.isNull() ? nullptr : &string(settings.font);
+        }
+        return value;
     }
 
     const Object *resourceSettings(const SurfaceSettings &settings) {
@@ -862,6 +873,7 @@ private:
             frost.scalars["snowUnderTrees"] = world.frostSettings->underTrees;
             layerSettings.emplace_back(&layer("Frost"), &frost);
         }
+        if (world.annotationSettings) { layerSettings.emplace_back(&layer("Annotations"), &annotationSettings(*world.annotationSettings)); }
         dimension.fields["layerSettings"] = &hashMap(field(*dimension_, "layerSettings"), std::move(layerSettings));
 
         QMap<QString, const Object *> covers;
@@ -1116,6 +1128,35 @@ public:
             entries.emplace_back(dimension->get("anchor"), dimension);
         }
         setHashMap(map, std::move(entries));
+    }
+
+    void setAnnotations(const JavaAnnotationEdit &update) {
+        auto &map = edit(field(*update.dimension, "layerSettings"));
+        auto entries = mapEntries(map);
+        const auto previous = std::find_if(entries.begin(), entries.end(), [](const auto &item) {
+            return item.first && item.first->is("org.pepsoft.worldpainter.layers.Annotations");
+        });
+        const auto &settings = *update.settings;
+        if (previous != entries.end()) {
+            if (settings && previous->second) {
+                auto &value = edit(*previous->second);
+                value.scalars["export"] = settings->exportAnnotations;
+                value.scalars["defaultSize"] = settings->size;
+                const auto *font = value.get("defaultFont");
+                if (!font || font->text != settings->font) {
+                    value.fields["defaultFont"] = settings->font.isNull() ? nullptr : transplant(&builder_.string(settings->font));
+                }
+            } else if (settings) {
+                previous->second = transplant(&builder_.annotationSettings(*settings));
+                setHashMap(map, std::move(entries));
+            } else {
+                entries.erase(previous);
+                setHashMap(map, std::move(entries));
+            }
+        } else if (settings) {
+            entries.emplace_back(&layer("Annotations"), transplant(&builder_.annotationSettings(*settings)));
+            setHashMap(map, std::move(entries));
+        }
     }
 
     void updateCustomTerrain(const Object &root, const std::vector<JavaCustomTerrainEdit> &updates) {
@@ -1391,13 +1432,15 @@ void writeJavaGroundCoverPreset(const QString &id, const GroundCoverSettings &se
 void patchJavaProject(java::Stream &graph, const java::Object &root, std::vector<JavaTileLayerBuffer> buffers,
                       const std::vector<JavaTileMapEdit> &tileMaps, const std::vector<JavaNewDimension> &dimensions,
                       const std::vector<JavaCustomTerrainEdit> &materials,
-                      const std::vector<JavaTerrainLayerEdit> &terrainLayers, const std::vector<JavaCustomLayerEdit> &customLayers) {
+                      const std::vector<JavaTerrainLayerEdit> &terrainLayers, const std::vector<JavaCustomLayerEdit> &customLayers,
+                      const std::vector<JavaAnnotationEdit> &annotations) {
     ProjectEditor editor(graph);
     for (const auto &layer : customLayers) { editor.updateCustomLayer(layer); }
     for (auto &buffer : buffers) { editor.put(std::move(buffer)); }
     for (const auto &tileMap : tileMaps) { editor.resize(tileMap); }
     editor.addDimensions(root, dimensions);
     for (const auto &layers : terrainLayers) { editor.setTerrainLayers(layers); }
+    for (const auto &layer : annotations) { editor.setAnnotations(layer); }
     editor.updateCustomTerrain(root, materials);
 }
 

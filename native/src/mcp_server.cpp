@@ -26,7 +26,7 @@ constexpr auto Modern = "2026-07-28";
 constexpr auto ProtocolKey = "io.modelcontextprotocol/protocolVersion";
 const QJsonObject ServerInfo{{"name", "worldpainter-native"}, {"version", "0.1.0"}};
 constexpr std::array paintLayers{Layer::Trees, Layer::Snow, Layer::Frost, Layer::Sand, Layer::Void, Layer::Lava,
-                                 Layer::Resources, Layer::Caverns, Layer::Chasms, Layer::Caves, Layer::ReadOnly};
+                                 Layer::Resources, Layer::Caverns, Layer::Chasms, Layer::Caves, Layer::ReadOnly, Layer::Annotations};
 const QStringList editions{"1.21.11", "26.1", "1.20.5", "1.19", "1.18", "1.17", "1.15", "1.12", "mcregion"};
 
 QByteArray fingerprint(const QString &path) {
@@ -220,6 +220,7 @@ private:
                         {"selection", QJsonObject{{"type", "string"}, {"enum", QJsonArray{"anywhere", "inside", "outside"}}}},
                         {"target", QJsonObject{{"type", "string"}, {"description", "The WorldPainter palette name for material, biome, or layer painting."}}},
                         {"layerId", QJsonObject{{"type", "string"}, {"description", "A custom layer ID from world_info for the layer brush."}}},
+                        {"annotationColor", integerSchema(1, 15)},
                         {"pressure", QJsonObject{{"type", "number"}, {"minimum", 0}, {"maximum", 1}}},
                         {"invert", QJsonObject{{"type", "boolean"}}}}, {"x", "z", "tool"}), false),
             tool("dimension_select", "Switch to a playable dimension in the open project.",
@@ -271,9 +272,10 @@ private:
             const auto point = location(arguments);
             if (!world.contains(point)) { throw std::invalid_argument("This terrain column is outside the editable world."); }
             const auto &cell = world.at(point);
-            QJsonObject layers{{"Resources", cell.resourceLevel}, {"Caverns", cell.cavernLevel}, {"Chasms", cell.chasmLevel}, {"Caves", cell.caveLevel}};
+            QJsonObject layers{{"Resources", cell.resourceLevel}, {"Caverns", cell.cavernLevel}, {"Chasms", cell.chasmLevel},
+                               {"Caves", cell.caveLevel}, {"Annotations", cell.annotation}};
             for (const auto layer : paintLayers) {
-                if (layer >= Layer::Resources && layer <= Layer::Caves) { continue; }
+                if ((layer >= Layer::Resources && layer <= Layer::Caves) || layer == Layer::Annotations) { continue; }
                 if (hasLayer(cell, layer)) { layers[QString::fromLatin1(name(layer))] = true; }
             }
             return {{"x", point.x()}, {"z", point.y()}, {"height", cell.height}, {"rawHeight", cell.rawHeight()},
@@ -313,6 +315,7 @@ private:
             if (brush.tool == Tool::Biome) { brush.biome = paletteValue(target, Biome::Count); }
             if (brush.tool == Tool::Layer) {
                 chooseBrushLayer(world, brush, target, arguments.value("layerId"));
+                if (brush.layer == Layer::Annotations) { brush.annotation = integer(arguments, "annotationColor", 1, 15, 14); }
             }
             const auto pressureValue = arguments.value("pressure");
             const double pressure = pressureValue.isUndefined() ? 1 : pressureValue.toDouble(-1);

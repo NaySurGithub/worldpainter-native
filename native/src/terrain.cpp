@@ -146,6 +146,7 @@ constexpr auto FirstCellBytes = 10;
 constexpr auto SecondCellBytes = 14;
 constexpr auto ResourceCellBytes = 15;
 constexpr auto CellBytes = 16;
+constexpr auto AnnotatedCellBytes = 17;
 constexpr auto StreamVersion = QDataStream::Qt_6_5;
 
 quint8 Cell::* intensityField(Layer layer) {
@@ -212,6 +213,7 @@ const char *name(Layer layer) {
         case Layer::Chasms: return "Chasms";
         case Layer::Caves: return "Caves";
         case Layer::ReadOnly: return "Read-only";
+        case Layer::Annotations: return "Annotations";
     }
     Q_UNREACHABLE();
 }
@@ -239,11 +241,26 @@ QColor color(Layer layer) {
         case Layer::Chasms: return QColor(143, 126, 218);
         case Layer::Caves: return QColor(116, 144, 209);
         case Layer::ReadOnly: return QColor(217, 171, 100);
+        case Layer::Annotations: return annotationColor(14);
     }
     Q_UNREACHABLE();
 }
+QColor annotationColor(int value) {
+    static const auto wool = [] {
+        std::array<QColor, 16> colors;
+        for (int i = 0; i < 16; ++i) { colors[i] = QColor::fromRgb(terrainMaterialInfo(legacyTerrainMaterial(35, i)).color); }
+        return colors;
+    }();
+    return value > 0 && value <= 15 ? wool[annotationWoolData(value)] : QColor(Qt::transparent);
+}
+const char *annotationColorName(int value) {
+    static constexpr const char *names[]{"None", "White", "Orange", "Magenta", "Light blue", "Yellow", "Lime", "Pink",
+        "Light grey", "Cyan", "Purple", "Blue", "Brown", "Green", "Red", "Black"};
+    return names[std::clamp(value, 0, 15)];
+}
 bool hasLayer(const Cell &cell, Layer layer) {
     if (layer == Layer::ReadOnly) { return cell.readOnly; }
+    if (layer == Layer::Annotations) { return cell.annotation != 0; }
     if (const auto intensity = intensityField(layer)) { return cell.*intensity != 0; }
     return cell.layers & static_cast<quint8>(layer);
 }
@@ -576,6 +593,20 @@ private:
     QMap<Terrain, CustomTerrain> alternate_;
 };
 
+class AnnotationSettingsCommand : public QUndoCommand {
+public:
+    AnnotationSettingsCommand(Document &document, AnnotationSettings settings)
+        : QUndoCommand("Edit annotation settings"), document_(document), dimension_(document.active_), alternate_(std::move(settings)) {}
+    void undo() override { swap(); }
+    void redo() override { swap(); }
+
+private:
+    void swap() { std::swap(document_.worldFor(dimension_).annotationSettings, alternate_); }
+    Document &document_;
+    DimensionKey dimension_;
+    std::optional<AnnotationSettings> alternate_;
+};
+
 template <typename Layer> class CustomLayerCommand : public QUndoCommand {
 public:
     using Layers = QMap<QString, Layer>;
@@ -880,6 +911,12 @@ void Document::setUndergroundPockets(QString id, std::optional<UndergroundPocket
     }
 }
 
+void Document::setAnnotationSettings(AnnotationSettings settings) {
+    endStroke();
+    require(settings.font.size() <= 4096 && settings.size > 0, "The annotation settings are invalid.");
+    if (world_.annotationSettings != settings) { history_.push(new AnnotationSettingsCommand(*this, std::move(settings))); }
+}
+
 void Document::importGroundCoverPresets(QMap<QString, GroundCoverSettings> presets) {
     endStroke();
     auto layers = world_.groundCover;
@@ -984,6 +1021,7 @@ void Document::copySelection(QPoint destination, const SelectionCopy &options) {
                 copyIntensity(from.cavernLevel, next.cavernLevel);
                 copyIntensity(from.chasmLevel, next.chasmLevel);
                 copyIntensity(from.caveLevel, next.caveLevel);
+                copyIntensity(from.annotation, next.annotation);
                 for (auto it = sourceGroundCover.cbegin(); it != sourceGroundCover.cend(); ++it) {
                     const bool painted = world_.hasGroundCover(it.value(), {x, z});
                     if (options.replaceLayers || painted) { changeGroundCover(it.key(), point, painted, dirty); }
@@ -1312,6 +1350,8 @@ void Document::applyStamp(QPointF point) {
                     } else if (brush_.tool == Tool::Biome) {
                         next.biome = inverted_ ? Biome::Plains : brush_.biome;
                         next.biomeExplicit = !inverted_;
+                    } else if (brush_.layer == Layer::Annotations) {
+                        next.annotation = inverted_ ? 0 : std::clamp<quint8>(brush_.annotation, 1, 15);
                     } else {
                         const auto mask = static_cast<quint8>(brush_.layer);
                         next.layers = inverted_ ? next.layers & ~mask : next.layers | mask;
@@ -1430,8 +1470,11 @@ static void writeWorld(const World &world, QIODevice &file) {
     validateBounds(world.bounds);
     const auto title = world.name.toUtf8();
     require(title.size() <= 4096, "Project name is too long.");
+    const bool annotations = world.annotationSettings || std::any_of(world.cells.cbegin(), world.cells.cend(), [](const auto &cell) {
+        return cell.annotation != 0;
+    });
     QByteArray data;
-    data.reserve(world.cells.size() * CellBytes);
+    data.reserve(world.cells.size() * (annotations ? AnnotatedCellBytes : CellBytes));
     QDataStream cells(&data, QIODevice::WriteOnly);
     cells.setVersion(StreamVersion);
     cells.setFloatingPointPrecision(QDataStream::SinglePrecision);
@@ -1441,6 +1484,10 @@ static void writeWorld(const World &world, QIODevice &file) {
         cells << cell.height << cell.water << quint8(cell.terrain) << quint8(cell.biome) << cell.layers
               << presence << cell.rawHeightOverride << quint8(cell.resourceLevel | (cell.cavernLevel << 4))
               << quint8(cell.chasmLevel | (cell.caveLevel << 4));
+        if (annotations) {
+            require(cell.annotation <= 15, "An annotation has an invalid colour.");
+            cells << cell.annotation;
+        }
     }
     const auto payload = qCompress(data, 5);
     QDataStream stream(&file);
@@ -1449,7 +1496,7 @@ static void writeWorld(const World &world, QIODevice &file) {
     // Store bounded byte lengths so file input never allocates through QDataStream's container deserializers.
     const quint8 anchors = world.surfaceSettings ?
         quint8(world.surfaceSettings->topLayersFollowTerrain) | (quint8(world.surfaceSettings->subsurfaceLayersFollowTerrain) << 1) : 0;
-    const quint16 version = !world.undergroundPockets.isEmpty() ? 20 : !world.groundCover.isEmpty() ? 19
+    const quint16 version = annotations ? 21 : !world.undergroundPockets.isEmpty() ? 20 : !world.groundCover.isEmpty() ? 19
         : !world.customTerrain.isEmpty() || anchors ? 18 : world.tileFactory ? 17 : 16;
     stream << version << world.seed << qint16(world.seaLevel) << world.bounds << world.spawn << quint16(title.size());
     require(stream.writeRawData(title.constData(), title.size()) == title.size(), file.errorString());
@@ -1532,6 +1579,17 @@ static void writeWorld(const World &world, QIODevice &file) {
         stream << quint32(pockets.size());
         require(stream.writeRawData(pockets.constData(), pockets.size()) == pockets.size(), file.errorString());
     }
+    if (version >= 21) {
+        const auto &settings = world.annotationSettings;
+        const quint8 flags = settings ? 1 | (settings->exportAnnotations ? 2 : 0) | (settings->font.isNull() ? 4 : 0) : 0;
+        stream << flags;
+        if (settings) {
+            const auto font = settings->font.toUtf8();
+            require(font.size() <= 16384 && settings->size > 0, "The annotation settings are invalid.");
+            stream << qint32(settings->size) << quint16(font.size());
+            require(stream.writeRawData(font.constData(), font.size()) == font.size(), file.errorString());
+        }
+    }
     require(file.write(payload) == payload.size() && stream.status() == QDataStream::Ok, file.errorString());
 }
 
@@ -1544,7 +1602,7 @@ static World readWorld(QIODevice &file, qint64 length) {
     quint16 version, titleSize;
     qint16 sea;
     stream >> version >> world.seed >> sea >> world.bounds >> world.spawn >> titleSize;
-    require(stream.status() == QDataStream::Ok && version >= 1 && version <= 20, "Unsupported Native project format.");
+    require(stream.status() == QDataStream::Ok && version >= 1 && version <= 21, "Unsupported Native project format.");
     validateBounds(world.bounds);
     require(sea >= MinY && sea <= MaxY && titleSize <= 4096 && world.bounds.contains(world.spawn),
             "Invalid project metadata.");
@@ -1748,7 +1806,22 @@ static World readWorld(QIODevice &file, qint64 length) {
         require(pockets.size() == length, "Incomplete Underground Pockets metadata.");
         world.undergroundPockets = decodeUndergroundPockets(pockets, count);
     }
-    const int cellBytes = version == 1 ? FirstCellBytes : version == 2 ? SecondCellBytes : version < 5 ? ResourceCellBytes : CellBytes;
+    if (version >= 21) {
+        quint8 flags;
+        stream >> flags;
+        require(stream.status() == QDataStream::Ok && (flags == 0 || ((flags & 1) && flags <= 7)), "Invalid annotation settings.");
+        if (flags) {
+            qint32 size;
+            quint16 length;
+            stream >> size >> length;
+            require(stream.status() == QDataStream::Ok && size > 0 && length <= 16384 && length < end - file.pos(), "Invalid annotation settings.");
+            const auto font = file.read(length);
+            require(font.size() == length, "Incomplete annotation font.");
+            world.annotationSettings = AnnotationSettings{bool(flags & 2), flags & 4 ? QString{} : QString::fromUtf8(font), size};
+        }
+    }
+    const int cellBytes = version == 1 ? FirstCellBytes : version == 2 ? SecondCellBytes : version < 5 ? ResourceCellBytes
+        : version >= 21 ? AnnotatedCellBytes : CellBytes;
     const auto remaining = end - file.pos();
     require(remaining > 0 && remaining <= count * cellBytes + count / 500 + 1024,
             "Project payload exceeds its declared bounds.");
@@ -1778,11 +1851,12 @@ static World readWorld(QIODevice &file, qint64 length) {
                 }
             }
         }
+        if (version >= 21) { cells >> cell.annotation; }
         require(std::isfinite(cell.height) && cell.height >= MinY && cell.height <= MaxY &&
                 cell.water >= MinY && cell.water <= MaxY && material < quint8(version >= 18 ? Terrain::Count : Terrain::CustomFirst) &&
                 biome < quint8(Biome::Count) && present <= (version >= 15 ? 30 : version >= 13 ? 14 : version >= 9 ? 6 : version >= 4 ? 2 : 1) &&
                 (present & 3) <= 2 &&
-                cell.resourceLevel <= 15 && cell.chasmLevel <= 15,
+                cell.resourceLevel <= 15 && cell.chasmLevel <= 15 && cell.annotation <= 15,
                 "Project contains an invalid terrain column.");
         if (cell.rawHeightOverride != Cell::NoRawOverride) { cell.setRawHeight(cell.rawHeightOverride); }
         cell.terrain = Terrain(material);

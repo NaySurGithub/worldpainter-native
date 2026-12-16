@@ -95,6 +95,7 @@ private:
     QButtonGroup *tools_ = nullptr;
     QComboBox *materials_ = nullptr;
     QComboBox *layers_ = nullptr;
+    QComboBox *annotationColors_ = nullptr;
     QComboBox *dimensions_ = nullptr;
     QList<DimensionKey> dimensionKeys_;
     QStackedWidget *paintPages_ = nullptr;

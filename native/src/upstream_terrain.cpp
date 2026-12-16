@@ -221,6 +221,8 @@ public:
         const float elevation = std::clamp(float(bicubic(x, z, height)), float(MinY), float(MaxY));
         cell.setRawHeight(int((elevation - MinY) * 256));
         cell.layers = 0;
+        const auto *discrete = cellAt({int(std::floor(x + 0.5f)), int(std::floor(z + 0.5f))});
+        cell.annotation = discrete ? discrete->annotation : 0;
         for (quint8 mask = 1; mask <= quint8(Layer::Lava); mask <<= 1) {
             if (!(layers_ & mask)) { continue; }
             const auto value = [&](QPoint column) { const auto *candidate = cellAt(column); return candidate && (candidate->layers & mask) ? 1 : 0; };

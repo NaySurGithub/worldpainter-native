@@ -194,6 +194,7 @@ void Canvas::rebuild(QRect area) {
             if (layersVisible_ && cell.present && cell.readOnly && ((x + z) & 7) < 3) {
                 pixel = blend(pixel, color(Layer::ReadOnly), 0.6f);
             }
+            if (layersVisible_ && cell.present && cell.annotation) { pixel = annotationColor(cell.annotation); }
             if (cell.present && cell.selected) {
                 const auto selected = [&](QPoint neighbor) { return world.contains(neighbor) && world.at(neighbor).selected; };
                 const bool edge = !selected({x - 1, z}) || !selected({x + 1, z}) || !selected({x, z - 1}) || !selected({x, z + 1});

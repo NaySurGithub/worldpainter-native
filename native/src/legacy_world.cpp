@@ -331,7 +331,7 @@ std::optional<GroundCoverSettings> readGroundCover(const Object &layer) {
 
 struct Masks {
     QByteArrayView lava, frost, empty, absent, biomes, resources, caverns, chasms, caves;
-    QByteArrayView selectedBlocks, selectedChunks, readOnly, absentBlocks, deciduous;
+    QByteArrayView selectedBlocks, selectedChunks, readOnly, absentBlocks, deciduous, annotations;
     std::vector<QByteArrayView> forests;
     QMap<QString, std::pair<const Object *, QByteArrayView>> groundCover;
     QMap<QString, std::pair<const Object *, QByteArrayView>> undergroundPockets;
@@ -361,6 +361,7 @@ Masks layers(const Object &tile, bool &converted) {
             else if (layer == "Caverns") { masks.caverns = value->data; }
             else if (layer == "Chasms") { masks.chasms = value->data; }
             else if (layer == "Caves") { masks.caves = value->data; }
+            else if (layer == "Annotations") { masks.annotations = value->data; }
             else if (layer == "DeciduousForest" || layer == "PineForest" || layer == "Jungle" || layer == "SwampLand") {
                 if (layer == "DeciduousForest") { masks.deciduous = value->data; }
                 masks.forests.push_back(value->data);
@@ -537,6 +538,11 @@ static LegacyImport decode(const Surface &surface) {
         world.frostSettings = FrostSettings{FrostSettings::Mode(std::clamp<qint64>(frost->number("mode", 2), 0, 3)),
             bool(frost->number("frostEverywhere")), bool(frost->number("snowUnderTrees", 1))};
     }
+    if (const auto *annotation = layerSettingsOf(*surface.dimension, "org.pepsoft.worldpainter.layers.Annotations")) {
+        const auto *font = annotation->get("defaultFont");
+        world.annotationSettings = AnnotationSettings{bool(annotation->number("export")), font ? font->text : QString{},
+                                                     int(annotation->number("defaultSize", 18))};
+    }
     if (surface.key.inverted) {
         world.ceilingHeight = int(surface.dimension->number("ceilingHeight", surface.dimension->number("maxHeight", MaxY + 1)));
     }
@@ -646,6 +652,7 @@ static LegacyImport decode(const Surface &surface) {
             cell.selected = bit(masks.selectedBlocks, i) || bit(masks.selectedChunks, chunk);
             cell.readOnly = bit(masks.readOnly, chunk);
             cell.hasHiddenHeightSample = !cell.present;
+            cell.annotation = nibble(masks.annotations, i);
             if (!cell.present) { continue; }
             const int water = tall ? qFromBigEndian<quint16>(waters.constData() + i * 2) : quint8(waters[i]);
             cell.water = std::clamp(water + offset, MinY, MaxY);
@@ -853,6 +860,7 @@ void writeLegacyCopy(QByteArrayView source, const Project &project, const QStrin
     std::vector<DeferredTileMap> deferredMaps;
     std::vector<JavaNewDimension> newDimensions;
     std::vector<std::tuple<DimensionKey, const SurfaceSettings *, bool>> layerEdits;
+    std::vector<std::pair<DimensionKey, const std::optional<AnnotationSettings> *>> annotationEdits;
     std::vector<std::tuple<DimensionKey, const World *, QString, JavaLayerDefinition>> customLayerEdits;
     for (auto it = project.dimensions.cbegin(); it != project.dimensions.cend(); ++it) {
         const auto key = it.key();
@@ -869,6 +877,10 @@ void writeLegacyCopy(QByteArrayView source, const Project &project, const QStrin
         }
         const auto surface = surfaceOf(*root, key, dimensions.value(key));
         const auto initial = decode(surface).world;
+        if (world.annotationSettings != initial.annotationSettings) {
+            annotationEdits.emplace_back(key, &world.annotationSettings);
+            altered = true;
+        }
         auto unchangedSettings = world.surfaceSettings;
         if (world.surfaceSettings && initial.surfaceSettings) {
             const auto &before = *initial.surfaceSettings;
@@ -1076,6 +1088,7 @@ void writeLegacyCopy(QByteArrayView source, const Project &project, const QStrin
                 patchNibble("Caverns", old.present ? old.cavernLevel : nibble(masks.caverns, i), edited.cavernLevel, masks.caverns);
                 patchNibble("Chasms", old.present ? old.chasmLevel : nibble(masks.chasms, i), edited.chasmLevel, masks.chasms);
                 patchNibble("Caves", old.present ? old.caveLevel : nibble(masks.caves, i), edited.caveLevel, masks.caves);
+                patchNibble("Annotations", old.annotation, edited.annotation, masks.annotations);
                 const auto storedLayers = old.present ? old.layers :
                     (bit(masks.lava, i) ? quint8(Layer::Lava) : 0) | (bit(masks.frost, i) ? quint8(Layer::Frost) : 0) |
                     (bit(masks.empty, i) ? quint8(Layer::Void) : 0) | (forest(masks, i) ? quint8(Layer::Trees) : 0);
@@ -1108,7 +1121,7 @@ void writeLegacyCopy(QByteArrayView source, const Project &project, const QStrin
         if (removedTiles || !addedTiles.empty()) { deferredMaps.push_back({key, &world, std::move(addedTiles)}); }
     }
     if (!deferred.empty() || !deferredMaps.empty() || !newDimensions.empty() || !materialEdits.empty() ||
-        !layerEdits.empty() || !customLayerEdits.empty()) {
+        !layerEdits.empty() || !customLayerEdits.empty() || !annotationEdits.empty()) {
         auto graph = java::read(std::move(data));
         const auto *structuralRoot = findWorld(graph);
         const auto structuralDimensions = findDimensions(*structuralRoot);
@@ -1135,7 +1148,9 @@ void writeLegacyCopy(QByteArrayView source, const Project &project, const QStrin
         for (auto &[key, world, id, original] : customLayerEdits) {
             customLayers.push_back({structuralDimensions.value(key), world, std::move(id), std::move(original)});
         }
-        patchJavaProject(graph, *structuralRoot, std::move(updates), tileMaps, newDimensions, materialEdits, terrainLayers, customLayers);
+        std::vector<JavaAnnotationEdit> annotations;
+        for (const auto &[key, settings] : annotationEdits) { annotations.push_back({structuralDimensions.value(key), settings}); }
+        patchJavaProject(graph, *structuralRoot, std::move(updates), tileMaps, newDimensions, materialEdits, terrainLayers, customLayers, annotations);
         data = java::write(graph);
     }
     const auto compressed = altered ? nbt::zip(data, true) : QByteArray{};

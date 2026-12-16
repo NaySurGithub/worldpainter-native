@@ -439,11 +439,21 @@ QWidget *Editor::buildInspector() {
         } else {
             brush.layer = Layer(item.toInt());
         }
+        annotationColors_->setVisible(brush.groundCover.isEmpty() && brush.undergroundPockets.isEmpty() && brush.layer == Layer::Annotations);
     });
     auto *layerPanel = new QWidget;
     auto *layerLayout = new QVBoxLayout(layerPanel);
     layerLayout->setContentsMargins(0, 0, 0, 0);
     layerLayout->addWidget(layers_);
+    annotationColors_ = new QComboBox(layerPanel);
+    annotationColors_->setObjectName("AnnotationColors");
+    for (int i = 1; i <= 15; ++i) { annotationColors_->addItem(swatch(annotationColor(i)), QString::fromLatin1(annotationColorName(i)), i); }
+    annotationColors_->setCurrentIndex(annotationColors_->findData(canvas_->brush().annotation));
+    annotationColors_->hide();
+    connect(annotationColors_, &QComboBox::currentIndexChanged, this, [this](int i) {
+        if (i >= 0) { canvas_->brush().annotation = annotationColors_->itemData(i).toInt(); }
+    });
+    layerLayout->addWidget(annotationColors_);
     auto *groundCover = new QPushButton("Ground Cover…", layerPanel);
     connect(groundCover, &QPushButton::clicked, this, &Editor::manageGroundCover);
     layerLayout->addWidget(groundCover);
@@ -571,6 +581,17 @@ void Editor::buildMenus() {
     edit->addAction("Terrain layers…", this, &Editor::editTerrainLayers);
     edit->addAction("Ground Cover…", this, &Editor::manageGroundCover)->setObjectName("GroundCoverAction");
     edit->addAction("Underground Pockets…", this, &Editor::manageUndergroundPockets)->setObjectName("UndergroundPocketsAction");
+    auto *exportAnnotations = edit->addAction("Export annotations as wool");
+    exportAnnotations->setCheckable(true);
+    connect(edit, &QMenu::aboutToShow, this, [this, exportAnnotations] {
+        const QSignalBlocker blocker(exportAnnotations);
+        exportAnnotations->setChecked(document_.world().annotationSettings.value_or(AnnotationSettings{}).exportAnnotations);
+    });
+    connect(exportAnnotations, &QAction::toggled, this, [this](bool exportWool) {
+        auto settings = document_.world().annotationSettings.value_or(AnnotationSettings{});
+        settings.exportAnnotations = exportWool;
+        document_.setAnnotationSettings(std::move(settings));
+    });
     edit->addAction("Underground biome…", this, &Editor::editUndergroundBiome);
     edit->addAction("Add dimension…", this, &Editor::newDimension);
     auto *selection = menuBar()->addMenu("&Selection");
@@ -660,7 +681,7 @@ void Editor::updateDocumentLabels() {
         auto &brush = canvas_->brush();
         layers_->clear();
         for (auto layer : {Layer::Trees, Layer::Snow, Layer::Frost, Layer::Sand, Layer::Void, Layer::Lava, Layer::Resources,
-                           Layer::Caverns, Layer::Chasms, Layer::Caves, Layer::ReadOnly}) {
+                           Layer::Caverns, Layer::Chasms, Layer::Caves, Layer::ReadOnly, Layer::Annotations}) {
             layers_->addItem(swatch(color(layer)), QString::fromLatin1(name(layer)), int(layer));
         }
         for (auto it = world.groundCover.cbegin(); it != world.groundCover.cend(); ++it) {
@@ -683,6 +704,7 @@ void Editor::updateDocumentLabels() {
         }
         if (custom < 0) { brush.groundCover.clear(); brush.undergroundPockets.clear(); }
         layers_->setCurrentIndex(custom >= 0 ? custom : layers_->findData(int(brush.layer)));
+        annotationColors_->setVisible(custom < 0 && brush.layer == Layer::Annotations);
     }
     const bool spawnEditable = document_.activeDimension() == Overworld;
     tools_->button(int(Tool::Spawn))->setEnabled(spawnEditable);

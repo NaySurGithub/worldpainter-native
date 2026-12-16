@@ -44,6 +44,7 @@ On Linux or Windows, use the same CMake configure and build steps with `CMAKE_PR
 - The **Frost** layer freezes surface water and places snow with the thickness mode stored in the project. Exports using WorldPainter encoding choose frozen or snowy biomes from Frost coverage where no explicit biome has been painted.
 - **File → Merge terrain into a Minecraft copy** edits existing chunks in a separate Java 1.18 or later save. It transfers elevation, terrain, fluids, and biomes where they differ. Unedited region files are copied byte for byte. The original save stays available.
 - The **Read-only** layer marks whole 16-block chunks. New exports skip those chunks and merges preserve their existing Minecraft data.
+- The **Annotations** layer paints map notes in 15 colours. **Edit → Export annotations as wool** includes them in Minecraft saves. Native workspaces and Java projects retain the annotation paint.
 
 ## MCP connections
 
@@ -185,6 +186,8 @@ The `underground_pockets_parity` test compares controlled Minecraft 1.21.11 and 
 The `underground_pockets_authoring_parity` test compares Java project bytes for newly created mixed-material and terrain-based pockets, then compares a copy with a changed deposit, a removed deposit, and a new deposit.
 
 The `custom_layer_export_order` test compares a Java Minecraft 1.21.11 save where indexed Ground Cover and Underground Pockets run before Resources and a second deposit runs afterward.
+
+The `annotations_parity` test compares wool exports for all 15 colours in Minecraft 1.21.11 and 1.12. It also compares Java project bytes for newly painted annotations and for a project with paint, erasing, and font setting edits.
 
 ```sh
 java -Djava.awt.headless=true -Duser.home="$ref" -cp '/path/to/worldpainter/lib/*' \

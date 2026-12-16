@@ -54,6 +54,7 @@ import org.pepsoft.worldpainter.layers.Void;
 import org.pepsoft.worldpainter.layers.groundcover.GroundCoverLayer;
 import org.pepsoft.worldpainter.layers.pockets.UndergroundPocketsLayer;
 import org.pepsoft.worldpainter.layers.exporters.AbstractCavesExporter.CaveDecorationSettings;
+import org.pepsoft.worldpainter.layers.exporters.AnnotationsExporter.AnnotationsSettings;
 import org.pepsoft.worldpainter.layers.exporters.CavernsExporter.CavernsSettings;
 import org.pepsoft.worldpainter.layers.exporters.CavesExporter.CavesSettings;
 import org.pepsoft.worldpainter.layers.exporters.ChasmsExporter.ChasmsSettings;
@@ -417,13 +418,14 @@ public final class ProjectReference {
         types.put("shortFactory", shortFactory);
         types.put("shortTile", shortFactory.createTile(0, 0));
         types.put("noiseFactory", TileFactoryFactory.createNoiseTileFactory(SEED, Terrain.GRASS, -64, 320, 58, 62, false, true, 20, 1));
-        types.put("layerKeys", new org.pepsoft.worldpainter.layers.Layer[]{Biome.INSTANCE, Caverns.INSTANCE, Caves.INSTANCE, Chasms.INSTANCE,
+        types.put("layerKeys", new org.pepsoft.worldpainter.layers.Layer[]{Annotations.INSTANCE, Biome.INSTANCE, Caverns.INSTANCE, Caves.INSTANCE, Chasms.INSTANCE,
                 DeciduousForest.INSTANCE, FloodWithLava.INSTANCE, Frost.INSTANCE, NotPresent.INSTANCE, NotPresentBlock.INSTANCE,
                 ReadOnly.INSTANCE, Resources.INSTANCE, SelectionBlock.INSTANCE, Void.INSTANCE});
         types.put("cavernsSettings", new CavernsSettings());
         types.put("chasmsSettings", new ChasmsSettings());
         types.put("cavesSettings", new CavesSettings());
         types.put("frostSettings", new FrostSettings());
+        types.put("annotationSettings", new AnnotationsSettings());
         types.put("decorationSettings", new CaveDecorationSettings());
         types.put("decorationRange", new int[]{0, 0});
         types.put("integer", Integer.valueOf(175));
@@ -473,6 +475,18 @@ public final class ProjectReference {
             case "authored-materials" -> authorMaterials(args[1], args[2], args.length > 3 ? args[3] : null);
             case "authored-ground-cover" -> authorGroundCover(args[1], args[2]);
             case "authored-underground-pockets" -> authorUndergroundPockets(args[1], args[2]);
+            case "authored-annotations" -> {
+                final var world = flatWorld("Created in C++ 🌍");
+                final var surface = world.getDimension(Dimension.Anchor.NORMAL_DETAIL);
+                surface.setLayerSettings(Resources.INSTANCE, null);
+                final var annotations = new AnnotationsSettings();
+                annotations.setExport(true);
+                surface.setLayerSettings(Annotations.INSTANCE, annotations);
+                for (int z = 13; z <= 15; z++) {
+                    for (int x = 11; x <= 13; x++) { surface.setLayerValueAt(Annotations.INSTANCE, x, z, 14); }
+                }
+                write(args[1], world, null);
+            }
             case "ground-cover-presets" -> groundCoverPresets(args[1]);
             case "check-ground-cover-preset" -> {
                 try (var in = new ObjectInputStream(new GZIPInputStream(new FileInputStream(args[1])))) {

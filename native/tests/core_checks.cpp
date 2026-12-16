@@ -328,6 +328,58 @@ void exportUndergroundPockets(const QString &source, const QString &destination,
         .starterChest = true, .includeResources = true, .clockMillis = 1700000000000LL});
 }
 
+void exportAnnotations(const QString &source, const QString &destination, wp::ExportSettings::Edition edition, const QString &copy = {}) {
+    using namespace wp;
+    const auto imported = readLegacyWorld(source);
+    require(imported.world.at({11, 12}).annotation == 9 && imported.world.annotationSettings &&
+            imported.world.annotationSettings->exportAnnotations && !imported.convertedLayers, "Imported project retained its annotations");
+    QTemporaryDir directory;
+    require(directory.isValid(), "Could not create an annotation test directory");
+    const auto path = directory.filePath("annotated.wpnative");
+    writeWorkspace(imported.project(), path);
+    const auto saved = readWorkspace(path);
+    const auto &world = *saved.dimensions.constFind(Overworld);
+    require(world.annotationSettings == imported.world.annotationSettings && world.cells == imported.world.cells,
+            "Native workspace retained annotation colours and settings");
+    if (!copy.isEmpty()) {
+        Document document;
+        document.replace(saved);
+        const Brush brush{.tool = Tool::Layer, .shape = BrushShape::Square, .radius = 1, .strength = 100,
+                          .layer = Layer::Annotations, .annotation = 14};
+        document.applyBrush(brush, {91, 55});
+        document.applyBrush(brush, {11, 12}, true);
+        require(document.world().at({91, 55}).annotation == 14 && document.world().at({11, 12}).annotation == 0,
+                "Annotation brush paints and erases colour");
+        document.history().undo();
+        require(document.world().at({11, 12}).annotation == 9, "Annotation undo restored the original colour");
+        document.history().redo();
+        document.setAnnotationSettings({true, "Serif", 24});
+        const auto project = document.project();
+        writeLegacyCopy(project.legacySource, project, copy);
+        const auto changed = readLegacyWorld(copy).world;
+        require(changed.annotationSettings == document.world().annotationSettings && changed.cells == document.world().cells,
+                "Java copy retained annotation edits and settings");
+    }
+    exportAnvil(saved, destination, {.mode = ExportSettings::Mode::Survival, .allowCommands = false,
+        .edition = edition, .layout = ExportSettings::Layout::WorldPainter, .subsurface = ExportSettings::Subsurface::Project,
+        .starterChest = true, .clockMillis = 1700000000000LL});
+}
+
+void authorAnnotations(const QString &destination) {
+    using namespace wp;
+    Document document;
+    document.replace(flatJavaProject());
+    document.setAnnotationSettings({true, "SansSerif", 18});
+    document.applyBrush({.tool = Tool::Layer, .shape = BrushShape::Square, .radius = 1, .strength = 100,
+                        .layer = Layer::Annotations, .annotation = 14}, {12, 14});
+    writeJavaProject(document.project(), destination, 1700000000000LL);
+    const auto reopened = readLegacyWorld(destination).world;
+    require(reopened.annotationSettings == document.world().annotationSettings &&
+            std::equal(reopened.cells.cbegin(), reopened.cells.cend(), document.world().cells.cbegin(), document.world().cells.cend(),
+                       [](const auto &a, const auto &b) { return a.annotation == b.annotation; }),
+            "Java project retained newly authored annotations");
+}
+
 void checkCustomMaterialAuthoring(const QString &original, const QString &edited) {
     using namespace wp;
     const auto slot = [](int offset) { return Terrain(int(Terrain::CustomFirst) + offset); };
@@ -548,6 +600,45 @@ int main(int argc, char **argv) {
         if (arguments.size() >= 5 && arguments[1] == "--export-underground-pockets") {
             exportUndergroundPockets(arguments[2], arguments[3],
                 arguments[4] == "1.12" ? ExportSettings::Edition::Java112 : ExportSettings::Edition::Java12111, arguments.value(5));
+            return 0;
+        }
+        if (arguments.size() >= 5 && arguments[1] == "--export-annotations") {
+            exportAnnotations(arguments[2], arguments[3],
+                arguments[4] == "1.12" ? ExportSettings::Edition::Java112 : ExportSettings::Edition::Java12111, arguments.value(5));
+            return 0;
+        }
+        if (arguments.size() == 3 && arguments[1] == "--author-annotations") {
+            authorAnnotations(arguments[2]);
+            return 0;
+        }
+        if (arguments.size() == 4 && arguments[1] == "--check-annotations") {
+            QTemporaryDir directory;
+            require(directory.isValid(), "Could not create an annotation parity directory");
+            const auto modern = directory.filePath("modern");
+            const auto legacy = directory.filePath("legacy");
+            const auto edited = directory.filePath("annotated.world");
+            const auto authored = directory.filePath("authored.world");
+            exportAnnotations(arguments[2], modern, ExportSettings::Edition::Java12111, edited);
+            exportAnnotations(arguments[3], legacy, ExportSettings::Edition::Java112);
+            authorAnnotations(authored);
+            const auto matches = [](const QString &path, QByteArrayView digest) {
+                QFile created(path);
+                return created.open(QIODevice::ReadOnly) && QCryptographicHash::hash(created.readAll(), QCryptographicHash::Sha256).toHex() == digest;
+            };
+            require(matches(edited, "e982cf01dcc016c670bf6fde54e9f72576f8d869eb6cf673c422957741f2152e"),
+                    "Annotation project edit differs from the Java reference");
+            require(matches(authored, "32886ce593120c2476e7f1667a5cd96f5b2cda2b4d217667b640892e34df93c5"),
+                    "Newly authored annotation project differs from the Java reference");
+            for (const auto &[file, modernHash, legacyHash] : {
+                    std::tuple{"level.dat", "4d7fa5c62b0ad396e66230c43ef62f8085e29767fff6255e05275165ee6592d1",
+                               "343ee9de0e1fed0932476dc1893ee53b73eac278456f438b600282208c831f70"},
+                    {"session.lock", "121bd109d766c8df8316f3924cbb3023e02ae3d4e0fdd3174dd7736eba53ac0f",
+                                     "121bd109d766c8df8316f3924cbb3023e02ae3d4e0fdd3174dd7736eba53ac0f"},
+                    {"region/r.0.0.mca", "9f13f6b72524dcb189a8466ce316df6d11f6d138cd010b56574ccb0abfe89980",
+                                         "7f025b92eb50d5cdbd09b3226d09215e0d50f12dfbd1b816ba56eeec6db84b9a"}}) {
+                require(matches(QDir(modern).filePath(file), modernHash) && matches(QDir(legacy).filePath(file), legacyHash),
+                        "Exported wool annotations differ from the Java reference");
+            }
             return 0;
         }
         if (arguments.size() == 4 && arguments[1] == "--author-underground-pockets") {

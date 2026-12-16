@@ -77,6 +77,11 @@ struct JavaTerrainLayerEdit {
     bool subsurfaceChanged;
 };
 
+struct JavaAnnotationEdit {
+    const java::Object *dimension;
+    const std::optional<AnnotationSettings> *settings;
+};
+
 using JavaLayerDefinition = std::variant<std::optional<GroundCoverSettings>, std::optional<UndergroundPockets>>;
 
 struct JavaCustomLayerEdit {
@@ -90,6 +95,6 @@ void patchJavaProject(java::Stream &graph, const java::Object &root, std::vector
                       const std::vector<JavaTileMapEdit> &tileMaps, const std::vector<JavaNewDimension> &dimensions,
                       const std::vector<JavaCustomTerrainEdit> &materials,
                       const std::vector<JavaTerrainLayerEdit> &terrainLayers,
-                      const std::vector<JavaCustomLayerEdit> &customLayers);
+                      const std::vector<JavaCustomLayerEdit> &customLayers, const std::vector<JavaAnnotationEdit> &annotations);
 
 } // namespace wp
