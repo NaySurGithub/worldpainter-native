@@ -216,12 +216,20 @@ struct UndergroundPockets {
     bool hidden = false;
     bool exportLayer = true;
     bool discrete = false;
+    QString description;
+    int biome = -1;
+    std::optional<int> paletteIndex;
+    QByteArray icon;
+    QByteArray pattern;
     QByteArray painted;
     bool operator==(const UndergroundPockets &) const = default;
 };
 
+using CustomLayerPreset = std::variant<GroundCoverSettings, UndergroundPockets>;
+
 bool groundCoverOrder(const GroundCoverSettings &a, const GroundCoverSettings &b);
 QString groundCoverDescription(const GroundCoverSettings &settings);
+QString undergroundPocketsDescription(const UndergroundPockets &settings);
 
 struct CaveLayerSettings {
     struct ElevationRange {
@@ -382,6 +390,7 @@ public:
     void setUndergroundPockets(QString id, std::optional<UndergroundPockets> settings);
     void setAnnotationSettings(AnnotationSettings settings);
     void importGroundCoverPresets(QMap<QString, GroundCoverSettings> presets);
+    void importLayerPresets(QMap<QString, CustomLayerPreset> presets);
     QList<Terrain> importCustomTerrains(QVector<CustomTerrain> definitions, bool duplicateIdentities);
     bool usesTerrain(Terrain terrain) const;
     void setSelection(bool selected);

@@ -313,6 +313,36 @@ public final class ProjectReference {
         }
     }
 
+    private static void undergroundPocketsPresets(String folder) throws Exception {
+        final var path = Files.createDirectories(Path.of(folder));
+        final var layerId = org.pepsoft.worldpainter.layers.Layer.class.getDeclaredField("id");
+        layerId.setAccessible(true);
+        final var mixId = MixedMaterial.class.getDeclaredField("id");
+        mixId.setAccessible(true);
+        final var plain = new UndergroundPocketsLayer("Gravel pocket", null, Terrain.GRAVEL, 175, -36, 20, 130, new Color(0x80483b));
+        layerId.set(plain, "gravel-pocket.1");
+        plain.setPalette("Deposits");
+        plain.setPaletteIndex(2);
+        plain.setExportIndex(31);
+        plain.setOpacity(0.625f);
+        final var deposit = MixedMaterial.create("Iron ore", Material.IRON_ORE);
+        mixId.set(deposit, new UUID(0x456789abcd124000L, 0x8100000000000017L));
+        final var pattern = new BufferedImage(4, 4, BufferedImage.TYPE_INT_ARGB);
+        pattern.setRGB(1, 1, 0x7f4c715f);
+        pattern.setRGB(2, 2, 0xffd0a675);
+        final var ore = new UndergroundPocketsLayer("Shallow ore", deposit, null, 220, -60, 58, 112, pattern);
+        layerId.set(ore, "shallow-ore.2");
+        ore.setPalette(null);
+        ore.setBiome(7);
+        ore.getIcon();
+        try (var out = new ObjectOutputStream(new GZIPOutputStream(Files.newOutputStream(path.resolve("gravel.layer"))))) {
+            out.writeObject(plain);
+        }
+        try (var out = new ObjectOutputStream(new GZIPOutputStream(Files.newOutputStream(path.resolve("ore.layer"))))) {
+            out.writeObject(ore);
+        }
+    }
+
     private static void checkMaterialPreset(String source, String candidate) throws Exception {
         final var reference = loadMaterialPreset(source);
         final var actual = loadMaterialPreset(candidate);
@@ -488,6 +518,7 @@ public final class ProjectReference {
                 write(args[1], world, null);
             }
             case "ground-cover-presets" -> groundCoverPresets(args[1]);
+            case "underground-pockets-presets" -> undergroundPocketsPresets(args[1]);
             case "check-ground-cover-preset" -> {
                 try (var in = new ObjectInputStream(new GZIPInputStream(new FileInputStream(args[1])))) {
                     final var layer = (GroundCoverLayer) in.readObject();
@@ -495,6 +526,16 @@ public final class ProjectReference {
                     if (layer.getName().equals("Patterned bands") && (!(layer.getPaint() instanceof BufferedImage pattern)
                             || pattern.getRGB(1, 1) != 0x7f4c715f || layer.getMaterial().getMode() != MixedMaterial.Mode.LAYERED)) {
                         throw new IllegalStateException("The layer texture or mix changed");
+                    }
+                }
+            }
+            case "check-underground-pockets-preset" -> {
+                try (var in = new ObjectInputStream(new GZIPInputStream(new FileInputStream(args[1])))) {
+                    final var layer = (UndergroundPocketsLayer) in.readObject();
+                    if (!layer.getName().equals(args[2])) { throw new IllegalStateException("The layer name changed"); }
+                    if (layer.getName().equals("Shallow ore") && (!(layer.getPaint() instanceof BufferedImage pattern)
+                            || pattern.getRGB(1, 1) != 0x7f4c715f || layer.getMaterial().getSingleMaterial() != Material.IRON_ORE)) {
+                        throw new IllegalStateException("The Underground Pockets texture or mix changed");
                     }
                 }
             }

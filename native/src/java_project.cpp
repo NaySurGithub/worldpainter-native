@@ -163,6 +163,11 @@ public:
         return java::write(schema_);
     }
 
+    QByteArray writeUndergroundPocketsPreset(const QString &id, const UndergroundPockets &settings) {
+        schema_.roots = {&undergroundPockets(id, settings, {})};
+        return java::write(schema_);
+    }
+
     QByteArray write(const Project &project) {
         const auto surface = project.dimensions.constFind(Overworld);
         if (surface == project.dimensions.cend() || !surface->contains(surface->spawn)) {
@@ -433,12 +438,17 @@ private:
         auto &value = clone(type("undergroundPockets"));
         value.fields["id"] = &string(id);
         value.fields["name"] = &string(settings.name);
-        value.fields["description"] = &string("underground pockets of " + settings.name);
+        value.fields["description"] = &string(undergroundPocketsDescription(settings));
         value.fields["palette"] = layerPalette(settings.palette);
         value.fields["index"] = settings.exportIndex ? &integer(*settings.exportIndex) : nullptr;
+        value.fields["paletteIndex"] = settings.paletteIndex ? &integer(*settings.paletteIndex) : nullptr;
+        const auto &bytes = field(*tallTile_, "terrain");
+        value.fields["storedIcon"] = settings.icon.isEmpty() ? nullptr : &array(bytes, settings.icon);
+        value.fields["storedPattern"] = settings.pattern.isEmpty() ? nullptr : &array(bytes, settings.pattern);
         value.fields["terrain"] = settings.terrain ? &constant("terrain", javaTerrainName(*settings.terrain)) : nullptr;
         value.fields["mixedMaterial"] = settings.material ? &layerMixedMaterial(id, *settings.material, shared) : nullptr;
         value.scalars["priority"] = settings.priority;
+        value.scalars["biome"] = settings.biome;
         value.scalars["colour"] = qint32(settings.color);
         value.scalars["opacity"] = std::bit_cast<quint32>(settings.opacity);
         value.scalars["hide"] = settings.hidden;
@@ -1277,9 +1287,12 @@ private:
             if (changed) { value.fields[name] = transplant(source.get(name)); }
         };
         setField("name", before.name != after.name);
-        setField("description", before.name != after.name);
+        setField("description", undergroundPocketsDescription(before) != undergroundPocketsDescription(after));
         setField("palette", before.palette != after.palette || before.palette.isNull() != after.palette.isNull());
         setField("index", before.exportIndex != after.exportIndex);
+        setField("paletteIndex", before.paletteIndex != after.paletteIndex);
+        setField("storedIcon", before.icon != after.icon);
+        setField("storedPattern", before.pattern != after.pattern);
         setField("terrain", before.terrain != after.terrain);
         if (before.material != after.material) {
             value.fields["material"] = nullptr;
@@ -1289,6 +1302,7 @@ private:
             if (changed) { value.scalars[name] = source.number(name); }
         };
         setScalar("priority", before.priority != after.priority);
+        setScalar("biome", before.biome != after.biome);
         setScalar("colour", before.color != after.color);
         setScalar("opacity", before.opacity != after.opacity);
         setScalar("export", before.exportLayer != after.exportLayer);
@@ -1298,10 +1312,6 @@ private:
         setScalar("scale", before.scale != after.scale);
         setScalar("minLevel", before.minimum != after.minimum);
         setScalar("maxLevel", before.maximum != after.maximum);
-        if (before.color != after.color) {
-            value.fields["storedIcon"] = nullptr;
-            value.fields["storedPattern"] = nullptr;
-        }
         return value;
     }
 
@@ -1427,6 +1437,10 @@ void writeJavaTerrainPreset(const CustomTerrain &terrain, const QString &path) {
 
 void writeJavaGroundCoverPreset(const QString &id, const GroundCoverSettings &settings, const QString &path) {
     writeJavaFile(ProjectWriter(projectSchema(), 0).writeGroundCoverPreset(id, settings), path);
+}
+
+void writeJavaUndergroundPocketsPreset(const QString &id, const UndergroundPockets &settings, const QString &path) {
+    writeJavaFile(ProjectWriter(projectSchema(), 0).writeUndergroundPocketsPreset(id, settings), path);
 }
 
 void patchJavaProject(java::Stream &graph, const java::Object &root, std::vector<JavaTileLayerBuffer> buffers,

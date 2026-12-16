@@ -262,6 +262,13 @@ std::optional<UndergroundPockets> readUndergroundPockets(const Object &layer) {
     result.hidden = layer.number("hide");
     result.exportLayer = version < 3 || layer.number("export");
     result.discrete = layer.number("discrete");
+    result.biome = version < 1 ? -1 : int(layer.number("biome", -1));
+    if (const auto *index = layer.get("paletteIndex")) { result.paletteIndex = int(index->number("value")); }
+    result.icon = array(layer, "storedIcon").toByteArray();
+    result.pattern = array(layer, "storedPattern").toByteArray();
+    if (const auto *description = layer.get("description"); description && description->text != undergroundPocketsDescription(result)) {
+        result.description = description->text;
+    }
     return validUndergroundPockets(result) ? std::optional(std::move(result)) : std::nullopt;
 }
 
@@ -710,14 +717,24 @@ CustomTerrain readJavaTerrainPreset(const QString &path) {
 }
 
 std::pair<QString, GroundCoverSettings> readJavaGroundCoverPreset(const QString &path) {
+    auto [id, settings] = readJavaLayerPreset(path);
+    const auto *cover = std::get_if<GroundCoverSettings>(&settings);
+    require(cover, "The file does not contain a WorldPainter Ground Cover layer.");
+    return {std::move(id), *cover};
+}
+
+std::pair<QString, CustomLayerPreset> readJavaLayerPreset(const QString &path) {
     const auto stream = java::read(nbt::unzip(readJavaFile(path), 64 * 1024 * 1024));
-    require(stream.roots.size() == 1 && stream.roots.front() && isGroundCover(*stream.roots.front()),
-            "The file does not contain a WorldPainter Ground Cover layer.");
+    require(stream.roots.size() == 1 && stream.roots.front(), "A WorldPainter layer preset contains one layer definition.");
     const auto &layer = *stream.roots.front();
-    auto settings = readGroundCover(layer);
     auto id = customLayerId(layer);
-    require(settings.has_value() && !id.isEmpty() && id.size() <= 4096, "The Ground Cover preset has unsupported settings.");
-    return {std::move(id), std::move(*settings)};
+    require(!id.isEmpty() && id.size() <= 4096, "This WorldPainter layer preset has an invalid identity.");
+    if (isGroundCover(layer)) {
+        if (auto settings = readGroundCover(layer)) { return {std::move(id), std::move(*settings)}; }
+    } else if (isUndergroundPockets(layer)) {
+        if (auto settings = readUndergroundPockets(layer)) { return {std::move(id), std::move(*settings)}; }
+    }
+    throw std::runtime_error("Choose a supported WorldPainter Ground Cover or Underground Pockets layer preset.");
 }
 
 QMap<Terrain, CustomTerrain> readLegacyTerrainPresets(const QString &path) {

@@ -23,6 +23,13 @@ QColor shade(QColor color, float light) {
                             std::clamp(color.greenF() * light, 0.0f, 1.0f),
                             std::clamp(color.blueF() * light, 0.0f, 1.0f));
 }
+QColor paintColumn(QColor base, QRgb color, float opacity, const QImage *pattern, int x, int z) {
+    if (!pattern) { return blend(base, QColor::fromRgb(color), opacity); }
+    const int u = (x % pattern->width() + pattern->width()) % pattern->width();
+    const int v = (z % pattern->height() + pattern->height()) % pattern->height();
+    const auto sample = pattern->pixelColor(u, v);
+    return blend(base, sample, float(sample.alphaF()) * opacity);
+}
 QFont mapFont(int pixels, QFont::Weight weight = QFont::Normal) {
     QFont font(QStringLiteral("Menlo"));
     font.setStyleHint(QFont::Monospace);
@@ -45,14 +52,14 @@ Canvas::Canvas(Document &document, QWidget *parent) : QWidget(parent), document_
         endTextPlacement();
         raster_ = QImage(document_.world().bounds.size(), QImage::Format_RGB32);
         loadOverlays();
-        loadGroundCoverPatterns();
+        loadLayerPatterns();
         rebuild(document_.world().bounds);
         fitWorld();
     });
     connect(&document_, &Document::changed, this, [this](QRect area) { rebuild(area.adjusted(-2, -2, 2, 2)); });
     connect(&document_, &Document::spawnChanged, this, [this] { update(); });
     connect(&document_, &Document::overlaysChanged, this, &Canvas::loadOverlays);
-    connect(&document_, &Document::customLayersChanged, this, &Canvas::loadGroundCoverPatterns);
+    connect(&document_, &Document::customLayersChanged, this, &Canvas::loadLayerPatterns);
     connect(&document_.history(), &QUndoStack::indexChanged, this, &Canvas::endSelectionCopy);
     connect(&document_.history(), &QUndoStack::indexChanged, this, &Canvas::endTextPlacement);
 }
@@ -111,13 +118,19 @@ void Canvas::endSelectionCopy() {
     update();
 }
 
-void Canvas::loadGroundCoverPatterns() {
+void Canvas::loadLayerPatterns() {
     groundCoverPatterns_.clear();
-    const auto &layers = document_.world().groundCover;
-    for (auto it = layers.cbegin(); it != layers.cend(); ++it) {
+    pocketPatterns_.clear();
+    const auto &world = document_.world();
+    for (auto it = world.groundCover.cbegin(); it != world.groundCover.cend(); ++it) {
         if (it->settings.pattern.isEmpty()) { continue; }
         auto pattern = QImage::fromData(it->settings.pattern);
         if (!pattern.isNull()) { groundCoverPatterns_.insert(it.key(), std::move(pattern)); }
+    }
+    for (auto it = world.undergroundPockets.cbegin(); it != world.undergroundPockets.cend(); ++it) {
+        if (it->pattern.isEmpty()) { continue; }
+        auto pattern = QImage::fromData(it->pattern);
+        if (!pattern.isNull()) { pocketPatterns_.insert(it.key(), std::move(pattern)); }
     }
 }
 
@@ -127,7 +140,8 @@ void Canvas::rebuild(QRect area) {
     area = area.intersected(world.bounds);
     struct CoverPaint { const GroundCoverLayer *layer; const QImage *pattern; };
     std::vector<CoverPaint> covers;
-    std::vector<const UndergroundPockets *> pockets;
+    struct PocketPaint { const UndergroundPockets *layer; const QImage *pattern; };
+    std::vector<PocketPaint> pockets;
     if (layersVisible_ && view_ != View::Elevation && view_ != View::Biomes) {
         for (auto it = world.groundCover.cbegin(); it != world.groundCover.cend(); ++it) {
             if (it->settings.hidden || it->painted.isEmpty()) { continue; }
@@ -137,8 +151,10 @@ void Canvas::rebuild(QRect area) {
         std::stable_sort(covers.begin(), covers.end(), [](const auto &a, const auto &b) {
             return groundCoverOrder(a.layer->settings, b.layer->settings);
         });
-        for (const auto &layer : world.undergroundPockets) {
-            if (!layer.hidden && !layer.painted.isEmpty()) { pockets.push_back(&layer); }
+        for (auto it = world.undergroundPockets.cbegin(); it != world.undergroundPockets.cend(); ++it) {
+            if (it->hidden || it->painted.isEmpty()) { continue; }
+            const auto pattern = pocketPatterns_.constFind(it.key());
+            pockets.push_back({&it.value(), pattern == pocketPatterns_.cend() ? nullptr : &pattern.value()});
         }
     }
     const auto surface = [&](int x, int z, float fallback) {
@@ -193,20 +209,13 @@ void Canvas::rebuild(QRect area) {
                 }
             }
             if (cell.present && !hasLayer(cell, Layer::Void)) {
-                for (const auto *layer : pockets) {
+                for (const auto &[layer, pattern] : pockets) {
                     const auto amount = world.pocketIntensity(*layer, {x, z});
-                    if (amount > 0) { pixel = blend(pixel, QColor::fromRgb(layer->color), amount / 15.0f * layer->opacity); }
+                    if (amount > 0) { pixel = paintColumn(pixel, layer->color, amount / 15.0f * layer->opacity, pattern, x, z); }
                 }
                 for (const auto &[layer, pattern] : covers) {
                     if (world.hasGroundCover(*layer, {x, z})) {
-                        if (pattern) {
-                            const int u = (x % pattern->width() + pattern->width()) % pattern->width();
-                            const int v = (z % pattern->height() + pattern->height()) % pattern->height();
-                            const auto color = pattern->pixelColor(u, v);
-                            pixel = blend(pixel, color, float(color.alphaF()) * layer->settings.opacity);
-                        } else {
-                            pixel = blend(pixel, QColor::fromRgb(layer->settings.color), layer->settings.opacity);
-                        }
+                        pixel = paintColumn(pixel, layer->settings.color, layer->settings.opacity, pattern, x, z);
                     }
                 }
             }

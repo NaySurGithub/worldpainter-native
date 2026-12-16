@@ -34,6 +34,7 @@ private slots:
     void dropTerrainPresets();
     void paintGroundCover();
     void paintUndergroundPockets();
+    void dropMixedLayerPresets();
     void paintAnnotations();
     void placeText();
 };
@@ -325,6 +326,40 @@ void DesktopChecks::paintUndergroundPockets() {
     document->history().undo();
     QVERIFY(document->world().undergroundPockets.constFind(id)->painted.isEmpty());
     document->history().undo();
+    QVERIFY(document->world().undergroundPockets.isEmpty());
+}
+
+void DesktopChecks::dropMixedLayerPresets() {
+    using namespace wp;
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    const auto cover = directory.filePath("surface.layer");
+    const auto pocket = directory.filePath("deposit.layer");
+    const GroundCoverSettings groundCover{.name = "Gravel surface",
+        .material = {.name = "Gravel", .rows = {{legacyTerrainMaterial(13, 0), 3}},
+                     .identity = QUuid("{91310dd5-4e88-40d1-ae8a-45b8094420ee}")}};
+    writeJavaGroundCoverPreset("surface-id", groundCover, cover);
+    writeJavaUndergroundPocketsPreset("deposit-id", UndergroundPockets{.name = "Coal seam", .terrain = Terrain::Stone}, pocket);
+    Editor editor;
+    editor.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&editor));
+    QMimeData mime;
+    mime.setUrls({QUrl::fromLocalFile(cover), QUrl::fromLocalFile(pocket)});
+    QDragEnterEvent enter(QPoint(300, 240), Qt::CopyAction, &mime, Qt::LeftButton, Qt::NoModifier);
+    QCoreApplication::sendEvent(&editor, &enter);
+    QVERIFY(enter.isAccepted());
+    QDropEvent drop(QPointF(300, 240), Qt::CopyAction, &mime, Qt::LeftButton, Qt::NoModifier);
+    QCoreApplication::sendEvent(&editor, &drop);
+    QVERIFY(drop.isAccepted());
+    auto *document = editor.findChild<Document *>();
+    QVERIFY(document);
+    QVERIFY(document->world().groundCover.contains("surface-id"));
+    QVERIFY(document->world().undergroundPockets.contains("deposit-id"));
+    QCOMPARE(document->world().groundCover.constFind("surface-id")->settings, groundCover);
+    QCOMPARE(document->world().undergroundPockets.constFind("deposit-id")->name, QStringLiteral("Coal seam"));
+    QCOMPARE(document->history().count(), 1);
+    document->history().undo();
+    QVERIFY(document->world().groundCover.isEmpty());
     QVERIFY(document->world().undergroundPockets.isEmpty());
 }
 

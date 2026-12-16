@@ -265,6 +265,7 @@ QMap<QString, GroundCoverLayer> decodeGroundCover(QByteArrayView bytes, qsizetyp
 
 bool validUndergroundPockets(const UndergroundPockets &pockets) {
     return pockets.name.size() <= 4096 && pockets.palette.size() <= 4096 && pockets.minimum <= pockets.maximum &&
+        pockets.description.size() <= 32768 && pockets.icon.size() <= 16 * 1024 * 1024 && pockets.pattern.size() <= 16 * 1024 * 1024 &&
         pockets.frequency >= 1 && pockets.frequency <= 1000 && pockets.scale >= 0 && std::isfinite(pockets.opacity) &&
         pockets.opacity >= 0 && pockets.opacity <= 1 &&
         (pockets.material ? validCustomTerrain(*pockets.material) : pockets.terrain && *pockets.terrain < Terrain::Count);
@@ -281,7 +282,12 @@ QByteArray encodeUndergroundPockets(const QMap<QString, UndergroundPockets> &lay
             {"minimum", layer.minimum}, {"maximum", layer.maximum}, {"scale", layer.scale}, {"hidden", layer.hidden},
             {"export", layer.exportLayer}, {"discrete", layer.discrete}};
         if (!layer.palette.isNull()) { entry["palette"] = layer.palette; }
+        if (!layer.description.isNull()) { entry["description"] = layer.description; }
         if (layer.exportIndex) { entry["index"] = *layer.exportIndex; }
+        if (layer.paletteIndex) { entry["paletteIndex"] = *layer.paletteIndex; }
+        if (layer.biome != -1) { entry["biome"] = layer.biome; }
+        if (!layer.icon.isEmpty()) { entry["icon"] = QString::fromLatin1(layer.icon.toBase64()); }
+        if (!layer.pattern.isEmpty()) { entry["pattern"] = QString::fromLatin1(layer.pattern.toBase64()); }
         if (layer.material) { entry["material"] = terrainJson(*layer.material); }
         if (layer.terrain) { entry["terrain"] = int(*layer.terrain); }
         if (!layer.painted.isEmpty()) { entry["painted"] = QString::fromLatin1(nbt::zip(layer.painted, false).toBase64()); }
@@ -304,6 +310,11 @@ QMap<QString, UndergroundPockets> decodeUndergroundPockets(QByteArrayView bytes,
             .minimum = entry["minimum"].toInt(), .maximum = entry["maximum"].toInt(), .scale = entry["scale"].toInt(-1),
             .hidden = entry["hidden"].toBool(), .exportLayer = entry["export"].toBool(true), .discrete = entry["discrete"].toBool()};
         if (entry.contains("index")) { layer.exportIndex = entry["index"].toInt(); }
+        layer.description = entry["description"].toString();
+        layer.biome = entry["biome"].toInt(-1);
+        if (entry.contains("paletteIndex")) { layer.paletteIndex = entry["paletteIndex"].toInt(); }
+        layer.icon = QByteArray::fromBase64(entry["icon"].toString().toLatin1());
+        layer.pattern = QByteArray::fromBase64(entry["pattern"].toString().toLatin1());
         if (entry.contains("material")) { layer.material = terrainFromJson(entry["material"].toObject()); }
         if (entry.contains("terrain")) {
             const int index = entry["terrain"].toInt(-1);

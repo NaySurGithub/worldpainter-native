@@ -36,7 +36,7 @@ On Linux or Windows, use the same CMake configure and build steps with `CMAKE_PR
 - **Edit → Custom terrain** creates, edits, duplicates, and removes material mixes. The material picker shows each mix by name. Both `.wpnative` and Java `.world` saves carry the definitions, including block states, weights, noise, and layer variation. **Edit → Terrain layers** chooses the dimension's subsurface material and whether layers follow the terrain.
 - Import Java `.terrain` presets from the **Custom terrain** dialog, the **File** menu, or by dropping them on the editor. The dialog also exports presets, replaces a slot while preserving its painted columns, and imports selected presets from Java or native projects.
 - **Edit → Ground Cover** creates, edits, and removes Ground Cover layers in new and imported projects. Select a layer by name in the **Layer** brush. Paint with the primary button and erase with the secondary button. Native workspaces and Java projects retain the definitions and painted areas. Minecraft export applies the saved material, thickness, edge shape, layer anchor, and variation.
-- Import standalone Ground Cover `.layer` presets from the **Ground Cover** dialog, the **File** menu, or by dropping them on the editor. Export a selected layer from the dialog. Presets carry the material, layer settings, icon, and map paint pattern.
+- Import standalone Ground Cover and Underground Pockets `.layer` presets from either layer dialog, the **File** menu, or by dropping the files on the editor. Export a selected layer from its dialog. Presets carry the material, layer settings, icon, and map paint pattern.
 - **Edit → Underground biome** sets the biome beneath the terrain's top layer. The surface keeps its painted or automatic biome.
 - **Carve Caverns, Chasms and Caves** applies the painted layers with the depth limits and intensity from an imported Java project. The editor supports painting these layers and keeping their settings in a native project.
 - **Add cave mushrooms and glow lichen** uses the decoration ranges from imported Java projects. Glow lichen is available from Minecraft 1.17 onward and can be waterlogged.
@@ -182,6 +182,8 @@ The `ground_cover_authoring_parity` test compares Java project bytes before and 
 
 Two `.layer` preset fixtures compare the complete files with Java WorldPainter and check that native workspaces retain the imported definitions. The patterned fixture contains a layered material, a transparent paint pattern, an icon, and an unset palette.
 
+Two Underground Pockets `.layer` fixtures compare the complete files with Java WorldPainter. One uses terrain and the other carries a material mix with a transparent paint pattern and an embedded icon. The desktop test imports both layer types together and undoes the batch in one step.
+
 The `underground_pockets_parity` test compares controlled Minecraft 1.21.11 and 1.12 saves and the edited Java project bytes. The fixtures cover layered ore mixes, variable paint intensity, gravel deposits at full frequency, disabled exports, and painting a previously unpainted tile. The terrain-based gravel fixture replaces every block within its range at the selected intensity. Java uses an object identity hash to seed terrain-based pockets below full frequency. That value is absent from the source `.world`, so the native exporter derives a reproducible seed from the terrain name.
 
 The `underground_pockets_authoring_parity` test compares Java project bytes for newly created mixed-material and terrain-based pockets, then compares a copy with a changed deposit, a removed deposit, and a new deposit.
@@ -217,6 +219,11 @@ java -Djava.awt.headless=true -Duser.home="$ref" -cp '/path/to/worldpainter/lib/
   native/reference/ProjectReference.java ground-cover-presets "$ref/ground-cover-presets"
 for preset in "$ref"/ground-cover-presets/*.layer; do
   native/build/worldpainter_checks --roundtrip-ground-cover-preset "$preset"
+done
+java -Djava.awt.headless=true -Duser.home="$ref" -cp '/path/to/worldpainter/lib/*' \
+  native/reference/ProjectReference.java underground-pockets-presets "$ref/pocket-presets"
+for preset in "$ref"/pocket-presets/*.layer; do
+  native/build/worldpainter_checks --roundtrip-underground-pockets-preset "$preset"
 done
 java -Djava.awt.headless=true -Duser.home="$ref" -cp '/path/to/worldpainter/lib/*' \
   native/reference/ExportReference.java controlledPockets "$ref/pockets" "$ref/pockets-java.world"

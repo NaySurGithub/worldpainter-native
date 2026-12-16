@@ -339,6 +339,10 @@ QString groundCoverDescription(const GroundCoverSettings &settings) {
         : settings.description;
 }
 
+QString undergroundPocketsDescription(const UndergroundPockets &settings) {
+    return settings.description.isNull() ? "underground pockets of " + settings.name : settings.description;
+}
+
 World generate(QString name, QRect bounds, qint64 seed, int seaLevel, Landscape landscape) {
     validateBounds(bounds);
     require(seaLevel >= MinY && seaLevel <= MaxY, "Water level is outside the build height limits.");
@@ -918,18 +922,40 @@ void Document::setAnnotationSettings(AnnotationSettings settings) {
 }
 
 void Document::importGroundCoverPresets(QMap<QString, GroundCoverSettings> presets) {
+    QMap<QString, CustomLayerPreset> layers;
+    for (auto it = presets.begin(); it != presets.end(); ++it) { layers.insert(it.key(), std::move(it.value())); }
+    importLayerPresets(std::move(layers));
+}
+
+void Document::importLayerPresets(QMap<QString, CustomLayerPreset> presets) {
     endStroke();
-    auto layers = world_.groundCover;
-    require(presets.size() <= 1024 - layers.size(), "There is not enough room for these Ground Cover presets.");
+    auto groundCover = world_.groundCover;
+    auto pockets = world_.undergroundPockets;
     for (auto it = presets.begin(); it != presets.end(); ++it) {
-        require(!it.key().isEmpty() && it.key().size() <= 4096 && validGroundCover(it.value()), "The Ground Cover preset is invalid.");
-        require(!layers.contains(it.key()), "A Ground Cover preset with this identity is already present.");
-        if (it->material.identity.isNull()) { it->material.identity = QUuid::createUuid(); }
-        layers.insert(it.key(), GroundCoverLayer{.settings = std::move(it.value())});
+        require(!it.key().isEmpty() && it.key().size() <= 4096, "A layer preset has an invalid identity.");
+        require(!groundCover.contains(it.key()) && !pockets.contains(it.key()), "A layer preset with this identity is already present.");
+        if (auto *layer = std::get_if<GroundCoverSettings>(&it.value())) {
+            require(validGroundCover(*layer) && groundCover.size() < 1024, "The Ground Cover preset is invalid or the layer limit has been reached.");
+            if (layer->material.identity.isNull()) { layer->material.identity = QUuid::createUuid(); }
+            groundCover.insert(it.key(), GroundCoverLayer{.settings = std::move(*layer)});
+        } else {
+            auto &deposit = std::get<UndergroundPockets>(it.value());
+            require(validUndergroundPockets(deposit) && pockets.size() < 1024, "The Underground Pockets preset is invalid or the layer limit has been reached.");
+            if (deposit.material && deposit.material->identity.isNull()) { deposit.material->identity = QUuid::createUuid(); }
+            deposit.painted.clear();
+            pockets.insert(it.key(), std::move(deposit));
+        }
     }
-    if (!presets.isEmpty()) {
-        history_.push(new CustomLayerCommand(*this, &World::groundCover, std::move(layers), "Import Ground Cover presets"));
+    const bool addedCovers = groundCover.size() != world_.groundCover.size();
+    const bool addedPockets = pockets.size() != world_.undergroundPockets.size();
+    if (addedCovers && addedPockets) { history_.beginMacro("Import layer presets"); }
+    if (addedCovers) {
+        history_.push(new CustomLayerCommand(*this, &World::groundCover, std::move(groundCover), "Import Ground Cover presets"));
     }
+    if (addedPockets) {
+        history_.push(new CustomLayerCommand(*this, &World::undergroundPockets, std::move(pockets), "Import Underground Pockets presets"));
+    }
+    if (addedCovers && addedPockets) { history_.endMacro(); }
 }
 
 QList<Terrain> Document::importCustomTerrains(QVector<CustomTerrain> definitions, bool duplicateIdentities) {

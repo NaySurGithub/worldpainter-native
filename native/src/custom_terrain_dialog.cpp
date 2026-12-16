@@ -443,6 +443,7 @@ std::optional<UndergroundPockets> editUndergroundPockets(QWidget *parent, Underg
             error->setText("Enter a name, a hexadecimal colour, and a valid elevation range.");
             return;
         }
+        if (settings.name != title) { settings.description = {}; }
         settings.name = title;
         if (source->currentData().toInt() < 0) {
             settings.material = mix;
@@ -455,7 +456,11 @@ std::optional<UndergroundPockets> editUndergroundPockets(QWidget *parent, Underg
         settings.maximum = maximum->value();
         settings.frequency = frequency->value();
         settings.scale = scale->value();
-        settings.color = parsed.rgb();
+        if (settings.color != parsed.rgb()) {
+            settings.pattern.clear();
+            settings.icon.clear();
+            settings.color = parsed.rgb();
+        }
         settings.exportLayer = exportLayer->isChecked();
         dialog.accept();
     });

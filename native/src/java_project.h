@@ -45,6 +45,7 @@ TerrainMaterial readJavaMaterial(const java::Object &material);
 void writeJavaProject(const Project &project, const QString &path, std::optional<qint64> clockMillis = std::nullopt);
 void writeJavaTerrainPreset(const CustomTerrain &terrain, const QString &path);
 void writeJavaGroundCoverPreset(const QString &id, const GroundCoverSettings &settings, const QString &path);
+void writeJavaUndergroundPocketsPreset(const QString &id, const UndergroundPockets &settings, const QString &path);
 
 struct JavaTileLayerBuffer {
     const java::Object *tile;

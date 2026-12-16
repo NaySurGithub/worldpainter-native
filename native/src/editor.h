@@ -75,8 +75,8 @@ private:
     void manageGroundCover();
     void manageUndergroundPockets();
     void placeText();
-    bool importGroundCoverPresets(QStringList paths = {});
-    void exportGroundCoverPreset(const QString &id);
+    bool importLayerPresets(QStringList paths = {});
+    void exportLayerPreset(const QString &id, bool pockets);
     void editTerrainLayers();
     bool importTerrainPresets(QStringList paths = {}, std::optional<Terrain> replace = std::nullopt);
     void importTerrainFromProject();
@@ -108,7 +108,7 @@ private:
     QLabel *zoom_ = nullptr;
     QString projectPath_;
     QString terrainPresetDirectory_;
-    QString groundCoverPresetDirectory_;
+    QString layerPresetDirectory_;
     QAction *legacySave_ = nullptr;
     McpWindow *mcp_ = nullptr;
     ReliefWindow *relief_ = nullptr;
