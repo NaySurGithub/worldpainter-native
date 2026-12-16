@@ -119,6 +119,7 @@ QByteArrayView array(const Object &tile, const QString &name) {
 
 struct Masks {
     QByteArrayView lava, frost, empty, absent, biomes, resources, caverns, chasms, caves;
+    QByteArrayView selectedBlocks, selectedChunks;
     std::vector<QByteArrayView> forests;
 };
 
@@ -137,6 +138,8 @@ Masks layers(const Object &tile, bool &converted) {
             else if (layer == "Frost") { masks.frost = array(*value, "bits"); }
             else if (layer == "Void") { masks.empty = array(*value, "bits"); }
             else if (layer == "NotPresent") { masks.absent = array(*value, "bits"); }
+            else if (layer == "SelectionBlock") { masks.selectedBlocks = array(*value, "bits"); }
+            else if (layer == "SelectionChunk") { masks.selectedChunks = array(*value, "bits"); }
             else if (layer == "Biome") { masks.biomes = value->data; }
             else if (layer == "Resources") { masks.resources = value->data; }
             else if (layer == "Caverns") { masks.caverns = value->data; }
@@ -356,7 +359,9 @@ static LegacyImport decode(const Surface &surface) {
             const qint64 rebased = qint64(height) + qint64(offset - MinY) * 256;
             cell.setRawHeight(qint32(std::clamp<qint64>(rebased, std::numeric_limits<qint32>::min(),
                                                        std::numeric_limits<qint32>::max() - 1)));
-            cell.present = !bit(masks.absent, ((i / TileSize) / 16) * 8 + ((i % TileSize) / 16));
+            const int chunk = ((i / TileSize) / 16) * 8 + ((i % TileSize) / 16);
+            cell.present = !bit(masks.absent, chunk);
+            cell.selected = bit(masks.selectedBlocks, i) || bit(masks.selectedChunks, chunk);
             cell.hasHiddenHeightSample = !cell.present;
             if (!cell.present) { continue; }
             const int water = tall ? qFromBigEndian<quint16>(waters.constData() + i * 2) : quint8(waters[i]);
@@ -482,6 +487,11 @@ void writeLegacyCopy(QByteArrayView source, const Project &project, const QStrin
                 if (old == edited) { continue; }
                 ++changedColumns;
                 require(old.present && edited.present, "The Java project cannot save added or removed chunks yet.");
+                if (old.selected != edited.selected) {
+                    const int chunk = ((i / TileSize) / 16) * 8 + ((i % TileSize) / 16);
+                    require(!bit(masks.selectedChunks, chunk), "This selection edit needs a native project because the Java project stores the selection by chunk.");
+                    patchBit(masks.selectedBlocks, i, edited.selected);
+                }
                 if (old.rawHeight() != edited.rawHeight()) {
                     const qint64 raw = qint64(edited.rawHeight()) + qint64(MinY - offset) * 256;
                     require(tall ? raw >= std::numeric_limits<qint32>::min() && raw <= std::numeric_limits<qint32>::max()

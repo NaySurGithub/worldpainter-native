@@ -173,8 +173,9 @@ private:
                 schema({{"x", coordinate}, {"z", coordinate}, {"radius", integerSchema(1, 256)},
                         {"strength", integerSchema(1, 100)}, {"tool", QJsonObject{{"type", "string"}, {"enum", QJsonArray{
                              "raise", "lower", "smooth", "flatten", "erode", "flood", "lava", "sponge", "mountain", "pyramid", "rotated_pyramid",
-                             "material", "biome", "layer"}}}},
+                             "material", "biome", "layer", "select"}}}},
                         {"shape", QJsonObject{{"type", "string"}, {"enum", brushNames()}}},
+                        {"selection", QJsonObject{{"type", "string"}, {"enum", QJsonArray{"anywhere", "inside", "outside"}}}},
                         {"target", QJsonObject{{"type", "string"}, {"description", "The WorldPainter palette name for material, biome, or layer painting."}}},
                         {"pressure", QJsonObject{{"type", "number"}, {"minimum", 0}, {"maximum", 1}}},
                         {"invert", QJsonObject{{"type", "boolean"}}}}, {"x", "z", "tool"}), false),
@@ -226,13 +227,14 @@ private:
                 if (hasLayer(cell, layer)) { layers[QString::fromLatin1(name(layer))] = true; }
             }
             return {{"x", point.x()}, {"z", point.y()}, {"height", cell.height}, {"rawHeight", cell.rawHeight()},
-                    {"water", cell.water}, {"material", name(cell.terrain)}, {"biome", name(cell.biome)}, {"layers", layers}};
+                    {"water", cell.water}, {"material", name(cell.terrain)}, {"biome", name(cell.biome)},
+                    {"selected", cell.selected}, {"layers", layers}};
         }
         if (tool == "terrain_stamp") {
             static const QHash<QString, Tool> types{{"raise", Tool::Raise}, {"lower", Tool::Lower}, {"smooth", Tool::Smooth},
                 {"flatten", Tool::Flatten}, {"erode", Tool::Erode}, {"flood", Tool::Flood}, {"lava", Tool::Flood}, {"sponge", Tool::Drain},
                 {"mountain", Tool::Ridge}, {"pyramid", Tool::Pyramid}, {"rotated_pyramid", Tool::RotatedPyramid},
-                {"material", Tool::Paint}, {"biome", Tool::Biome}, {"layer", Tool::Layer}};
+                {"material", Tool::Paint}, {"biome", Tool::Biome}, {"layer", Tool::Layer}, {"select", Tool::Select}};
             const auto point = location(arguments);
             const auto selected = arguments.value("tool").toString();
             if (!world.contains(point) || !types.contains(selected)) { throw std::invalid_argument("Choose a supported tool and a point inside the map."); }
@@ -242,6 +244,12 @@ private:
             brush.strength = integer(arguments, "strength", 1, 100, 55);
             brush.floodWithLava = selected == "lava";
             if (arguments.contains("shape")) { brush.shape = paletteValue(arguments.value("shape").toString(), BrushShape::Count); }
+            if (arguments.contains("selection")) {
+                static const QStringList filters{"anywhere", "inside", "outside"};
+                const int filter = filters.indexOf(arguments.value("selection").toString());
+                if (filter < 0) { throw std::invalid_argument("Choose a supported selection filter."); }
+                brush.selection = SelectionFilter(filter);
+            }
             const auto target = arguments.value("target").toString();
             if (brush.tool == Tool::Paint) { brush.terrain = paletteValue(target, Terrain::Count); }
             if (brush.tool == Tool::Biome) { brush.biome = paletteValue(target, Biome::Count); }

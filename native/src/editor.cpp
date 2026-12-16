@@ -97,6 +97,10 @@ QIcon toolIcon(Tool tool) {
         case Tool::Pick: path({{6, 13}, {13, 6}, {16, 9}, {9, 16}, {5, 17}, {6, 13}});
             path({{11, 5}, {17, 11}}); painter.drawPoint(QPointF(4, 19)); break;
         case Tool::Spawn: path({{5, 19}, {5, 4}, {17, 4}, {14, 8}, {17, 12}, {6, 12}}); break;
+        case Tool::Select:
+            path({{4, 9}, {4, 4}, {9, 4}}); path({{13, 4}, {18, 4}, {18, 9}});
+            path({{18, 13}, {18, 18}, {13, 18}}); path({{9, 18}, {4, 18}, {4, 13}});
+            break;
         case Tool::Pan: path({{11, 3}, {11, 19}}); path({{3, 11}, {19, 11}});
             path({{8, 6}, {11, 3}, {14, 6}}); path({{8, 16}, {11, 19}, {14, 16}});
             path({{6, 8}, {3, 11}, {6, 14}}); path({{16, 8}, {19, 11}, {16, 14}}); break;
@@ -203,6 +207,7 @@ void Editor::buildWorkspace() {
         materials_->setCurrentIndex(int(cell.terrain));
         selectTool(Tool::Paint);
     });
+    connect(canvas_, &Canvas::selectionCopyFinished, this, [this] { selectTool(canvas_->brush().tool); });
 }
 
 QWidget *Editor::buildHeader() {
@@ -312,6 +317,7 @@ QWidget *Editor::buildTools() {
     add(Tool::Drain, "D");
     layout->addSpacing(9);
     layout->addWidget(label("MAP", "Eyebrow"));
+    add(Tool::Select, "M");
     add(Tool::Pick, "I");
     add(Tool::Spawn, "");
     add(Tool::Pan, "H");
@@ -506,6 +512,10 @@ void Editor::buildMenus() {
     edit->addAction("Resize dimension…", this, &Editor::resizeWorld);
     edit->addAction("Dimension border…", this, &Editor::editDimensionEdges);
     edit->addAction("Add dimension…", this, &Editor::newDimension);
+    auto *selection = menuBar()->addMenu("&Selection");
+    selection->addAction("Select all", QKeySequence::SelectAll, this, [this] { document_.setSelection(true); });
+    selection->addAction("Clear selection", this, [this] { document_.setSelection(false); });
+    selection->addAction("Copy selection…", this, &Editor::copySelection);
     auto *view = menuBar()->addMenu("&View");
     view->addAction("3D terrain preview", this, &Editor::openRelief);
     view->addAction("Reference images…", this, &Editor::manageOverlays);
@@ -525,7 +535,9 @@ void Editor::selectTool(Tool tool) {
         "Fill connected terrain. Secondary click lowers the fluid level.",
         "Dry up water and lava. Secondary click restores the default water level.",
         "Pick a material from the map.", "Choose where players enter the world.", "Drag the map to move around.",
-        "Grow a four-sided sandstone pyramid.", "Grow a sandstone pyramid rotated 45 degrees."};
+        "Grow a four-sided sandstone pyramid.", "Grow a sandstone pyramid rotated 45 degrees.",
+        "Paint the selection. Secondary click removes columns from it."};
+    canvas_->endSelectionCopy();
     canvas_->setTool(tool);
     tools_->button(int(tool))->setChecked(true);
     toolLabel_->setText(QString::fromLatin1(name(tool)));
@@ -1170,6 +1182,10 @@ void Editor::manageBrushFilters() {
     auto &brush = canvas_->brush();
     QDialog dialog(this);
     auto *layout = form(dialog, "Brush filters");
+    auto *selection = new QComboBox(&dialog);
+    selection->addItems({"Ignore selection", "Inside selection", "Outside selection"});
+    selection->setCurrentIndex(int(brush.selection));
+    layout->addRow("Selection", selection);
     auto *outside = new QCheckBox("Apply outside the elevation range", &dialog);
     outside->setChecked(brush.outsideElevation);
     layout->addRow(outside);
@@ -1212,12 +1228,42 @@ void Editor::manageBrushFilters() {
     layout->addRow("Only on", include);
     layout->addRow("Except on", exclude);
     if (!accept(dialog, layout, "Apply filters")) { return; }
+    brush.selection = SelectionFilter(selection->currentIndex());
     brush.outsideElevation = outside->isChecked();
     brush.featherElevation = feather->isChecked();
     brush.slopeDegrees = slope->currentIndex() == 0 ? -1 : degrees->value();
     brush.slopeAbove = slope->currentIndex() == 1;
     brush.onlyOn = targets[include->currentIndex()];
     brush.exceptOn = targets[exclude->currentIndex()];
+}
+
+void Editor::copySelection() {
+    if (busy_) { return; }
+    const auto selection = document_.selectionBounds();
+    if (selection.isEmpty()) {
+        showError("Paint a selection before copying it.");
+        return;
+    }
+    QDialog dialog(this);
+    auto *layout = form(dialog, "Copy selection");
+    const auto checkbox = [&](const char *name) {
+        auto *box = new QCheckBox(QLatin1String(name), &dialog);
+        box->setChecked(true);
+        layout->addRow(box);
+        return box;
+    };
+    auto *height = checkbox("Elevation");
+    auto *material = checkbox("Surface materials");
+    auto *fluids = checkbox("Water and lava");
+    auto *layers = checkbox("Layers");
+    auto *replace = checkbox("Replace existing layers");
+    auto *biomes = checkbox("Biomes");
+    connect(layers, &QCheckBox::toggled, replace, &QCheckBox::setEnabled);
+    if (!accept(dialog, layout, "Choose destination")) { return; }
+    canvas_->beginSelectionCopy(selection.size(), {height->isChecked(), material->isChecked(), fluids->isChecked(),
+                                                   layers->isChecked(), biomes->isChecked(), replace->isChecked()});
+    toolLabel_->setText("Copy selection");
+    toolHint_->setText("Click the upper-left corner of the destination. Press Escape to cancel.");
 }
 
 void Editor::openMcp() {

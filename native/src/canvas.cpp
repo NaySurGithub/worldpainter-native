@@ -41,6 +41,7 @@ Canvas::Canvas(Document &document, QWidget *parent) : QWidget(parent), document_
     brushTimer_.setInterval(100);
     connect(&brushTimer_, &QTimer::timeout, &document_, &Document::tickStroke);
     connect(&document_, &Document::reset, this, [this] {
+        endSelectionCopy();
         raster_ = QImage(document_.world().bounds.size(), QImage::Format_RGB32);
         loadOverlays();
         rebuild(document_.world().bounds);
@@ -49,6 +50,7 @@ Canvas::Canvas(Document &document, QWidget *parent) : QWidget(parent), document_
     connect(&document_, &Document::changed, this, [this](QRect area) { rebuild(area.adjusted(-2, -2, 2, 2)); });
     connect(&document_, &Document::spawnChanged, this, [this] { update(); });
     connect(&document_, &Document::overlaysChanged, this, &Canvas::loadOverlays);
+    connect(&document_.history(), &QUndoStack::indexChanged, this, &Canvas::endSelectionCopy);
 }
 
 QPointF Canvas::toWorld(QPointF point) const { return (point - origin_) / zoom_ + document_.world().bounds.topLeft(); }
@@ -72,6 +74,21 @@ void Canvas::setContours(bool visible) { contours_ = visible; rebuild(document_.
 void Canvas::setView(View view) { view_ = view; rebuild(document_.world().bounds); }
 void Canvas::setLayersVisible(bool visible) { layersVisible_ = visible; rebuild(document_.world().bounds); }
 void Canvas::setTool(Tool tool) { brush_.tool = tool; updateCursorShape(); update(); }
+
+void Canvas::beginSelectionCopy(QSize extent, SelectionCopy options) {
+    copyExtent_ = extent;
+    copyOptions_ = options;
+    setFocus(Qt::OtherFocusReason);
+    updateCursorShape();
+    update();
+}
+
+void Canvas::endSelectionCopy() {
+    if (copyExtent_.isEmpty()) { return; }
+    copyExtent_ = {};
+    emit selectionCopyFinished();
+    update();
+}
 
 void Canvas::rebuild(QRect area) {
     if (raster_.isNull()) { return; }
@@ -127,6 +144,11 @@ void Canvas::rebuild(QRect area) {
                         pixel = shade(pixel, 0.80f);
                     }
                 }
+            }
+            if (cell.present && cell.selected) {
+                const auto selected = [&](QPoint neighbor) { return world.contains(neighbor) && world.at(neighbor).selected; };
+                const bool edge = !selected({x - 1, z}) || !selected({x + 1, z}) || !selected({x, z - 1}) || !selected({x, z + 1});
+                pixel = blend(pixel, QColor("#68e2dd"), edge ? 0.8f : 0.36f);
             }
             pixels[x - world.bounds.left()] = pixel.rgb();
         }
@@ -257,8 +279,17 @@ void Canvas::drawNavigator(QPainter &painter) {
 
 void Canvas::drawCursor(QPainter &painter) {
     if (!cursorInside_ || !mapRect().contains(pointer_) || panning_ || navigating_ || spaceHeld_ ||
-        brush_.tool == Tool::Pan || navigatorRect().contains(pointer_)) { return; }
+        navigatorRect().contains(pointer_)) { return; }
     const auto world = toWorld(pointer_);
+    if (!copyExtent_.isEmpty()) {
+        const auto corner = toScreen({std::floor(world.x()), std::floor(world.y())});
+        const QRectF target(corner, QSizeF(copyExtent_) * zoom_);
+        painter.setBrush(QColor(104, 226, 221, 36));
+        painter.setPen(QPen(QColor("#68e2dd"), 1.5, Qt::DashLine));
+        painter.drawRect(target);
+        return;
+    }
+    if (brush_.tool == Tool::Pan) { return; }
     if (!document_.world().contains(world.toPoint())) { return; }
     const double radius = brush_.tool == Tool::Pick || brush_.tool == Tool::Spawn ? 7 : brush_.radius * zoom_;
     painter.setPen(QPen(QColor(19, 25, 30, 200), 3));
@@ -293,7 +324,7 @@ void Canvas::updatePointer(QPointF point) {
 
 void Canvas::updateCursorShape() {
     if (panning_) { setCursor(Qt::ClosedHandCursor); }
-    else if (spaceHeld_ || brush_.tool == Tool::Pan) { setCursor(Qt::OpenHandCursor); }
+    else if (spaceHeld_ || (brush_.tool == Tool::Pan && copyExtent_.isEmpty())) { setCursor(Qt::OpenHandCursor); }
     else { setCursor(Qt::CrossCursor); }
 }
 
@@ -314,7 +345,7 @@ void Canvas::mousePressEvent(QMouseEvent *event) {
         repositionFromNavigator(event->position());
         return;
     }
-    if (event->button() == Qt::MiddleButton || spaceHeld_ || brush_.tool == Tool::Pan) {
+    if (event->button() == Qt::MiddleButton || spaceHeld_ || (brush_.tool == Tool::Pan && copyExtent_.isEmpty())) {
         panning_ = true;
         fit_ = false;
         dragStart_ = event->position();
@@ -324,6 +355,13 @@ void Canvas::mousePressEvent(QMouseEvent *event) {
     if (event->button() != Qt::LeftButton && event->button() != Qt::RightButton) { return; }
     const auto position = toWorld(event->position());
     const QPoint column(int(std::floor(position.x())), int(std::floor(position.y())));
+    if (!copyExtent_.isEmpty()) {
+        if (event->button() == Qt::RightButton || mapRect().contains(event->position())) {
+            if (event->button() == Qt::LeftButton) { document_.copySelection(column, copyOptions_); }
+            endSelectionCopy();
+        }
+        return;
+    }
     if (!document_.world().contains(column)) { return; }
     if (brush_.tool == Tool::Pick) {
         emit sampled(document_.world().at(column));
@@ -376,7 +414,7 @@ void Canvas::wheelEvent(QWheelEvent *event) {
 }
 
 void Canvas::tabletEvent(QTabletEvent *event) {
-    if (!usesTimedBrush(brush_.tool)) { event->ignore(); return; }
+    if (!usesTimedBrush(brush_.tool) || !copyExtent_.isEmpty()) { event->ignore(); return; }
     event->accept();
     const auto location = toWorld(event->position()) - QPointF(0.5, 0.5);
     updatePointer(event->position());
@@ -399,6 +437,7 @@ void Canvas::tabletEvent(QTabletEvent *event) {
 void Canvas::leaveEvent(QEvent *) { cursorInside_ = false; emit cursorLeft(); update(); }
 
 void Canvas::keyPressEvent(QKeyEvent *event) {
+    if (event->key() == Qt::Key_Escape && !copyExtent_.isEmpty()) { endSelectionCopy(); return; }
     if (event->key() == Qt::Key_Space && !event->isAutoRepeat()) {
         spaceHeld_ = true;
         updateCursorShape();

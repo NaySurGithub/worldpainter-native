@@ -1,5 +1,6 @@
 import java.io.BufferedOutputStream;
 import java.io.DataOutputStream;
+import java.io.FileOutputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import org.pepsoft.worldpainter.Configuration;
@@ -8,6 +9,7 @@ import org.pepsoft.worldpainter.Dimension;
 import org.pepsoft.worldpainter.Terrain;
 import org.pepsoft.worldpainter.TileFactoryFactory;
 import org.pepsoft.worldpainter.World2;
+import org.pepsoft.worldpainter.WorldIO;
 import org.pepsoft.worldpainter.WorldPainter;
 import org.pepsoft.worldpainter.biomeschemes.CustomBiomeManager;
 import org.pepsoft.worldpainter.brushes.SymmetricBrush;
@@ -28,10 +30,14 @@ import org.pepsoft.worldpainter.layers.Caverns;
 import org.pepsoft.worldpainter.layers.Chasms;
 import org.pepsoft.worldpainter.layers.Resources;
 import org.pepsoft.worldpainter.layers.Layer;
+import org.pepsoft.worldpainter.layers.Biome;
 import org.pepsoft.worldpainter.painting.NibbleLayerPaint;
 import org.pepsoft.worldpainter.panels.DefaultFilter;
 import org.pepsoft.worldpainter.BrushControl;
 import org.pepsoft.worldpainter.MapDragControl;
+import org.pepsoft.worldpainter.selection.SelectionHelper;
+import org.pepsoft.worldpainter.selection.SelectionBlock;
+import org.pepsoft.worldpainter.selection.SelectionChunk;
 
 /** Invoke the real upstream Height operation with a scripted sequence of mouse and tablet ticks. */
 public final class BrushReference {
@@ -246,6 +252,57 @@ public final class BrushReference {
         try (var out = new DataOutputStream(new BufferedOutputStream(Files.newOutputStream(directory.resolve("filtered-height.bin"))))) {
             for (int z = 0; z < 128; z++) {
                 for (int x = 0; x < 128; x++) { out.writeInt(tile.getRawHeight(x, z)); }
+            }
+        }
+        for (int z = 0; z < 128; z++) {
+            for (int x = 0; x < 128; x++) { tile.setHeight(x, z, 68); }
+        }
+        final var selection = new SelectionHelper(surface);
+        selection.addToSelection(new java.awt.Rectangle(-86, 28, 45, 45));
+        selection.removeFromSelection(new java.awt.geom.Arc2D.Float(-66, 43, 17, 17, 0, 360, java.awt.geom.Arc2D.CHORD));
+        world.setSpawnPoint(new java.awt.Point(-64, 64));
+        new WorldIO(world).save(new FileOutputStream(directory.resolve("selected-terrain.world").toFile()));
+        operation.setBrush(SymmetricBrush.CONSTANT_SQUARE.clone());
+        operation.setRadius(24);
+        operation.setLevel(0.7f);
+        operation.setFilter(DefaultFilter.buildForDimension(surface).inSelection()
+                .betweenLevels(-64, 319).slopeIsAbove(-1).build());
+        tick.invoke(operation, -65, 50, false, true, 1.0f);
+        operation.setFilter(DefaultFilter.buildForDimension(surface).outsideSelection()
+                .betweenLevels(-64, 319).slopeIsAbove(-1).build());
+        tick.invoke(operation, -65, 50, true, true, 1.0f);
+        try (var out = new DataOutputStream(new BufferedOutputStream(Files.newOutputStream(directory.resolve("selected-terrain.bin"))))) {
+            for (int z = 0; z < 128; z++) {
+                for (int x = 0; x < 128; x++) {
+                    out.writeBoolean(tile.getBitLayerValue(SelectionBlock.INSTANCE, x, z)
+                            || tile.getBitLayerValue(SelectionChunk.INSTANCE, x, z));
+                    out.writeInt(tile.getRawHeight(x, z));
+                }
+            }
+        }
+        for (int z = 0; z < 128; z++) {
+            for (int x = 0; x < 128; x++) {
+                tile.setTerrain(x, z, (x + z) % 4 == 0 ? Terrain.SANDSTONE : Terrain.GRASS);
+                tile.setWaterLevel(x, z, 63 + (x * 3 + z) % 9);
+                tile.setBitLayerValue(FloodWithLava.INSTANCE, x, z, (x + z * 3) % 13 == 0);
+                tile.setBitLayerValue(Frost.INSTANCE, x, z, (x + z) % 11 == 0);
+                tile.setLayerValue(Resources.INSTANCE, x, z, (x * 7 + z * 5) % 16);
+                tile.setLayerValue(Biome.INSTANCE, x, z, (x + z) % 8 == 0 ? 4 : 255);
+            }
+        }
+        selection.setOptions(new org.pepsoft.worldpainter.selection.SelectionOptions());
+        selection.copySelection(-77, 35, null);
+        try (var out = new DataOutputStream(new BufferedOutputStream(Files.newOutputStream(directory.resolve("copied-selection.bin"))))) {
+            for (int z = 0; z < 128; z++) {
+                for (int x = 0; x < 128; x++) {
+                    out.writeInt(tile.getRawHeight(x, z));
+                    out.writeByte(tile.getTerrain(x, z).ordinal());
+                    out.writeShort(tile.getWaterLevel(x, z));
+                    out.writeBoolean(tile.getBitLayerValue(FloodWithLava.INSTANCE, x, z));
+                    out.writeBoolean(tile.getBitLayerValue(Frost.INSTANCE, x, z));
+                    out.writeByte(tile.getLayerValue(Resources.INSTANCE, x, z));
+                    out.writeByte(tile.getLayerValue(Biome.INSTANCE, x, z));
+                }
             }
         }
     }

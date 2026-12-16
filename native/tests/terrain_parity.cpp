@@ -249,6 +249,81 @@ QByteArray sculptSnapshot(bool mountains) {
     return bytes;
 }
 
+QByteArray selectionSnapshot(const QString &source, bool copy = false) {
+    Document document;
+    document.replace(generateUpstreamTerrain("Selection", QRect(-1, 0, 2, 1), -567,
+        {.shape = Shape::Flat, .baseHeight = 68, .beaches = false}));
+    Brush brush{.tool = Tool::Select, .shape = BrushShape::Square, .radius = 22};
+    document.applyBrush(brush, {-64, 50});
+    brush.shape = BrushShape::Hard;
+    brush.radius = 8;
+    document.applyBrush(brush, {-58, 51}, true);
+    if (!source.isEmpty()) {
+        const auto java = readLegacyWorld(source).world;
+        if (java.bounds != document.world().bounds ||
+            !std::equal(java.cells.cbegin(), java.cells.cend(), document.world().cells.cbegin(),
+                        [](const Cell &left, const Cell &right) { return left.selected == right.selected; })) {
+            throw std::runtime_error("Java selection layers imported with different coordinates from the native brush.");
+        }
+    }
+    const auto maskedOut = QPoint(-58, 51);
+    if (document.world().at(maskedOut).selected) { throw std::runtime_error("The selection brush did not remove the center."); }
+    document.history().undo();
+    if (!document.world().at(maskedOut).selected) { throw std::runtime_error("Undo did not restore the selection."); }
+    document.history().redo();
+    document.setSelection(true);
+    if (!document.world().at(maskedOut).selected) { throw std::runtime_error("Select all left unselected columns."); }
+    document.history().undo();
+    document.setSelection(false);
+    if (document.world().at({-80, 50}).selected) { throw std::runtime_error("Clear selection left selected columns."); }
+    document.history().undo();
+    QTemporaryDir directory;
+    if (!directory.isValid()) { throw std::runtime_error("Could not create a workspace for the selection fixture."); }
+    const auto path = directory.filePath("selection.wpnative");
+    writeWorkspace(document.project(), path);
+    document.replace(readWorkspace(path));
+    brush = Brush{.tool = Tool::Raise, .shape = BrushShape::Square, .radius = 24, .strength = 70,
+                  .selection = SelectionFilter::Inside};
+    document.applyBrush(brush, {-65, 50});
+    brush.selection = SelectionFilter::Outside;
+    document.applyBrush(brush, {-65, 50}, true);
+    if (copy) {
+        auto world = document.world();
+        for (int z = 0; z < 128; ++z) {
+            for (int x = 0; x < 128; ++x) {
+                auto &cell = world.at({x - 128, z});
+                cell.terrain = (x + z) % 4 == 0 ? Terrain::Sandstone : Terrain::Grass;
+                cell.water = 63 + (x * 3 + z) % 9;
+                cell.layers = quint8((x + z * 3) % 13 == 0 ? Layer::Lava : Layer{}) |
+                              quint8((x + z) % 11 == 0 ? Layer::Frost : Layer{});
+                cell.resourceLevel = (x * 7 + z * 5) % 16;
+                cell.biomeExplicit = (x + z) % 8 == 0;
+                cell.biome = cell.biomeExplicit ? Biome::Forest : Biome::Plains;
+            }
+        }
+        document.replace(world);
+        document.copySelection({-77, 35});
+        document.history().undo();
+        if (document.world().cells != world.cells) { throw std::runtime_error("Copy selection was not undone as one operation."); }
+        document.history().redo();
+    }
+    QByteArray bytes;
+    QDataStream out(&bytes, QIODevice::WriteOnly);
+    for (int z = 0; z < 128; ++z) {
+        for (int x = -128; x < 0; ++x) {
+            const auto &cell = document.world().at({x, z});
+            if (copy) {
+                out << cell.rawHeight() << terrainOrdinal(cell.terrain) << cell.water
+                    << quint8(hasLayer(cell, Layer::Lava)) << quint8(hasLayer(cell, Layer::Frost))
+                    << cell.resourceLevel << quint8(cell.biomeExplicit ? 4 : 255);
+            } else {
+                out << quint8(cell.selected) << cell.rawHeight();
+            }
+        }
+    }
+    return bytes;
+}
+
 } // namespace
 
 int main(int argc, char **argv) {
@@ -316,6 +391,9 @@ int main(int argc, char **argv) {
           paintedLayerSnapshot(), 3);
     check("filtered-height.bin", "18c2c69da25329deedae3260c52c4cb31e834558b72386983f926790db2b2a2e",
           filteredBrushSnapshot(), 4);
-    if (!failures) { std::cout << "Seven terrain fixtures and eight brush fixtures match Java byte for byte.\n"; }
+    check("selected-terrain.bin", "41be802bd3f2df370cd4f6c1fd504465e41bac8ba205c5d3266c539d2a05e119",
+          selectionSnapshot(argc > 1 ? QDir(QString::fromLocal8Bit(argv[1])).filePath("selected-terrain.world") : QString()), 5);
+    check("copied-selection.bin", "ba140588f850faf36bc055b3cfbee927d6fe1d2cd879760874be5e7c38b66a4f", selectionSnapshot({}, true), 11);
+    if (!failures) { std::cout << "Seven terrain fixtures and ten brush and selection fixtures match Java byte for byte.\n"; }
     return failures ? 1 : 0;
 }

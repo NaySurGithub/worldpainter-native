@@ -30,12 +30,13 @@ enum class Biome : quint8 {
 enum class Layer : quint16 {
     Trees = 1, Snow = 2, Frost = 4, Sand = 8, Void = 16, Lava = 32, Resources = 64, Caverns = 128, Chasms = 256, Caves = 512
 };
-enum class Tool { Raise, Lower, Smooth, Flatten, Ridge, Erode, Paint, Biome, Layer, Flood, Drain, Pick, Spawn, Pan, Pyramid, RotatedPyramid };
+enum class Tool { Raise, Lower, Smooth, Flatten, Ridge, Erode, Paint, Biome, Layer, Flood, Drain, Pick, Spawn, Pan, Pyramid, RotatedPyramid, Select };
 enum class BrushShape {
     Soft, Hard, Square, LinearCircle, LinearSquare, SineSquare, PlateauCircle, PlateauSquare,
     SpikeCircle, SpikeSquare, DomeCircle, DomeSquare, Count
 };
 enum class FlattenMode { Both, RaiseOnly, LowerOnly };
+enum class SelectionFilter { Anywhere, Inside, Outside };
 enum class Landscape { Archipelago, Mountains, Hills, Flat };
 using BrushTarget = std::variant<std::monostate, Terrain, Biome, Layer>;
 
@@ -52,6 +53,7 @@ struct Cell {
     quint8 caveLevel = 0;
     bool hasHiddenHeightSample = false;
     bool biomeExplicit = false;
+    bool selected = false;
     static constexpr qint32 NoRawOverride = std::numeric_limits<qint32>::max();
     qint32 rawHeightOverride = NoRawOverride;
     qint32 rawHeight() const;
@@ -78,6 +80,7 @@ struct Brush {
     bool slopeAbove = true;
     BrushTarget onlyOn;
     BrushTarget exceptOn;
+    SelectionFilter selection = SelectionFilter::Anywhere;
 };
 
 struct ResourceDeposit {
@@ -191,6 +194,15 @@ struct Project {
     QMap<DimensionKey, World> dimensions;
 };
 
+struct SelectionCopy {
+    bool height = true;
+    bool material = true;
+    bool fluids = true;
+    bool layers = true;
+    bool biomes = true;
+    bool replaceLayers = true;
+};
+
 QString dimensionName(DimensionKey key);
 SurfaceSettings defaultSurfaceSettings(qint64 seed, DimensionKey key = Overworld);
 
@@ -217,6 +229,9 @@ public:
     void resizeWorld(QRect bounds);
     void setOverlays(QVector<MapOverlay> overlays, bool visible);
     void setDimensionEdges(DimensionEdges edges);
+    void setSelection(bool selected);
+    QRect selectionBounds() const;
+    void copySelection(QPoint destination, const SelectionCopy &options = {});
 
 signals:
     void reset();
@@ -232,6 +247,7 @@ private:
     friend class AddDimensionCommand;
     friend class OverlayCommand;
     friend class DimensionEdgesCommand;
+    friend class SelectionCommand;
     void applyStamp(QPointF point);
     float filterStrength(QPoint point, float strength) const;
     void flood(QPoint point);

@@ -2,6 +2,7 @@
 #include "nbt.h"
 #include "perlin_noise.h"
 
+#include <QBitArray>
 #include <QDataStream>
 #include <QFile>
 #include <QImageReader>
@@ -159,7 +160,7 @@ quint8 Cell::* intensityField(Layer layer) {
 bool usesTimedBrush(Tool tool) {
     return tool == Tool::Raise || tool == Tool::Lower || tool == Tool::Smooth || tool == Tool::Flatten ||
         tool == Tool::Drain || tool == Tool::Erode || tool == Tool::Ridge || tool == Tool::Pyramid ||
-        tool == Tool::RotatedPyramid;
+        tool == Tool::RotatedPyramid || tool == Tool::Select;
 }
 
 bool isSquareBrush(BrushShape shape) {
@@ -175,7 +176,7 @@ const char *name(BrushShape shape) {
 
 const char *name(Tool tool) {
     static constexpr const char *labels[]{"Raise", "Lower", "Smooth", "Flatten", "Mountain", "Erode", "Material",
-        "Biome", "Layer", "Flood", "Drain", "Sample", "Set spawn", "Pan", "Pyramid", "Rotated pyramid"};
+        "Biome", "Layer", "Flood", "Drain", "Sample", "Set spawn", "Pan", "Pyramid", "Rotated pyramid", "Selection"};
     return label(tool, labels);
 }
 const char *name(Terrain terrain) {
@@ -445,6 +446,29 @@ private:
     DimensionEdges alternate_;
 };
 
+class SelectionCommand : public QUndoCommand {
+public:
+    SelectionCommand(Document &document, bool selected, QBitArray changed)
+        : QUndoCommand(selected ? "Select all" : "Clear selection"), document_(document), dimension_(document.active_),
+          changed_(std::move(changed)) {}
+    void undo() override { toggle(); }
+    void redo() override { toggle(); }
+
+private:
+    void toggle() {
+        auto &world = document_.worldFor(dimension_);
+        auto *cells = world.cells.data();
+        for (qsizetype i = 0; i < changed_.size(); ++i) {
+            if (changed_.testBit(i)) { cells[i].selected = !cells[i].selected; }
+        }
+        if (document_.active_ == dimension_) { emit document_.changed(world.bounds); }
+    }
+
+    Document &document_;
+    DimensionKey dimension_;
+    QBitArray changed_;
+};
+
 Document::Document(QObject *parent) : QObject(parent) { history_.setUndoLimit(80); }
 
 void Document::replace(World world) {
@@ -597,6 +621,81 @@ void Document::setOverlays(QVector<MapOverlay> overlays, bool visible) {
 void Document::setDimensionEdges(DimensionEdges edges) {
     endStroke();
     if (world_.edges != edges) { history_.push(new DimensionEdgesCommand(*this, edges)); }
+}
+
+void Document::setSelection(bool selected) {
+    endStroke();
+    QBitArray changed(world_.cells.size());
+    bool hasChanges = false;
+    for (qsizetype i = 0; i < world_.cells.size(); ++i) {
+        const auto &cell = world_.cells.at(i);
+        if (cell.selected != (cell.present && selected)) {
+            changed.setBit(i);
+            hasChanges = true;
+        }
+    }
+    if (hasChanges) { history_.push(new SelectionCommand(*this, selected, std::move(changed))); }
+}
+
+QRect Document::selectionBounds() const {
+    QRect bounds;
+    for (int z = world_.bounds.top(); z <= world_.bounds.bottom(); ++z) {
+        for (int x = world_.bounds.left(); x <= world_.bounds.right(); ++x) {
+            const auto &cell = world_.at({x, z});
+            if (cell.present && cell.selected) { bounds |= QRect(x, z, 1, 1); }
+        }
+    }
+    return bounds;
+}
+
+void Document::copySelection(QPoint destination, const SelectionCopy &options) {
+    endStroke();
+    const auto bounds = selectionBounds();
+    if (bounds.isEmpty() || bounds.topLeft() == destination) { return; }
+    const auto offset = destination - bounds.topLeft();
+    const auto area = bounds.intersected(world_.bounds.translated(-offset));
+    if (area.isEmpty()) { return; }
+    const auto source = world_.cells;
+    QRect dirty;
+    const auto copyIntensity = [&](quint8 sourceValue, quint8 &target) {
+        if (options.replaceLayers || sourceValue) { target = sourceValue; }
+    };
+    const quint8 lava = quint8(Layer::Lava);
+    for (int z = area.top(); z <= area.bottom(); ++z) {
+        for (int x = area.left(); x <= area.right(); ++x) {
+            const auto &from = source.at(world_.index({x, z}));
+            const auto point = QPoint(x, z) + offset;
+            if (!from.present || !from.selected || !world_.contains(point)) { continue; }
+            auto next = world_.at(point);
+            if (options.height) {
+                next.height = from.height;
+                next.rawHeightOverride = from.rawHeightOverride;
+            }
+            if (options.material) { next.terrain = from.terrain; }
+            if (options.fluids) {
+                next.water = from.water;
+                next.layers = (next.layers & ~lava) | (from.layers & lava);
+            }
+            if (options.layers) {
+                if (options.replaceLayers) { next.layers &= lava; }
+                next.layers |= from.layers & ~lava;
+                copyIntensity(from.resourceLevel, next.resourceLevel);
+                copyIntensity(from.cavernLevel, next.cavernLevel);
+                copyIntensity(from.chasmLevel, next.chasmLevel);
+                copyIntensity(from.caveLevel, next.caveLevel);
+            }
+            if (options.biomes) {
+                next.biome = from.biome;
+                next.biomeExplicit = from.biomeExplicit;
+            }
+            changeCell(point, next, dirty);
+        }
+    }
+    if (!original_.empty()) {
+        history_.push(new StrokeCommand(*this, dirty, std::move(original_), "Copy selection"));
+        original_.clear();
+        emit changed(dirty);
+    }
 }
 
 void Document::changeCell(QPoint point, const Cell &next, QRect &dirty) {
@@ -784,6 +883,16 @@ void Document::applyStamp(QPointF point) {
             const auto &current = world_.at({x, z});
             if (!current.present) { continue; }
             auto next = current;
+            if (brush_.tool == Tool::Select) {
+                const double size = radius + 0.5;
+                const QPoint offset = QPoint(x, z) - center;
+                const double dx = offset.x() - 0.5, dz = offset.y() - 0.5;
+                if (isSquareBrush(brush_.shape) || dx * dx + dz * dz < size * size) {
+                    next.selected = !inverted_;
+                    changeCell({x, z}, next, dirty);
+                }
+                continue;
+            }
             const float strength = !timed && !intensity && brush_.shape == BrushShape::Soft ? 1 - distance * distance
                 : radialStrength(brush_.shape, x - center.x(), z - center.y(), radius);
             const float weight = filterStrength({x, z}, strength);
@@ -855,6 +964,7 @@ void Document::applyStamp(QPointF point) {
                         }
                     } else { next.water = MinY; }
                     break;
+                case Tool::Select:
                 case Tool::Erode:
                 case Tool::Flood:
                 case Tool::Pick:
@@ -879,6 +989,8 @@ void Document::applyStamp(QPointF point) {
 float Document::filterStrength(QPoint point, float strength) const {
     if (!(strength > 0) || !world_.contains(point)) { return 0; }
     const auto &cell = world_.at(point);
+    if (brush_.selection != SelectionFilter::Anywhere &&
+        cell.selected != (brush_.selection == SelectionFilter::Inside)) { return 0; }
     const int height = blockHeight(cell);
     if ((brush_.onlyLand && height < cell.water) || matches(cell, brush_.exceptOn) ||
         (!std::holds_alternative<std::monostate>(brush_.onlyOn) && !matches(cell, brush_.onlyOn))) { return 0; }
@@ -962,7 +1074,8 @@ static void writeWorld(const World &world, QIODevice &file) {
     cells.setVersion(StreamVersion);
     cells.setFloatingPointPrecision(QDataStream::SinglePrecision);
     for (const auto &cell : world.cells) {
-        const quint8 presence = (cell.present ? 1 : cell.hasHiddenHeightSample ? 2 : 0) | (cell.biomeExplicit ? 4 : 0);
+        const quint8 presence = (cell.present ? 1 : cell.hasHiddenHeightSample ? 2 : 0) |
+            (cell.biomeExplicit ? 4 : 0) | (cell.selected ? 8 : 0);
         cells << cell.height << cell.water << quint8(cell.terrain) << quint8(cell.biome) << cell.layers
               << presence << cell.rawHeightOverride << quint8(cell.resourceLevel | (cell.cavernLevel << 4))
               << quint8(cell.chasmLevel | (cell.caveLevel << 4));
@@ -972,7 +1085,7 @@ static void writeWorld(const World &world, QIODevice &file) {
     stream.setVersion(StreamVersion);
     stream.writeRawData(Magic, 8);
     // Store bounded byte lengths so file input never allocates through QDataStream's container deserializers.
-    stream << quint16(12) << world.seed << qint16(world.seaLevel) << world.bounds << world.spawn << quint16(title.size());
+    stream << quint16(13) << world.seed << qint16(world.seaLevel) << world.bounds << world.spawn << quint16(title.size());
     require(stream.writeRawData(title.constData(), title.size()) == title.size(), file.errorString());
     stream << quint8(world.surfaceSettings.has_value());
     if (world.surfaceSettings) {
@@ -1036,7 +1149,7 @@ static World readWorld(QIODevice &file, qint64 length) {
     quint16 version, titleSize;
     qint16 sea;
     stream >> version >> world.seed >> sea >> world.bounds >> world.spawn >> titleSize;
-    require(stream.status() == QDataStream::Ok && version >= 1 && version <= 12, "Unsupported Native project format.");
+    require(stream.status() == QDataStream::Ok && version >= 1 && version <= 13, "Unsupported Native project format.");
     validateBounds(world.bounds);
     require(sea >= MinY && sea <= MaxY && titleSize <= 4096 && world.bounds.contains(world.spawn),
             "Invalid project metadata.");
@@ -1208,7 +1321,8 @@ static World readWorld(QIODevice &file, qint64 length) {
         }
         require(std::isfinite(cell.height) && cell.height >= MinY && cell.height <= MaxY &&
                 cell.water >= MinY && cell.water <= MaxY && material < quint8(Terrain::Count) &&
-                biome < quint8(Biome::Count) && present <= (version >= 9 ? 6 : version >= 4 ? 2 : 1) && (present & 3) <= 2 &&
+                biome < quint8(Biome::Count) && present <= (version >= 13 ? 14 : version >= 9 ? 6 : version >= 4 ? 2 : 1) &&
+                (present & 3) <= 2 &&
                 cell.resourceLevel <= 15 && cell.chasmLevel <= 15,
                 "Project contains an invalid terrain column.");
         if (cell.rawHeightOverride != Cell::NoRawOverride) { cell.setRawHeight(cell.rawHeightOverride); }
@@ -1217,6 +1331,7 @@ static World readWorld(QIODevice &file, qint64 length) {
         cell.present = (present & 3) == 1;
         cell.hasHiddenHeightSample = (present & 3) == 2;
         cell.biomeExplicit = present & 4;
+        cell.selected = present & 8;
     }
     return world;
 }

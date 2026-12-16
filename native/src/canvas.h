@@ -20,12 +20,15 @@ public:
     void setView(View view);
     void setLayersVisible(bool visible);
     void setTool(Tool tool);
+    void beginSelectionCopy(QSize extent, SelectionCopy options);
+    void endSelectionCopy();
 
 signals:
     void cursorMoved(QPoint point);
     void cursorLeft();
     void zoomChanged(double scale);
     void sampled(Cell cell);
+    void selectionCopyFinished();
 
 protected:
     void paintEvent(QPaintEvent *event) override;
@@ -66,6 +69,8 @@ private:
     QPointF origin_;
     QPointF pointer_;
     QPointF dragStart_;
+    QSize copyExtent_;
+    SelectionCopy copyOptions_;
     double zoom_ = 1;
     bool fit_ = true;
     bool cursorInside_ = false;
