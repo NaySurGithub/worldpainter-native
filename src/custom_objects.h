@@ -21,6 +21,9 @@ std::optional<CustomObject> readJavaCustomObject(const java::Object &object);
 bool isCustomObjectLayer(const java::Object &layer);
 std::optional<CustomObjectLayer> readCustomObjectLayer(const java::Object &layer);
 bool validCustomObjectLayer(const CustomObjectLayer &layer);
+// The bytes Java's ObjectOutputStream writes for a Custom Objects layer it has just read: the object graph with every
+// HashMap rebuilt the way HashMap.readObject sizes and orders it.
+QByteArray reserializeJavaLayer(const java::Object &layer);
 
 // Block transformations of rotated and mirrored objects (Material.rotate and Material.mirror).
 TerrainMaterial rotateMaterial(const TerrainMaterial &material, int steps, bool nameBased);

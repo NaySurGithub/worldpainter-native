@@ -308,6 +308,11 @@ int tableSizeFor(int capacity) {
     return std::max(1, n);
 }
 
+// The table size HashMap.readObject allocates for a number of mappings (measured on Java 25).
+int readCapacity(int mappings) {
+    return std::max(16, tableSizeFor(int(std::ceil(double(mappings) / 0.75))));
+}
+
 // A HashMap<String, ?> as far as its iteration order is concerned.
 class JavaStringMap {
 public:
@@ -320,8 +325,7 @@ public:
     }
     // HashMap.readObject
     static JavaStringMap deserialized(const QStringList &keys) {
-        const float fc = float(keys.size()) / 0.75f + 1.0f;
-        JavaStringMap map(fc < 16 ? 16 : tableSizeFor(int(fc)));
+        JavaStringMap map(readCapacity(int(keys.size())));
         for (const auto &key : keys) { map.put(key); }
         return map;
     }
@@ -745,6 +749,144 @@ std::optional<CustomObject> readJavaCustomObject(const Object &value) {
         if (value.is("org.pepsoft.worldpainter.layers.bo2.Bo3Object")) { return flagged(readBo3Object(value)); }
     } catch (const std::exception &) {}
     return std::nullopt;
+}
+
+namespace {
+
+std::optional<quint32> javaKeyHash(const Object *key) {
+    if (!key) { return 0u; }
+    if (key->kind == Object::Kind::String) { return stringHash(key->text); }
+    if (key->is("javax.vecmath.Point3i") || key->is("javax.vecmath.Tuple3i")) {
+        qint64 bits = 1;
+        bits = 31 * bits + qint32(key->number("x"));
+        bits = 31 * bits + qint32(key->number("y"));
+        bits = 31 * bits + qint32(key->number("z"));
+        return quint32(qint32(bits ^ (bits >> 32)));
+    }
+    return std::nullopt;
+}
+
+class Reserializer {
+public:
+    explicit Reserializer(java::Stream &stream) : stream_(stream) {}
+    const Object *copy(const Object *value) {
+        if (!value || value->kind == Object::Kind::Descriptor || value->kind == Object::Kind::String ||
+            value->kind == Object::Kind::Enum || value->kind == Object::Kind::Class) {
+            return value;
+        }
+        if (const auto found = copies_.find(value); found != copies_.end()) { return found->second; }
+        // Material.readResolve returns the single instance for an identity, with the legacy block ID and data value
+        // Material.get picks for it.
+        std::optional<QString> materialIdentity;
+        if (value->is("org.pepsoft.minecraft.Material") && value->get("identity")) {
+            const auto material = readJavaMaterial(*value);
+            materialIdentity = materialKey(material);
+            if (const auto canonical = materials_.find(*materialIdentity); canonical != materials_.end()) {
+                copies_.emplace(value, canonical->second);
+                return canonical->second;
+            }
+        }
+        auto &result = stream_.create(value->kind);
+        result = *value;
+        copies_.emplace(value, &result);
+        for (auto &[name, field] : result.fields) { field = copy(field); }
+        for (auto &[field, object] : result.shadowFields) { object = copy(object); }
+        for (auto &child : result.children) { child = copy(child); }
+        for (auto &annotation : result.annotations) { annotation.object = copy(annotation.object); }
+        if (result.is("java.util.HashMap")) { rebuild(result); }
+        if (materialIdentity && preexistingMaterial(readJavaMaterial(*value))) {
+            // The instance WorldPainter created at startup: its identity holds interned strings, not the ones read
+            // from the project.
+            if (const auto *identity = value->get("identity")) { result.fields["identity"] = startupIdentity(*identity); }
+        }
+        if (materialIdentity) {
+            const auto material = readJavaMaterial(*value);
+            result.scalars["blockType"] = material.blockType;
+            result.scalars["data"] = material.blockData;
+            materials_.emplace(*materialIdentity, &result);
+        }
+        return &result;
+    }
+
+private:
+    const Object *interned(const Object *text) {
+        if (!text || text->kind != Object::Kind::String) { return text; }
+        auto found = interned_.find(text->text);
+        if (found == interned_.end()) {
+            auto &copy = stream_.create(Object::Kind::String);
+            copy = *text;
+            found = interned_.emplace(text->text, &copy).first;
+        }
+        return found->second;
+    }
+    const Object *fresh(const Object *text) {
+        if (!text || text->kind != Object::Kind::String) { return text; }
+        auto &copy = stream_.create(Object::Kind::String);
+        copy = *text;
+        return &copy;
+    }
+    const Object *startupIdentity(const Object &identity) {
+        auto &result = stream_.create(identity.kind);
+        result = identity;
+        result.fields["name"] = interned(identity.get("name"));
+        if (const auto *properties = identity.get("properties")) {
+            auto &map = stream_.create(properties->kind);
+            map = *properties;
+            for (std::size_t i = 0; i < map.children.size(); ++i) {
+                map.children[i] = i % 2 == 0 ? interned(map.children[i]) : fresh(map.children[i]);
+            }
+            for (std::size_t i = 1, child = 0; i < map.annotations.size(); ++i, ++child) {
+                map.annotations[i].object = map.children[child];
+            }
+            if (map.is("java.util.HashMap")) { rebuild(map); }
+            result.fields["properties"] = &map;
+        }
+        return &result;
+    }
+
+    static void rebuild(Object &map) {
+        std::vector<std::pair<const Object *, const Object *>> entries;
+        for (std::size_t i = 1; i < map.children.size(); i += 2) { entries.emplace_back(map.children[i - 1], map.children[i]); }
+        const auto count = int(entries.size());
+        int capacity = 16;
+        if (count > 0) {
+            capacity = readCapacity(count);
+            if (std::all_of(entries.begin(), entries.end(), [](const auto &entry) { return javaKeyHash(entry.first).has_value(); })) {
+                const auto bucket = [capacity](const Object *key) {
+                    const auto hash = *javaKeyHash(key);
+                    return (hash ^ (hash >> 16)) & quint32(capacity - 1);
+                };
+                std::stable_sort(entries.begin(), entries.end(), [&](const auto &a, const auto &b) { return bucket(a.first) < bucket(b.first); });
+            }
+        }
+        map.scalars["threshold"] = count > 0 ? qint64(float(capacity) * 0.75f) : 0;
+        QByteArray header(8, Qt::Uninitialized);
+        qToBigEndian(quint32(capacity), header.data());
+        qToBigEndian(quint32(count), header.data() + 4);
+        const auto *declaring = map.annotations.empty() ? nullptr : map.annotations.front().declaringClass;
+        map.annotations = {{.block = std::move(header), .declaringClass = declaring}};
+        map.children.clear();
+        for (const auto &[key, value] : entries) {
+            map.annotations.push_back({.object = key, .declaringClass = declaring});
+            map.annotations.push_back({.object = value, .declaringClass = declaring});
+            map.children.push_back(key);
+            map.children.push_back(value);
+        }
+    }
+
+    java::Stream &stream_;
+    std::map<const Object *, const Object *> copies_;
+    std::map<QString, const Object *> materials_;
+    std::map<QString, const Object *> interned_;
+};
+
+} // namespace
+
+QByteArray reserializeJavaLayer(const Object &layer) {
+    java::Stream stream;
+    Reserializer copier(stream);
+    stream.roots = {copier.copy(&layer)};
+    return java::write(stream);
 }
 
 bool isCustomObjectLayer(const Object &layer) { return layer.is("org.pepsoft.worldpainter.layers.Bo2Layer"); }
@@ -1177,7 +1319,7 @@ QByteArray encodeObjectLayers(const QMap<QString, CustomObjectLayer> &layers) {
         stream << it.key() << layer.name << layer.description << layer.palette << qint32(layer.exportIndex.value_or(-1))
                << qint32(layer.paletteIndex.value_or(-1)) << quint32(layer.color) << layer.opacity << qint32(layer.biome) << flags
                << layer.icon << layer.pattern << layer.providerName << qint32(layer.density) << qint32(layer.gridX) << qint32(layer.gridY)
-               << qint32(layer.randomDisplacement) << layer.painted << quint32(layer.objects.size());
+               << qint32(layer.randomDisplacement) << layer.painted << layer.java << quint32(layer.objects.size());
         for (const auto &object : layer.objects) {
             stream << quint8(object.kind) << object.name << qint32(object.size.x) << qint32(object.size.y) << qint32(object.size.z);
             QByteArray blocks(reinterpret_cast<const char *>(object.blocks.constData()), object.blocks.size() * qsizetype(sizeof(qint32)));
@@ -1218,7 +1360,7 @@ QMap<QString, CustomObjectLayer> decodeObjectLayers(const QByteArray &bytes, qsi
         quint32 color, objects;
         quint8 flags;
         stream >> id >> layer.name >> layer.description >> layer.palette >> exportIndex >> paletteIndex >> color >> layer.opacity >> biome >> flags
-               >> layer.icon >> layer.pattern >> layer.providerName >> density >> gridX >> gridY >> displacement >> layer.painted >> objects;
+               >> layer.icon >> layer.pattern >> layer.providerName >> density >> gridX >> gridY >> displacement >> layer.painted >> layer.java >> objects;
         if (stream.status() != QDataStream::Ok || objects > 65536 || id.isEmpty() || (!layer.painted.isEmpty() && layer.painted.size() != (cells + 1) / 2)) {
             throw std::runtime_error("Invalid Custom Objects layer.");
         }

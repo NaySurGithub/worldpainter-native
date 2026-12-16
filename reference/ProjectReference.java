@@ -689,6 +689,20 @@ public final class ProjectReference {
                 }
                 System.out.println("Java read the native Plants edits");
             }
+            case "objects-preset" -> {
+                final var surface = load(args[1]).getDimension(Dimension.Anchor.NORMAL_DETAIL);
+                final var layer = surface.getCustomLayers().stream().filter(l -> l.getId().equals(args[2])).findFirst().orElseThrow();
+                try (var out = new ObjectOutputStream(new GZIPOutputStream(Files.newOutputStream(Path.of(args[3]))))) {
+                    out.writeObject(layer);
+                }
+            }
+            case "check-objects-preset" -> {
+                final org.pepsoft.worldpainter.layers.Bo2Layer layer;
+                try (var in = new java.io.ObjectInputStream(new java.util.zip.GZIPInputStream(Files.newInputStream(Path.of(args[1]))))) {
+                    layer = (org.pepsoft.worldpainter.layers.Bo2Layer) in.readObject();
+                }
+                System.out.println("Java read " + layer.getName() + " with " + layer.getObjectProvider().getAllObjects().size() + " objects");
+            }
             case "combined-preset" -> {
                 final var surface = load(args[1]).getDimension(Dimension.Anchor.NORMAL_DETAIL);
                 try (var out = new ObjectOutputStream(new GZIPOutputStream(Files.newOutputStream(Path.of(args[3]))))) {

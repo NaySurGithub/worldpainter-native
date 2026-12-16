@@ -100,6 +100,12 @@ if(BUILD_TESTING)
     add_test(NAME objects_native_edit COMMAND object_checks --edit
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/objects-1.21.11.world" "${CMAKE_CURRENT_BINARY_DIR}/objects-edit")
     set_tests_properties(objects_native_edit PROPERTIES PASS_REGULAR_EXPRESSION fb944f7e4945edf4fe36bd8e5c9038d34319b59dbb31ed5d749d26f2eaaabd48)
+    add_test(NAME objects_preset_forest COMMAND object_checks --preset
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/objects-1.21.11.world" "Reference objects forest"
+        "${CMAKE_CURRENT_BINARY_DIR}/objects-forest.layer" "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/objects-forest.layer")
+    add_test(NAME objects_preset_structures COMMAND object_checks --preset
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/object-files-1.21.11.world" "Reference objects structures"
+        "${CMAKE_CURRENT_BINARY_DIR}/objects-structures.layer")
     add_executable(export_parity tests/export_parity.cpp)
     target_link_libraries(export_parity PRIVATE worldpainter_core)
     target_compile_definitions(export_parity PRIVATE WP_FIXTURES_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures")

@@ -372,12 +372,43 @@ TerrainMaterial resolveTerrainMaterial(QString id, QMap<QString, QString> proper
         for (const auto &material : legacyMaterials()) { result[material.id].append(&material); }
         return result;
     }();
+    // Material keeps the legacy block specs of a name in a HashSet of the JSON maps, so partial matches are tried in
+    // that set's iteration order.
+    static const auto specOrder = [] {
+        const auto hash = [](const QString &text) {
+            quint32 value = 0;
+            for (const auto letter : text) { value = value * 31 + letter.unicode(); }
+            return value;
+        };
+        QHash<QString, QVector<const TerrainMaterial *>> result;
+        for (auto it = byName.cbegin(); it != byName.cend(); ++it) {
+            std::vector<std::pair<quint32, const TerrainMaterial *>> specs;
+            for (const auto *material : it.value()) {
+                quint32 code = (hash("blockId") ^ quint32(material->blockType)) + (hash("dataValue") ^ quint32(material->blockData)) +
+                               (hash("name") ^ hash(material->id));
+                if (!material->properties.isEmpty()) {
+                    quint32 properties = 0;
+                    for (auto p = material->properties.cbegin(); p != material->properties.cend(); ++p) { properties += hash(p.key()) ^ hash(p.value()); }
+                    code += hash("properties") ^ properties;
+                }
+                specs.emplace_back(code, material);
+            }
+            // HashSet insertion with the default capacity of 16, doubling past three quarters full.
+            int capacity = 16;
+            while (int(specs.size()) > capacity * 3 / 4) { capacity *= 2; }
+            const auto bucket = [&](quint32 code) { return (code ^ (code >> 16)) & quint32(capacity - 1); };
+            std::stable_sort(specs.begin(), specs.end(), [&](const auto &a, const auto &b) { return bucket(a.first) < bucket(b.first); });
+            auto &order = result[it.key()];
+            for (const auto &[code, material] : specs) { order.append(material); }
+        }
+        return result;
+    }();
     const auto candidates = byName.constFind(id);
     if (candidates != byName.cend()) {
         for (auto it = candidates->crbegin(); it != candidates->crend(); ++it) {
             if ((*it)->properties == properties) { return **it; }
         }
-        for (const auto *candidate : *candidates) {
+        for (const auto *candidate : *specOrder.constFind(id)) {
             if (candidate->properties.isEmpty() ||
                 (!properties.isEmpty() && std::all_of(candidate->properties.keyValueBegin(), candidate->properties.keyValueEnd(), [&](const auto &entry) {
                     return properties.value(entry.first) == entry.second && properties.contains(entry.first);

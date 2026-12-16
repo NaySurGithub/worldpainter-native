@@ -135,6 +135,25 @@ int main(int argc, char **argv) {
     try {
         if ((arguments.size() == 5 || arguments.size() == 6) && arguments[1] == "--export") { return exportProject(arguments); }
         if (arguments.size() == 4 && arguments[1] == "--edit") { return editProject(arguments); }
+        if ((arguments.size() == 5 || arguments.size() == 6) && arguments[1] == "--preset") {
+            // --preset <project.world> <layer id> <output.layer> [Java preset]
+            const auto imported = readLegacyWorld(arguments[2]);
+            const auto layer = imported.world.objectLayers.value(arguments[3]);
+            writeJavaObjectLayerPreset(layer, arguments[4]);
+            if (arguments.size() == 6) { require(readFile(arguments[4]) == readFile(arguments[5]), "The preset differs from the Java reference"); }
+            auto [id, preset] = readJavaLayerPreset(arguments[4]);
+            const auto *objects = std::get_if<CustomObjectLayer>(&preset);
+            auto expected = layer;
+            expected.painted.clear();
+            require(id == arguments[3] && objects && *objects == expected, "The preset reads back as the same Custom Objects layer");
+            Document document;
+            document.replace(imported.project());
+            document.setObjectLayer(arguments[3], std::nullopt);
+            require(!document.world().objectLayers.contains(arguments[3]), "Removing the layer works");
+            document.importLayerPresets({{id, preset}});
+            require(document.world().objectLayers.value(arguments[3]).objects == layer.objects, "Importing the preset restores the layer");
+            return 0;
+        }
         if (arguments.size() == 5 && arguments[1] == "--graph") {
             const auto stream = java::read(nbt::unzip(readFile(arguments[2]), 512 * 1024 * 1024));
             std::set<const java::Object *> seen;

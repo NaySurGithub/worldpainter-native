@@ -1100,6 +1100,35 @@ void Document::setGroundCover(QString id, std::optional<GroundCoverSettings> set
     }
 }
 
+void Document::setObjectLayer(QString id, std::optional<CustomObjectLayer> settings) {
+    endStroke();
+    auto layers = world_.objectLayers;
+    require(!id.isEmpty() && id.size() <= 4096 && (layers.contains(id) || !world_.hasCustomLayer(id)), "Choose a valid Custom Objects layer identity.");
+    if (settings) {
+        require(layers.contains(id) || layers.size() < 1024, "This dimension has reached the Custom Objects layer limit.");
+        settings->name = settings->name.trimmed();
+        require(validCustomObjectLayer(*settings), "Enter a name and add at least one object.");
+        const auto previous = layers.constFind(id);
+        settings->painted = previous != layers.cend() ? previous->painted : QByteArray();
+        // The Java form only stays valid while the definition is unchanged.
+        if (previous != layers.cend()) {
+            auto original = previous.value();
+            auto edited = *settings;
+            original.java.clear();
+            edited.java.clear();
+            settings->java = original == edited ? previous->java : QByteArray();
+        }
+        layers.insert(id, std::move(*settings));
+    } else {
+        require(!usesCombinedComponent(world_, id), "This Custom Objects layer is used by a Combined Layer.");
+        layers.remove(id);
+    }
+    if (layers != world_.objectLayers) {
+        history_.push(new CustomLayerCommand(*this, &World::objectLayers, std::move(layers),
+                                            settings ? "Edit Custom Objects layer" : "Remove Custom Objects layer"));
+    }
+}
+
 void Document::setPlantLayer(QString id, std::optional<PlantLayer> settings) {
     endStroke();
     auto layers = world_.plantLayers;
@@ -1230,6 +1259,11 @@ void Document::importLayerPresets(QMap<QString, CustomLayerPreset> presets) {
             require(validGroundCover(*layer) && next.groundCover.size() < 1024, "The Ground Cover preset is invalid or the layer limit has been reached.");
             if (layer->material.identity.isNull()) { layer->material.identity = QUuid::createUuid(); }
             next.groundCover.insert(it.key(), GroundCoverLayer{.settings = std::move(*layer)});
+        } else if (auto *objects = std::get_if<CustomObjectLayer>(&it.value())) {
+            require(validCustomObjectLayer(*objects) && next.objectLayers.size() < 1024,
+                    "The Custom Objects preset is invalid or the layer limit has been reached.");
+            objects->painted.clear();
+            next.objectLayers.insert(it.key(), std::move(*objects));
         } else if (auto *plants = std::get_if<PlantLayer>(&it.value())) {
             require(validPlantLayer(*plants) && next.plantLayers.size() < 1024, "The Plants preset is invalid or the layer limit has been reached.");
             plants->painted.clear();
@@ -1280,7 +1314,7 @@ void Document::importLayerPresets(QMap<QString, CustomLayerPreset> presets) {
         }
     }
     if (next.groundCover == world_.groundCover && next.undergroundPockets == world_.undergroundPockets &&
-        next.combinedLayers == world_.combinedLayers && next.plantLayers == world_.plantLayers) { return; }
+        next.combinedLayers == world_.combinedLayers && next.plantLayers == world_.plantLayers && next.objectLayers == world_.objectLayers) { return; }
     history_.push(new ResizeCommand(*this, std::move(next), "Import layer presets"));
 }
 

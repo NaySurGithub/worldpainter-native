@@ -636,7 +636,10 @@ public:
     void addObjects(const Object &definition, const QString &id) {
         if (world_.objectLayers.contains(id)) { return; }
         auto objects = readCustomObjectLayer(definition);
-        if (objects && !id.isEmpty()) { world_.objectLayers.insert(id, std::move(*objects)); }
+        if (objects && !id.isEmpty()) {
+            objects->java = reserializeJavaLayer(definition);
+            world_.objectLayers.insert(id, std::move(*objects));
+        }
         else { converted_ = true; }
     }
     void addLayer(const Object &definition) {
@@ -929,6 +932,11 @@ std::pair<QString, CustomLayerPreset> readJavaLayerPreset(const QString &path) {
         if (auto settings = readUndergroundPockets(layer)) { return {std::move(id), std::move(*settings)}; }
     } else if (isPlantLayer(layer)) {
         if (auto settings = readPlantLayer(layer)) { return {std::move(id), std::move(*settings)}; }
+    } else if (isCustomObjectLayer(layer)) {
+        if (auto settings = readCustomObjectLayer(layer)) {
+            settings->java = reserializeJavaLayer(layer);
+            return {std::move(id), std::move(*settings)};
+        }
     } else if (isCombinedLayer(layer)) {
         World scratch;
         bool converted = false;

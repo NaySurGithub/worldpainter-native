@@ -304,6 +304,9 @@ struct CustomObjectLayer {
     int density = 20;
     int gridX = 1, gridY = 1, randomDisplacement = 0;
     QVector<CustomObject> objects;
+    // The layer as Java serializes it (one object stream), kept for layers read from Java projects or presets while
+    // their definition is unchanged.
+    QByteArray java;
     // Intensity per column, two columns per byte like Underground Pockets.
     QByteArray painted;
     bool operator==(const CustomObjectLayer &) const = default;
@@ -377,7 +380,7 @@ struct CombinedLayerPreset {
     bool operator==(const CombinedLayerPreset &) const = default;
 };
 
-using CustomLayerPreset = std::variant<GroundCoverSettings, UndergroundPockets, CombinedLayerPreset, PlantLayer>;
+using CustomLayerPreset = std::variant<GroundCoverSettings, UndergroundPockets, CombinedLayerPreset, PlantLayer, CustomObjectLayer>;
 
 bool validPlantLayer(const PlantLayer &layer);
 bool groundCoverOrder(const GroundCoverSettings &a, const GroundCoverSettings &b);
@@ -575,6 +578,7 @@ public:
     void setGroundCover(QString id, std::optional<GroundCoverSettings> settings);
     // Creates, edits (keeping the painted area) or removes a Plants layer as one undoable step.
     void setPlantLayer(QString id, std::optional<PlantLayer> settings);
+    void setObjectLayer(QString id, std::optional<CustomObjectLayer> settings);
     void setUndergroundPockets(QString id, std::optional<UndergroundPockets> settings);
     void setCombinedLayer(QString id, std::optional<CombinedLayer> settings);
     QRect applyCombinedLayer(const QString &id, std::optional<qint64> seed = {});

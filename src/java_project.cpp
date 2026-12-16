@@ -1772,6 +1772,13 @@ void writeJavaTerrainPreset(const CustomTerrain &terrain, const QString &path) {
     writeJavaFile(ProjectWriter(projectSchema(), 0).writeTerrainPreset(terrain), path);
 }
 
+void writeJavaObjectLayerPreset(const CustomObjectLayer &layer, const QString &path) {
+    if (layer.java.isEmpty()) {
+        throw std::runtime_error("Only Custom Objects layers read from Java WorldPainter can be exported as .layer presets for now.");
+    }
+    writeJavaFile(layer.java, path);
+}
+
 void writeJavaPlantLayerPreset(const QString &id, const PlantLayer &settings, const QString &path) {
     writeJavaFile(ProjectWriter(projectSchema(), 0).writePlantLayerPreset(id, settings), path);
 }
