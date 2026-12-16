@@ -111,6 +111,54 @@ void addJavaProjectLayers(const QString &source, const QString &path) {
     const auto reopened = readLegacyWorld(path);
     require(reopened.world.cells == world.cells, "Edited Java project gained bit, nibble and biome layer buffers");
 }
+
+void checkJavaTileEdit(const QString &source, const QString &path, const QString &edit) {
+    using namespace wp;
+    const auto imported = readLegacyWorld(source);
+    Document document;
+    document.replace(imported.project());
+    if (edit == "expand") {
+        document.resizeWorld({-128, 0, 256, 128});
+    } else if (edit == "replace") {
+        document.resizeWorld({-128, 0, 128, 128});
+        document.setSpawn({-64, 64});
+    } else if (edit == "crop") {
+        document.resizeWorld({19, 3, 104, 100});
+    } else if (edit == "reopen") {
+        auto project = document.project();
+        project.dimensions[Overworld].at({5, 5}) = Cell{.height = 74.25f, .water = 62, .terrain = Terrain::Sand};
+        document.replace(std::move(project));
+    } else if (edit == "nether") {
+        document.addDimension(Nether, complexJavaProject().dimensions.value(Nether));
+    } else {
+        throw std::runtime_error("Unknown Java tile edit.");
+    }
+    const auto project = document.project();
+    const auto &surface = *project.dimensions.constFind(Overworld);
+    writeLegacyCopy(imported.sourceBytes, project, path);
+    const auto edited = readLegacyWorld(path);
+    require(edited.world.spawn == surface.spawn, "Structural edits retain spawn");
+    if (edit == "expand" || edit == "replace") {
+        require(edited.world.bounds == surface.bounds && edited.world.at({-1, 0}).height == 58 &&
+                edited.world.at({-128, 127}).terrain == Terrain::Stone && edited.world.at({-64, 64}).water == 62,
+                "Added Java tiles use the original flat factory");
+    } else if (edit == "crop") {
+        require(edited.world.contains({19, 3}) && edited.world.contains({122, 102}) &&
+                !edited.world.contains({18, 3}) && !edited.world.contains({123, 102}) &&
+                !edited.world.contains({5, 5}) && !edited.world.contains({100, 103}) &&
+                edited.world.at({18, 3}).hasHiddenHeightSample && edited.world.at({19, 3}).terrain == Terrain::Stone,
+                "Partial crops retain surviving columns and mask whole and partial chunks");
+    } else if (edit == "reopen") {
+        const auto &cell = edited.world.at({5, 5});
+        require(cell.present && cell.height == 74.25f && cell.water == 62 && cell.terrain == Terrain::Sand &&
+                !hasLayer(cell, Layer::Void) && !edited.world.contains({5, 6}) && !edited.world.contains({0, 0}),
+                "Reopened Java columns clear chunk and block masks and keep neighbouring columns absent");
+    } else {
+        require(edited.otherDimensions.contains(Nether) &&
+                edited.otherDimensions.value(Nether).at({55, 60}).terrain == Terrain::Netherrack &&
+                edited.world.cells == imported.world.cells, "New Java dimension retains the existing Overworld");
+    }
+}
 }
 
 int main(int argc, char **argv) {
@@ -118,6 +166,15 @@ int main(int argc, char **argv) {
     try {
         using namespace wp;
         const auto arguments = app.arguments();
+        if (arguments.size() >= 5 && arguments[1] == "--edit-java-tiles") {
+            checkJavaTileEdit(arguments[2], arguments[3], arguments[4]);
+            if (arguments.size() == 6) {
+                QFile created(arguments[3]), reference(arguments[5]);
+                require(created.open(QIODevice::ReadOnly) && reference.open(QIODevice::ReadOnly) &&
+                        created.readAll() == reference.readAll(), "Java tile edit bytes differ from the reference");
+            }
+            return 0;
+        }
         if (arguments.size() >= 4 && arguments[1] == "--add-java-layers") {
             addJavaProjectLayers(arguments[2], arguments[3]);
             if (arguments.size() == 5) {
@@ -387,6 +444,18 @@ int main(int argc, char **argv) {
                 "New flat Java project matches the complete Java reference file");
         QFile paintedProject(dir.filePath("with-new-layers.world"));
         addJavaProjectLayers(exactProject.fileName(), paintedProject.fileName());
+        for (const auto &[edit, digest] : {std::pair{"expand", "245b0fb9209dd61b4633b8720e6ec3fe571811d6480a7576aaba9bfbad006c66"},
+                                         {"replace", "b6fe6e77648fd8fd2492e25e6bd4c9b775bb6a1cc686609f51ea7b29a9ce5119"}}) {
+            QFile structural(dir.filePath(QString::fromLatin1(edit) + ".world"));
+            checkJavaTileEdit(exactProject.fileName(), structural.fileName(), QString::fromLatin1(edit));
+            require(structural.open(QIODevice::ReadOnly) &&
+                    QCryptographicHash::hash(structural.readAll(), QCryptographicHash::Sha256).toHex() == digest,
+                    "Java structural edit matches the WorldPainter 2.27.1 reference");
+        }
+        const auto cropped = dir.filePath("cropped.world");
+        checkJavaTileEdit(exactProject.fileName(), cropped, "crop");
+        checkJavaTileEdit(cropped, dir.filePath("reopened.world"), "reopen");
+        checkJavaTileEdit(exactProject.fileName(), dir.filePath("added-nether.world"), "nether");
         require(paintedProject.open(QIODevice::ReadOnly) &&
                 QCryptographicHash::hash(paintedProject.readAll(), QCryptographicHash::Sha256).toHex() ==
                     "29fa51b2b4c3b1d8df5b7987400882c434d518c798d9a50c6d78036bc636a3d3",

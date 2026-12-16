@@ -104,6 +104,8 @@ struct TileMask {
     bool used = false;
 };
 
+class ProjectEditor;
+
 class ProjectWriter {
 public:
     ProjectWriter(QByteArray schema, qint64 time) : schema_(java::read(std::move(schema))), time_(time) {
@@ -152,6 +154,8 @@ public:
     }
 
 private:
+    friend class ProjectEditor;
+
     Object &clone(const Object &prototype) {
         auto &value = schema_.create(prototype.kind);
         value = prototype;
@@ -289,6 +293,8 @@ private:
         auto &value = clone(prototype);
         value.scalars["x"] = tileX;
         value.scalars["y"] = tileZ;
+        value.scalars["minHeight"] = minimum;
+        value.scalars["maxHeight"] = maximum;
         value.fields[heightsField] = &array(field(prototype, heightsField), std::move(heights));
         value.fields[watersField] = &array(field(prototype, watersField), std::move(waters));
         const auto &byteArray = field(prototype, "terrain");
@@ -409,9 +415,8 @@ private:
             id.scalars["value"] = JavaBiomeIds[int(*settings.undergroundBiome)];
             dimension.fields["undergroundBiome"] = &id;
         }
-        static constexpr const char *terrainNames[]{"GRASS", "SAND", "STONE", "DIRT", "GRAVEL", "SNOW",
-            "HARDENED_CLAY", "DEEPSLATE", "MUD", "BEACHES", "COARSE_DIRT", "STONE_MIX", "NETHERRACK", "END_STONE", "SANDSTONE"};
-        dimension.fields["subsurfaceMaterial"] = &constant("terrain", QLatin1String(terrainNames[int(settings.subsurface.value_or(Terrain::Stone))]));
+        dimension.fields["subsurfaceMaterial"] = &constant("terrain",
+            QLatin1String(JavaTerrainNames[int(settings.subsurface.value_or(Terrain::Stone))]));
         auto &id = clone(field(*dimension_, "id"));
         id.scalars["mostSigBits"] = qint64((quint64(identities.nextLong()) & 0xffffffffffff0fffULL) | 0x4000);
         id.scalars["leastSigBits"] = qint64((quint64(identities.nextLong()) & 0x3fffffffffffffffULL) | 0x8000000000000000ULL);
@@ -533,9 +538,9 @@ bool sameDescriptor(const Object &left, const Object &right) {
     return true;
 }
 
-class TileLayerWriter {
+class ProjectEditor {
 public:
-    explicit TileLayerWriter(java::Stream &target) : target_(target), schema_(java::read(projectSchema())) {
+    explicit ProjectEditor(java::Stream &target) : target_(target), builder_(projectSchema(), 0) {
         for (const auto &value : target_.objects) {
             if (value->kind == Object::Kind::Descriptor) {
                 descriptors_.emplace(value->text, value.get());
@@ -546,6 +551,9 @@ public:
             if (value->kind == Object::Kind::Instance &&
                 value->descriptor->text.startsWith("org.pepsoft.worldpainter.layers.")) {
                 existingLayers_.try_emplace(value->descriptor->text.section('.', -1), value.get());
+            }
+            if (value->kind == Object::Kind::Enum) {
+                existingEnums_.try_emplace(std::pair{value->descriptor->text, value->text}, value.get());
             }
         }
     }
@@ -571,7 +579,7 @@ public:
         auto &array = target_.create(Object::Kind::Array);
         array.arrayBytes = std::move(buffer.bytes);
         if (buffer.bitLayer) {
-            const auto &prototype = namedEntry(*schema_.roots.at(2), "bitBuffer");
+            const auto &prototype = builder_.type("bitBuffer");
             auto &bitset = target_.create(Object::Kind::Instance);
             bitset.descriptor = transplant(prototype.descriptor);
             array.descriptor = transplant(field(prototype, "bits").descriptor);
@@ -584,24 +592,100 @@ public:
         setHashMap(map, std::move(entries));
     }
 
+    void resize(const JavaTileMapEdit &update) {
+        const auto &dimension = *update.dimension;
+        auto &map = edit(field(dimension, "tiles"));
+        auto tiles = mapEntries(map);
+        const auto matchesBounds = [&](const Object &tile) {
+            const QPoint origin(int(tile.number("x")) * TileSize, int(tile.number("y")) * TileSize);
+            return update.world->bounds.intersects(QRect(origin, QSize(TileSize, TileSize)));
+        };
+        const auto originalCount = tiles.size();
+        std::erase_if(tiles, [&](const auto &entry) {
+            return entry.second && entry.second->is("org.pepsoft.worldpainter.Tile") && !matchesBounds(*entry.second);
+        });
+        if (tiles.size() == originalCount && update.addedTiles.empty()) { return; }
+        const auto prototype = std::find_if(map.children.cbegin(), map.children.cend(), [](const auto *value) {
+            return value && value->is("org.pepsoft.worldpainter.Tile");
+        });
+        if (prototype == map.children.cend()) { throw std::runtime_error("The Java dimension has no tile prototype."); }
+        const int minimum = dimension.number("minHeight", (*prototype)->number("minHeight"));
+        const int maximum = dimension.number("maxHeight", (*prototype)->number("maxHeight", 128));
+        if (maximum <= minimum || maximum - minimum > 65536) {
+            throw std::runtime_error("This Java dimension has an invalid build height.");
+        }
+        for (const QPoint coord : update.addedTiles) {
+            const auto *tile = builder_.tile(*update.world, coord.x(), coord.y(), minimum, maximum);
+            if (tile) { tiles.emplace_back(transplant(&builder_.point(coord)), transplant(tile)); }
+        }
+        QRect bounds;
+        for (const auto &[key, tile] : tiles) {
+            if (tile && tile->is("org.pepsoft.worldpainter.Tile")) {
+                bounds |= QRect(int(tile->number("x")), int(tile->number("y")), 1, 1);
+            }
+        }
+        if (bounds.isEmpty()) { throw std::runtime_error("A Java dimension must contain at least one tile."); }
+        if (bounds.width() * TileSize > MaxExtent || bounds.height() * TileSize > MaxExtent) {
+            throw std::runtime_error("The resized Java tile grid exceeds the 4096-block import extent.");
+        }
+        auto &fields = edit(dimension).scalars;
+        fields["lowestX"] = bounds.left();
+        fields["highestX"] = bounds.right();
+        fields["lowestY"] = bounds.top();
+        fields["highestY"] = bounds.bottom();
+        setHashMap(map, std::move(tiles));
+    }
+
+    void addDimensions(const Object &root, const std::vector<JavaNewDimension> &updates) {
+        if (updates.empty()) { return; }
+        auto &map = edit(field(root, "dimensionsByAnchor"));
+        auto entries = mapEntries(map);
+        transplanted_.emplace(&root, &root);
+        JavaRandom identities(QDateTime::currentMSecsSinceEpoch());
+        for (const auto &[key, world] : updates) {
+            const auto *dimension = transplant(&builder_.makeDimension(key, *world, root, identities));
+            if (dimension->number("minHeight") < root.number("minHeight", MinY) ||
+                dimension->number("maxHeight") > root.number("maxheight", MaxY + 1)) {
+                throw std::runtime_error("The added dimension's build height is outside the source Java project's range.");
+            }
+            entries.emplace_back(dimension->get("anchor"), dimension);
+        }
+        setHashMap(map, std::move(entries));
+    }
+
 private:
     static Object &edit(const Object &object) { return const_cast<Object &>(object); }
 
+    static Entries mapEntries(const Object &map) {
+        if (!map.is("java.util.HashMap") || map.children.size() % 2 != 0) {
+            throw std::runtime_error("This Java project uses an unsupported map layout.");
+        }
+        Entries entries;
+        for (std::size_t i = 0; i < map.children.size(); i += 2) {
+            entries.emplace_back(map.children[i], map.children[i + 1]);
+        }
+        return entries;
+    }
+
     const Object &layer(const QString &name) {
         if (const auto entry = existingLayers_.find(name); entry != existingLayers_.end()) { return *entry->second; }
-        for (const auto *key : namedEntry(*schema_.roots.at(2), "layerKeys").children) {
-            if (key->descriptor->text.section('.', -1) == name) {
-                const auto *object = transplant(key);
-                existingLayers_.emplace(name, object);
-                return *object;
-            }
-        }
-        throw std::runtime_error(QStringLiteral("The Java writer has no layer definition for %1.").arg(name).toStdString());
+        return *transplant(&builder_.layer(name));
     }
 
     const Object *transplant(const Object *value) {
         if (!value) { return nullptr; }
         if (const auto entry = transplanted_.find(value); entry != transplanted_.end()) { return entry->second; }
+        QString layerName;
+        if (value->kind == Object::Kind::Enum) {
+            const auto entry = existingEnums_.find(std::pair{value->descriptor->text, value->text});
+            if (entry != existingEnums_.end()) { return entry->second; }
+        } else if (value->kind == Object::Kind::Instance &&
+                   value->descriptor->text.startsWith("org.pepsoft.worldpainter.layers.") &&
+                   value->get("id") && value->get("id")->kind == Object::Kind::String) {
+            layerName = value->descriptor->text.section('.', -1);
+            const auto entry = existingLayers_.find(layerName);
+            if (entry != existingLayers_.end()) { return entry->second; }
+        }
         if (value->kind == Object::Kind::Descriptor) {
             const auto [first, last] = descriptors_.equal_range(value->text);
             for (auto it = first; it != last; ++it) {
@@ -614,6 +698,8 @@ private:
         auto &copy = target_.create(value->kind);
         copy = *value;
         transplanted_.emplace(value, &copy);
+        if (!layerName.isEmpty()) { existingLayers_.emplace(layerName, &copy); }
+        if (copy.kind == Object::Kind::Enum) { existingEnums_.emplace(std::pair{copy.descriptor->text, copy.text}, &copy); }
         if (copy.kind == Object::Kind::Descriptor) { descriptors_.emplace(copy.text, &copy); }
         if (copy.kind == Object::Kind::Array && !copy.data.isEmpty()) { copy.arrayBytes = copy.data.toByteArray(); }
         copy.descriptor = transplant(copy.descriptor);
@@ -632,14 +718,15 @@ private:
         for (auto &child : copy.children) { child = transplant(child); }
         for (auto &annotation : copy.annotations) { annotation.object = transplant(annotation.object); }
         if (!copy.shadowFields.empty() || !copy.shadowScalars.empty()) {
-            throw std::runtime_error("An imported Java layer definition contains unexpected inherited fields.");
+            throw std::runtime_error("A new Java project object contains unexpected inherited fields.");
         }
         return &copy;
     }
 
     java::Stream &target_;
-    java::Stream schema_;
+    ProjectWriter builder_;
     std::map<QString, const Object *> existingLayers_;
+    std::map<std::pair<QString, QString>, const Object *> existingEnums_;
     std::multimap<QString, const Object *> descriptors_;
     std::map<QString, const Object *> signatures_;
     std::map<const Object *, const Object *> transplanted_;
@@ -655,9 +742,12 @@ void writeJavaProject(const Project &project, const QString &path, std::optional
     }
 }
 
-void patchJavaTileLayers(java::Stream &graph, std::vector<JavaTileLayerBuffer> buffers) {
-    TileLayerWriter writer(graph);
-    for (auto &buffer : buffers) { writer.put(std::move(buffer)); }
+void patchJavaProject(java::Stream &graph, const java::Object &root, std::vector<JavaTileLayerBuffer> buffers,
+                      const std::vector<JavaTileMapEdit> &tileMaps, const std::vector<JavaNewDimension> &dimensions) {
+    ProjectEditor editor(graph);
+    for (auto &buffer : buffers) { editor.put(std::move(buffer)); }
+    for (const auto &tileMap : tileMaps) { editor.resize(tileMap); }
+    editor.addDimensions(root, dimensions);
 }
 
 } // namespace wp

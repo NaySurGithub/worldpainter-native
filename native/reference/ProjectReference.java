@@ -23,6 +23,7 @@ import org.pepsoft.worldpainter.Terrain;
 import org.pepsoft.worldpainter.TileFactoryFactory;
 import org.pepsoft.worldpainter.World2;
 import org.pepsoft.worldpainter.WorldIO;
+import org.pepsoft.worldpainter.layers.Annotations;
 import org.pepsoft.worldpainter.layers.Biome;
 import org.pepsoft.worldpainter.layers.Caverns;
 import org.pepsoft.worldpainter.layers.Caves;
@@ -140,6 +141,21 @@ public final class ProjectReference {
                 tile.setLayerValue(Biome.INSTANCE, 64, 64, 37);
                 write(args[1], world, null);
             }
+            case "expand", "replace", "annotated" -> {
+                final var world = flatWorld("Created in C++ 🌍");
+                final var surface = world.getDimension(Dimension.Anchor.NORMAL_DETAIL);
+                surface.setLayerSettings(Resources.INSTANCE, null);
+                if (args[0].equals("annotated")) {
+                    surface.getTile(0, 0).setLayerValue(Annotations.INSTANCE, 22, 38, 6);
+                } else {
+                    surface.addTile(surface.getTileFactory().createTile(-1, 0));
+                    if (args[0].equals("replace")) {
+                        surface.removeTile(0, 0);
+                        world.setSpawnPoint(new Point(-64, 64));
+                    }
+                }
+                write(args[1], world, null);
+            }
             case "read" -> {
                 final var io = new WorldIO();
                 io.load(new FileInputStream(args[1]));
@@ -161,6 +177,30 @@ public final class ProjectReference {
                             !surface.getBitLayerValueAt(NotPresent.INSTANCE, 112, 112) ||
                             nether.getTerrainAt(55, 60) != Terrain.NETHERRACK || ceiling.getCeilingHeight() != 257) {
                         throw new IllegalStateException("Java did not read the native multidimensional project as expected");
+                    }
+                } else if (args.length > 2 && args[2].equals("crop")) {
+                    if (!surface.getBitLayerValueAt(NotPresentBlock.INSTANCE, 18, 3) ||
+                            !surface.getBitLayerValueAt(Void.INSTANCE, 18, 3) ||
+                            !surface.getBitLayerValueAt(NotPresent.INSTANCE, 5, 5) ||
+                            surface.getBitLayerValueAt(NotPresentBlock.INSTANCE, 19, 3) ||
+                            surface.getLayerValueAt(Annotations.INSTANCE, 22, 38) != 6) {
+                        throw new IllegalStateException("Java did not read the crop masks and retained annotations as expected");
+                    }
+                } else if (args.length > 2 && args[2].equals("reopen")) {
+                    if (surface.getBitLayerValueAt(NotPresent.INSTANCE, 5, 5) ||
+                            surface.getBitLayerValueAt(NotPresentBlock.INSTANCE, 5, 5) ||
+                            surface.getBitLayerValueAt(Void.INSTANCE, 5, 5) ||
+                            !surface.getBitLayerValueAt(NotPresentBlock.INSTANCE, 5, 6) ||
+                            surface.getHeightAt(5, 5) != 74.25f || surface.getTerrainAt(5, 5) != Terrain.SAND ||
+                            surface.getLayerValueAt(Annotations.INSTANCE, 22, 38) != 6) {
+                        throw new IllegalStateException("Java did not read the restored column and retained annotations as expected");
+                    }
+                } else if (args.length > 2 && args[2].equals("nether")) {
+                    final var nether = world.getDimension(Dimension.Anchor.NETHER_DETAIL);
+                    if (world.getDimensions().size() != 2 || nether.getWorld() != world ||
+                            nether.getTerrainAt(55, 60) != Terrain.NETHERRACK ||
+                            surface.getLayerValueAt(Annotations.INSTANCE, 22, 38) != 6) {
+                        throw new IllegalStateException("Java did not read the added Nether and retained annotations as expected");
                     }
                 } else if (args.length > 2) {
                     if (!world.getName().equals("Created in C++ 🌍") || surface.getHeightAt(64, 64) != 58

@@ -10,7 +10,6 @@
 #include <array>
 #include <bit>
 #include <cmath>
-#include <numeric>
 #include <set>
 #include <stdexcept>
 
@@ -412,6 +411,41 @@ static LegacyImport decode(const Surface &surface) {
     return result;
 }
 
+std::optional<Cell> legacyFlatFactoryCell(QByteArrayView source, DimensionKey key, float height, int water) {
+    const auto stream = java::read(nbt::unzip(source, 512 * 1024 * 1024));
+    const auto *dimension = findDimensions(*findWorld(stream)).value(key);
+    const auto *factory = dimension ? dimension->get("tileFactory") : nullptr;
+    const auto *theme = factory ? factory->get("theme") : nullptr;
+    if (!theme || !theme->is("org.pepsoft.worldpainter.themes.SimpleTheme") || theme->number("randomise")) {
+        return std::nullopt;
+    }
+    if (const auto *layers = theme->get("layerMap"); layers && !layers->children.empty()) { return std::nullopt; }
+    const auto *table = theme->get("terrainRangesTable");
+    const int minimum = theme->number("minHeight", dimension->number("minHeight"));
+    const int maximum = theme->number("maxHeight", dimension->number("maxHeight"));
+    if (!table || maximum <= minimum) { return std::nullopt; }
+    height = std::clamp(height, float(minimum), float(maximum - 1));
+    Cell cell{.water = qint16(water)};
+    cell.setRawHeight(int((height - minimum) * 256) + (minimum - MinY) * 256);
+    const int rounded = int(std::floor(cell.height + 0.5f));
+    const auto index = std::size_t(std::clamp(rounded, minimum, maximum - 1) - minimum);
+    if (theme->number("beaches") && rounded >= water - 2 && rounded <= water + 1) {
+        cell.terrain = Terrain::Beach;
+    } else {
+        if (index >= table->children.size() || !table->children[index]) { return std::nullopt; }
+        const auto terrain = std::find_if(std::begin(JavaTerrainNames), std::end(JavaTerrainNames), [&](const char *name) {
+            return table->children[index]->text == QLatin1String(name);
+        });
+        if (terrain == std::end(JavaTerrainNames)) { return std::nullopt; }
+        cell.terrain = Terrain(terrain - std::begin(JavaTerrainNames));
+    }
+    if (factory->number("floodWithLava")) { cell.layers |= quint8(Layer::Lava); }
+    if (key.id == Nether.id) { cell.biome = Biome::NetherWastes; }
+    else if (key.id == End.id) { cell.biome = Biome::TheEnd; }
+    else if (cell.height < water) { cell.biome = Biome::Ocean; }
+    return cell;
+}
+
 
 LegacyImport readLegacyWorld(const QString &path) {
     QFile file(path);
@@ -455,6 +489,28 @@ struct DeferredLayer {
     QByteArray bytes;
 };
 
+struct DeferredTileMap {
+    DimensionKey dimension;
+    const World *world;
+    std::vector<QPoint> addedTiles;
+};
+
+static int tileChunk(int index) {
+    return (index / TileSize / 16) * 8 + (index % TileSize / 16);
+}
+
+static bool hasTileData(const World &world, QRect bounds) {
+    const auto overlap = bounds.intersected(world.bounds);
+    if (overlap.isEmpty()) { return false; }
+    for (int z = overlap.top(); z <= overlap.bottom(); ++z) {
+        const auto start = world.cells.cbegin() + world.index({overlap.left(), z});
+        if (std::any_of(start, start + overlap.width(), [](const Cell &cell) {
+            return cell.present || cell.hasHiddenHeightSample;
+        })) { return true; }
+    }
+    return false;
+}
+
 void writeLegacyCopy(QByteArrayView source, const Project &project, const QString &path) {
     const auto stream = java::read(nbt::unzip(source, 512 * 1024 * 1024));
     const auto *root = findWorld(stream);
@@ -470,21 +526,31 @@ void writeLegacyCopy(QByteArrayView source, const Project &project, const QStrin
         return writable + (array.data() - stream.bytes.constData()) + offset;
     };
     std::vector<DeferredLayer> deferred;
+    std::vector<DeferredTileMap> deferredMaps;
+    std::vector<JavaNewDimension> newDimensions;
     for (auto it = project.dimensions.cbegin(); it != project.dimensions.cend(); ++it) {
         const auto key = it.key();
-        require(dimensions.contains(key), "The Java project cannot save an added dimension yet.");
+        const auto &world = it.value();
+        require(!world.bounds.isEmpty() && world.bounds.width() <= MaxExtent && world.bounds.height() <= MaxExtent &&
+                world.cells.size() == qsizetype(world.bounds.width()) * world.bounds.height(),
+                "The edited Java dimension has invalid terrain bounds.");
+        if (!dimensions.contains(key)) {
+            require(root->get("dimensionsByAnchor"), "This historical Java project cannot store added dimensions.");
+            newDimensions.push_back({key, &world});
+            altered = true;
+            continue;
+        }
         const auto surface = surfaceOf(*root, key, dimensions.value(key));
         const auto initial = decode(surface).world;
-        const auto &world = it.value();
-        require(world.bounds == initial.bounds && world.seed == initial.seed && world.seaLevel == initial.seaLevel &&
+        require(world.seed == initial.seed && world.seaLevel == initial.seaLevel &&
                 world.name == initial.name && world.surfaceSettings == initial.surfaceSettings &&
                 world.heightMapBase == initial.heightMapBase && world.cavernSettings == initial.cavernSettings &&
                 world.chasmSettings == initial.chasmSettings && world.caveSettings == initial.caveSettings &&
                 world.ceilingHeight == initial.ceilingHeight && world.flatFactoryHeight == initial.flatFactoryHeight &&
                 world.frostSettings == initial.frostSettings && world.overlays == initial.overlays &&
                 world.showOverlays == initial.showOverlays && world.edges == initial.edges,
-                "Changed bounds, generator settings, borders, reference images or name cannot be written to this Java dimension yet.");
-        if (world.cells == initial.cells && world.spawn == initial.spawn) { continue; }
+                "Changed generator settings, borders, reference images or name cannot be written to this Java dimension yet.");
+        if (world.bounds == initial.bounds && world.cells == initial.cells && world.spawn == initial.spawn) { continue; }
         altered = true;
         if (surface.key == Overworld && world.spawn != initial.spawn) {
             const auto *spawn = surface.root->get("spawnPoint");
@@ -493,9 +559,15 @@ void writeLegacyCopy(QByteArrayView source, const Project &project, const QStrin
             qToBigEndian<qint32>(world.spawn.x(), writable + spawn->scalarOffsets.at("x"));
             qToBigEndian<qint32>(world.spawn.y(), writable + spawn->scalarOffsets.at("y"));
         }
-        qsizetype changedColumns = 0;
+        bool removedTiles = false;
+        std::set<std::pair<int, int>> oldTiles;
         for (std::size_t tileIndex = 0; tileIndex < surface.tiles.size(); ++tileIndex) {
             const auto &[origin, tile] = surface.tiles[tileIndex];
+            oldTiles.emplace(origin.x() / TileSize, origin.y() / TileSize);
+            if (!world.bounds.intersects(QRect(origin, QSize(TileSize, TileSize)))) {
+                removedTiles = true;
+                continue;
+            }
             const int offset = tile->number("minHeight");
             const int ceiling = tile->number("maxHeight", 128) > offset ? int(tile->number("maxHeight")) : 128;
             const bool tall = tile->number("tall");
@@ -526,19 +598,43 @@ void writeLegacyCopy(QByteArrayView source, const Project &project, const QStrin
                 const auto previous = qFromBigEndian<quint64>(word);
                 qToBigEndian(enabled ? previous | mask : previous & ~mask, word);
             };
+            const Cell cropped{.present = false};
+            const auto editedAt = [&](QPoint point) -> const Cell & {
+                return world.bounds.contains(point) ? world.at(point) : cropped;
+            };
+            std::array<int, 64> presentPerChunk{};
+            std::array<bool, 64> changedPresence{};
+            for (int i = 0; i < TileArea; ++i) {
+                const QPoint point = origin + QPoint(i % TileSize, i / TileSize);
+                const int chunk = tileChunk(i);
+                const bool present = editedAt(point).present;
+                presentPerChunk[chunk] += present;
+                changedPresence[chunk] |= present != initial.at(point).present;
+            }
+            for (int chunk = 0; chunk < 64; ++chunk) {
+                const bool absent = presentPerChunk[chunk] == 0;
+                if (changedPresence[chunk] && absent != bit(masks.absent, chunk)) {
+                    patchBit("NotPresent", masks.absent, chunk, absent, true);
+                }
+            }
             std::array<bool, 64> expandedSelection{};
             for (int i = 0; i < TileArea; ++i) {
                 const QPoint point = origin + QPoint(i % TileSize, i / TileSize);
                 const auto &old = initial.at(point);
-                const auto &edited = world.at(point);
+                const auto &edited = editedAt(point);
+                const int chunk = tileChunk(i);
+                if (!edited.present && presentPerChunk[chunk] != 0 && (old.present || bit(masks.absent, chunk))) {
+                    if (!bit(masks.absentBlocks, i)) { patchBit("NotPresentBlock", masks.absentBlocks, i, true); }
+                    if (!bit(masks.empty, i)) { patchBit("Void", masks.empty, i, true); }
+                }
                 if (old == edited) { continue; }
-                ++changedColumns;
-                require(old.present && edited.present, "The Java project cannot save added or removed chunks yet.");
-                const int chunk = ((i / TileSize) / 16) * 8 + ((i % TileSize) / 16);
-                if (old.readOnly != edited.readOnly) {
+                if (edited.present && !old.present && bit(masks.absentBlocks, i)) {
+                    patchBit("NotPresentBlock", masks.absentBlocks, i, false);
+                }
+                if (edited.present && old.readOnly != edited.readOnly) {
                     patchBit("ReadOnly", masks.readOnly, chunk, edited.readOnly, true);
                 }
-                if (old.selected != edited.selected) {
+                if (edited.present && old.selected != edited.selected) {
                     if (!bit(masks.selectedChunks, chunk)) {
                         patchBit("SelectionBlock", masks.selectedBlocks, i, edited.selected);
                     } else if (!expandedSelection[chunk]) {
@@ -547,7 +643,8 @@ void writeLegacyCopy(QByteArrayView source, const Project &project, const QStrin
                         const QPoint corner(i % TileSize & ~15, i / TileSize & ~15);
                         for (int z = corner.y(); z < corner.y() + 16; ++z) {
                             for (int x = corner.x(); x < corner.x() + 16; ++x) {
-                                const bool selected = world.at(origin + QPoint(x, z)).selected;
+                                const auto &cell = editedAt(origin + QPoint(x, z));
+                                const bool selected = cell.present && cell.selected;
                                 const int index = z * TileSize + x;
                                 if (selected || bit(masks.selectedBlocks, index)) {
                                     patchBit("SelectionBlock", masks.selectedBlocks, index, selected);
@@ -556,7 +653,8 @@ void writeLegacyCopy(QByteArrayView source, const Project &project, const QStrin
                         }
                     }
                 }
-                if (old.rawHeight() != edited.rawHeight()) {
+                if ((edited.present || (edited.hasHiddenHeightSample && !old.present)) &&
+                    old.rawHeight() != edited.rawHeight()) {
                     const qint64 raw = qint64(edited.rawHeight()) + qint64(MinY - offset) * 256;
                     require(tall ? raw >= std::numeric_limits<qint32>::min() && raw <= std::numeric_limits<qint32>::max()
                                  : (edited.height >= offset && edited.height <= ceiling - 1 && raw >= 0 && raw <= 65535),
@@ -564,19 +662,23 @@ void writeLegacyCopy(QByteArrayView source, const Project &project, const QStrin
                     if (tall) { qToBigEndian<qint32>(raw, offsetOf(heights, "Missing Java height buffer.", i * 4, 4)); }
                     else { qToBigEndian<quint16>(raw, offsetOf(heights, "Missing Java height buffer.", i * 2, 2)); }
                 }
-                if (old.water != edited.water) {
+                if (!edited.present) { continue; }
+                if (!old.present || old.water != edited.water) {
                     require(edited.water >= offset && edited.water <= ceiling - 1,
                             "An edited water level is outside the Java project's build height.");
                     const int raw = edited.water - offset;
                     if (tall) { qToBigEndian<quint16>(raw, offsetOf(waters, "Missing Java water buffer.", i * 2, 2)); }
                     else { *offsetOf(waters, "Missing Java water buffer.", i, 1) = char(raw); }
                 }
-                if (old.terrain != edited.terrain) {
+                if (!old.present || old.terrain != edited.terrain) {
                     *offsetOf(materials, "Missing Java terrain buffer.", i, 1) = char(JavaTerrainIds[int(edited.terrain)]);
                 }
-                if (old.biome != edited.biome || old.biomeExplicit != edited.biomeExplicit) {
+                const bool storedBiome = i < masks.biomes.size() && quint8(masks.biomes[i]) != 255;
+                if (old.present ? old.biome != edited.biome || old.biomeExplicit != edited.biomeExplicit
+                                : storedBiome || edited.biomeExplicit) {
                     *writableLayer("Biome", masks.biomes, i, 1, TileArea, false) =
-                        char(edited.biomeExplicit || edited.biome != Biome::Plains ? JavaBiomeIds[int(edited.biome)] : 255);
+                        char(edited.biomeExplicit || (old.present && edited.biome != Biome::Plains) ?
+                             JavaBiomeIds[int(edited.biome)] : 255);
                 }
                 const auto patchNibble = [&](const QString &name, quint8 before, quint8 after, QByteArrayView mask) {
                     if (before == after) { return; }
@@ -584,11 +686,14 @@ void writeLegacyCopy(QByteArrayView source, const Project &project, const QStrin
                     const int shift = (i % 2) * 4;
                     *byte = char((quint8(*byte) & ~(15 << shift)) | (after << shift));
                 };
-                patchNibble("Resources", old.resourceLevel, edited.resourceLevel, masks.resources);
-                patchNibble("Caverns", old.cavernLevel, edited.cavernLevel, masks.caverns);
-                patchNibble("Chasms", old.chasmLevel, edited.chasmLevel, masks.chasms);
-                patchNibble("Caves", old.caveLevel, edited.caveLevel, masks.caves);
-                const auto changed = quint8(old.layers ^ edited.layers);
+                patchNibble("Resources", old.present ? old.resourceLevel : nibble(masks.resources, i), edited.resourceLevel, masks.resources);
+                patchNibble("Caverns", old.present ? old.cavernLevel : nibble(masks.caverns, i), edited.cavernLevel, masks.caverns);
+                patchNibble("Chasms", old.present ? old.chasmLevel : nibble(masks.chasms, i), edited.chasmLevel, masks.chasms);
+                patchNibble("Caves", old.present ? old.caveLevel : nibble(masks.caves, i), edited.caveLevel, masks.caves);
+                const auto storedLayers = old.present ? old.layers :
+                    (bit(masks.lava, i) ? quint8(Layer::Lava) : 0) | (bit(masks.frost, i) ? quint8(Layer::Frost) : 0) |
+                    (bit(masks.empty, i) ? quint8(Layer::Void) : 0) | (forest(masks, i) ? quint8(Layer::Trees) : 0);
+                const auto changed = quint8(storedLayers ^ edited.layers);
                 constexpr quint8 supported = quint8(Layer::Lava) | quint8(Layer::Frost) | quint8(Layer::Void) | quint8(Layer::Trees);
                 require((changed & ~supported) == 0, "An edited layer cannot be written to the original Java project yet.");
                 if (changed & quint8(Layer::Lava)) { patchBit("FloodWithLava", masks.lava, i, hasLayer(edited, Layer::Lava)); }
@@ -607,11 +712,16 @@ void writeLegacyCopy(QByteArrayView source, const Project &project, const QStrin
                 }
             }
         }
-        const auto changedInWorld = std::inner_product(world.cells.begin(), world.cells.end(), initial.cells.begin(),
-            qsizetype(0), std::plus{}, [](const Cell &a, const Cell &b) { return a != b; });
-        require(changedColumns == changedInWorld, "The Java project cannot save edits outside existing tiles.");
+        std::vector<QPoint> addedTiles;
+        for (int z = world.bounds.top() >> 7; z <= world.bounds.bottom() >> 7; ++z) {
+            for (int x = world.bounds.left() >> 7; x <= world.bounds.right() >> 7; ++x) {
+                const QRect tile(x * TileSize, z * TileSize, TileSize, TileSize);
+                if (!oldTiles.contains({x, z}) && hasTileData(world, tile)) { addedTiles.push_back({x, z}); }
+            }
+        }
+        if (removedTiles || !addedTiles.empty()) { deferredMaps.push_back({key, &world, std::move(addedTiles)}); }
     }
-    if (!deferred.empty()) {
+    if (!deferred.empty() || !deferredMaps.empty() || !newDimensions.empty()) {
         auto graph = java::read(std::move(data));
         const auto *structuralRoot = findWorld(graph);
         const auto structuralDimensions = findDimensions(*structuralRoot);
@@ -625,7 +735,11 @@ void writeLegacyCopy(QByteArrayView source, const Project &project, const QStrin
             }
             updates.push_back({surface->tiles.at(edit.tileIndex).tile, std::move(edit.layer), edit.bitLayer, std::move(edit.bytes)});
         }
-        patchJavaTileLayers(graph, std::move(updates));
+        std::vector<JavaTileMapEdit> tileMaps;
+        for (auto &edit : deferredMaps) {
+            tileMaps.push_back({structuralDimensions.value(edit.dimension), edit.world, std::move(edit.addedTiles)});
+        }
+        patchJavaProject(graph, *structuralRoot, std::move(updates), tileMaps, newDimensions);
         data = java::write(graph);
     }
     const auto compressed = altered ? nbt::zip(data, true) : QByteArray{};

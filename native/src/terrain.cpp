@@ -1,4 +1,5 @@
 #include "terrain.h"
+#include "legacy_world.h"
 #include "nbt.h"
 #include "perlin_noise.h"
 
@@ -610,18 +611,18 @@ void Document::resizeWorld(QRect bounds) {
     endStroke();
     validateBounds(bounds);
     if (bounds == world_.bounds) { return; }
-    auto next = generate(world_.name, bounds, world_.seed, world_.seaLevel, Landscape::Hills);
-    next.surfaceSettings = world_.surfaceSettings;
-    next.heightMapBase = world_.heightMapBase;
-    next.cavernSettings = world_.cavernSettings;
-    next.chasmSettings = world_.chasmSettings;
-    next.caveSettings = world_.caveSettings;
-    next.ceilingHeight = world_.ceilingHeight;
-    next.flatFactoryHeight = world_.flatFactoryHeight;
-    next.frostSettings = world_.frostSettings;
-    next.overlays = world_.overlays;
-    next.showOverlays = world_.showOverlays;
-    next.edges = world_.edges;
+    auto next = world_;
+    next.bounds = bounds;
+    const auto flat = !legacySource_.isEmpty() && world_.flatFactoryHeight && !world_.bounds.contains(bounds) ?
+        legacyFlatFactoryCell(legacySource_, active_, *world_.flatFactoryHeight, world_.seaLevel) : std::nullopt;
+    if (flat || world_.bounds.contains(bounds)) {
+        next.cells.fill(flat.value_or(Cell{}), qsizetype(bounds.width()) * bounds.height());
+        next.spawn = bounds.center();
+    } else {
+        auto generated = generate(world_.name, bounds, world_.seed, world_.seaLevel, Landscape::Hills);
+        next.cells = std::move(generated.cells);
+        next.spawn = generated.spawn;
+    }
     const QRect overlap = bounds.intersected(world_.bounds);
     for (int z = overlap.top(); z <= overlap.bottom(); ++z) {
         for (int x = overlap.left(); x <= overlap.right(); ++x) { next.at({x, z}) = world_.at({x, z}); }
