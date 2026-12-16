@@ -243,6 +243,50 @@ QByteArray customFilteredBrushSnapshot() {
     return bytes;
 }
 
+QByteArray riverSnapshot() {
+    Document document;
+    auto world = generateUpstreamTerrain("Parity", QRect(-1, 0, 1, 1), -567,
+        {.shape = Shape::Flat, .baseHeight = 68, .beaches = false});
+    for (int z = 0; z < 128; ++z) {
+        for (int x = 0; x < 128; ++x) {
+            auto &cell = world.at({x - 128, z});
+            cell.height = 73 + (x % 13 - z % 11) * 0.125f;
+        }
+    }
+    world.at({-97, 40}).height = 56;
+    world.at({-97, 40}).water = 68;
+    world.at({-44, 85}).height = 49;
+    world.at({-44, 85}).water = 70;
+    world.at({-44, 85}).layers |= quint8(Layer::Lava);
+    world.at({-70, 48}).height = 65;
+    document.replace(world);
+    Brush brush{.tool = Tool::River, .radius = 14};
+    document.beginStroke(brush, {-97, 40}, false);
+    document.moveStroke({-89, 44}, 0.63f);
+    document.tickStroke();
+    document.moveStroke({-80, 48});
+    document.tickStroke();
+    document.endStroke();
+    if (document.world().at({-80, 48}).water != 65) { throw std::runtime_error("A low bank did not lower the river."); }
+    document.history().undo();
+    if (document.world().cells != world.cells) { throw std::runtime_error("Undo did not restore the terrain under the river."); }
+    document.history().redo();
+    brush.shape = BrushShape::LinearSquare;
+    brush.radius = 11;
+    document.beginStroke(brush, {-44, 85}, false);
+    document.moveStroke({-38, 84});
+    document.tickStroke();
+    document.endStroke();
+    document.applyBrush(brush, {-114, 111});
+    if (document.history().count() != 2) { throw std::runtime_error("A river started on dry terrain."); }
+    QByteArray bytes;
+    QDataStream out(&bytes, QIODevice::WriteOnly);
+    for (const auto &cell : document.world().cells) {
+        out << cell.rawHeight() << cell.water << terrainOrdinal(cell.terrain) << quint8(hasLayer(cell, Layer::Lava));
+    }
+    return bytes;
+}
+
 QByteArray sculptSnapshot(bool mountains) {
     auto world = generateUpstreamTerrain("Parity", QRect(-1, 0, 1, 1), -567,
         {.shape = Shape::Flat, .baseHeight = 68, .beaches = false});
@@ -414,6 +458,8 @@ int main(int argc, char **argv) {
           heightBrushSnapshot(3), 4);
     check("fluid-brushes.bin", "5c7ab646e8d5eed75fc058ecd0bf59f5e2fe7d63586198796e8b64ec18e570f0",
           fluidBrushesSnapshot(), 3);
+    check("river-brush.bin", "f50f85fd4230aeb4ce03b55066fd0704739858ccf256000f2db4cea0a0ea2adf",
+          riverSnapshot(), 8);
     check("brush-shapes.bin", "9419b45bd94ebc2e4a9e6e65a04cbdb7f78b78009fd6bc40177065f16b144ca0",
           sculptSnapshot(false), 4);
     check("mountain-pyramids.bin", "b295c3faf2aaaba8e8199a5a9874f5d05cb78ed88387de0aa0fd072a5e240a96",
@@ -427,6 +473,6 @@ int main(int argc, char **argv) {
     check("selected-terrain.bin", "41be802bd3f2df370cd4f6c1fd504465e41bac8ba205c5d3266c539d2a05e119",
           selectionSnapshot(argc > 1 ? QDir(QString::fromLocal8Bit(argv[1])).filePath("selected-terrain.world") : QString()), 5);
     check("copied-selection.bin", "ba140588f850faf36bc055b3cfbee927d6fe1d2cd879760874be5e7c38b66a4f", selectionSnapshot({}, true), 11);
-    if (!failures) { std::cout << "Seven terrain fixtures and eleven brush and selection fixtures match Java byte for byte.\n"; }
+    if (!failures) { std::cout << "Seven terrain fixtures and twelve brush and selection fixtures match Java byte for byte.\n"; }
     return failures ? 1 : 0;
 }

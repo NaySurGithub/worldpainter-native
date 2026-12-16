@@ -22,6 +22,7 @@ import org.pepsoft.worldpainter.operations.Smooth;
 import org.pepsoft.worldpainter.operations.Flatten;
 import org.pepsoft.worldpainter.operations.Sponge;
 import org.pepsoft.worldpainter.operations.Flood;
+import org.pepsoft.worldpainter.operations.RiverPaint;
 import org.pepsoft.worldpainter.operations.Erode;
 import org.pepsoft.worldpainter.operations.RaiseMountain;
 import org.pepsoft.worldpainter.operations.RaisePyramid;
@@ -336,6 +337,46 @@ public final class BrushReference {
                     out.writeBoolean(tile.getBitLayerValue(Frost.INSTANCE, x, z));
                     out.writeByte(tile.getLayerValue(Resources.INSTANCE, x, z));
                     out.writeByte(tile.getLayerValue(Biome.INSTANCE, x, z));
+                }
+            }
+        }
+
+        for (int z = 0; z < 128; z++) {
+            for (int x = 0; x < 128; x++) {
+                tile.setHeight(x, z, 73 + (x % 13 - z % 11) * 0.125f);
+                tile.setWaterLevel(x, z, 62);
+                tile.setBitLayerValue(FloodWithLava.INSTANCE, x, z, false);
+                tile.setTerrain(x, z, Terrain.GRASS);
+            }
+        }
+        tile.setHeight(31, 40, 56);
+        tile.setWaterLevel(31, 40, 68);
+        tile.setHeight(84, 85, 49);
+        tile.setWaterLevel(84, 85, 70);
+        tile.setBitLayerValue(FloodWithLava.INSTANCE, 84, 85, true);
+        tile.setHeight(58, 48, 65);
+        final var river = new RiverPaint(view);
+        final var riverTick = RiverPaint.class.getDeclaredMethod("tick", int.class, int.class, boolean.class,
+                boolean.class, float.class);
+        riverTick.setAccessible(true);
+        river.setBrush(SymmetricBrush.COSINE_CIRCLE.clone());
+        river.setRadius(14);
+        river.setLevel(0.55f);
+        riverTick.invoke(river, -97, 40, false, true, 1.0f);
+        riverTick.invoke(river, -89, 44, false, false, 0.63f);
+        riverTick.invoke(river, -80, 48, false, false, 1.0f);
+        river.setBrush(SymmetricBrush.LINEAR_SQUARE.clone());
+        river.setRadius(11);
+        riverTick.invoke(river, -44, 85, false, true, 1.0f);
+        riverTick.invoke(river, -38, 84, false, false, 1.0f);
+        riverTick.invoke(river, -114, 111, false, true, 1.0f);
+        try (var out = new DataOutputStream(new BufferedOutputStream(Files.newOutputStream(directory.resolve("river-brush.bin"))))) {
+            for (int z = 0; z < 128; z++) {
+                for (int x = 0; x < 128; x++) {
+                    out.writeInt(tile.getRawHeight(x, z));
+                    out.writeShort(tile.getWaterLevel(x, z));
+                    out.writeByte(tile.getTerrain(x, z).ordinal());
+                    out.writeBoolean(tile.getBitLayerValue(FloodWithLava.INSTANCE, x, z));
                 }
             }
         }

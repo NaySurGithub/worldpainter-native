@@ -103,6 +103,7 @@ QIcon toolIcon(Tool tool) {
             path({{3, 12}, {11, 16}, {19, 12}}); path({{3, 16}, {11, 20}, {19, 16}}); break;
         case Tool::Flood: path({{3, 15}, {7, 13}, {11, 15}, {15, 13}, {19, 15}});
             path({{3, 19}, {7, 17}, {11, 19}, {15, 17}, {19, 19}}); path({{11, 4}, {11, 10}}); break;
+        case Tool::River: path({{5, 3}, {13, 7}, {11, 12}, {18, 19}}); path({{12, 3}, {18, 7}, {16, 11}, {20, 15}}); break;
         case Tool::Drain: path({{5, 5}, {17, 5}, {13, 11}, {13, 16}, {9, 18}, {9, 11}, {5, 5}}); break;
         case Tool::Pick: path({{6, 13}, {13, 6}, {16, 9}, {9, 16}, {5, 17}, {6, 13}});
             path({{11, 5}, {17, 11}}); painter.drawPoint(QPointF(4, 19)); break;
@@ -375,6 +376,7 @@ QWidget *Editor::buildTools() {
     add(Tool::Biome, "");
     add(Tool::Layer, "L");
     add(Tool::Flood, "W");
+    add(Tool::River, "R");
     add(Tool::Drain, "D");
     layout->addSpacing(9);
     layout->addWidget(label("MAP", "Eyebrow"));
@@ -651,7 +653,8 @@ void Editor::selectTool(Tool tool) {
         "Dry up water and lava. Secondary click restores the default water level.",
         "Pick a material from the map.", "Choose where players enter the world.", "Drag the map to move around.",
         "Grow a four-sided sandstone pyramid.", "Grow a sandstone pyramid rotated 45 degrees.",
-        "Paint the selection. Secondary click removes columns from it."};
+        "Paint the selection. Secondary click removes columns from it.",
+        "Start in water or lava and drag to carve a channel at that depth."};
     canvas_->endSelectionCopy();
     canvas_->endTextPlacement();
     canvas_->setTool(tool);

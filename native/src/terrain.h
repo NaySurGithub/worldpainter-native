@@ -41,7 +41,7 @@ enum class Layer : quint16 {
     Trees = 1, Snow = 2, Frost = 4, Sand = 8, Void = 16, Lava = 32, Resources = 64, Caverns = 128, Chasms = 256, Caves = 512,
     ReadOnly = 1024, Annotations = 2048
 };
-enum class Tool { Raise, Lower, Smooth, Flatten, Ridge, Erode, Paint, Biome, Layer, Flood, Drain, Pick, Spawn, Pan, Pyramid, RotatedPyramid, Select };
+enum class Tool { Raise, Lower, Smooth, Flatten, Ridge, Erode, Paint, Biome, Layer, Flood, Drain, Pick, Spawn, Pan, Pyramid, RotatedPyramid, Select, River };
 enum class BrushShape {
     Soft, Hard, Square, LinearCircle, LinearSquare, SineSquare, PlateauCircle, PlateauSquare,
     SpikeCircle, SpikeSquare, DomeCircle, DomeSquare, Count
@@ -434,6 +434,7 @@ private:
     QSet<QPoint> missingSelectionTiles(QRect selection, QPoint offset) const;
     float filterStrength(QPoint point, float strength) const;
     void flood(QPoint point);
+    void paintRiver(QPoint point);
     void erode(QPoint point);
     void raisePyramid(QPoint point, bool rotated);
     void changeCell(QPoint point, const Cell &next, QRect &dirty);
@@ -452,6 +453,9 @@ private:
     QPointF lastStamp_;
     QRect strokeBounds_;
     float flattenHeight_ = 64;
+    float riverDepth_ = -1;
+    qint16 riverLevel_ = 0;
+    bool riverLava_ = false;
     float pressure_ = 1;
     JavaRandom erosionRandom_{0};
     QByteArray legacySource_;

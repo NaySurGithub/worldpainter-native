@@ -173,7 +173,7 @@ quint8 Cell::* intensityField(Layer layer) {
 bool usesTimedBrush(Tool tool) {
     return tool == Tool::Raise || tool == Tool::Lower || tool == Tool::Smooth || tool == Tool::Flatten ||
         tool == Tool::Drain || tool == Tool::Erode || tool == Tool::Ridge || tool == Tool::Pyramid ||
-        tool == Tool::RotatedPyramid || tool == Tool::Select;
+        tool == Tool::RotatedPyramid || tool == Tool::Select || tool == Tool::River;
 }
 
 bool isSquareBrush(BrushShape shape) {
@@ -189,7 +189,7 @@ const char *name(BrushShape shape) {
 
 const char *name(Tool tool) {
     static constexpr const char *labels[]{"Raise", "Lower", "Smooth", "Flatten", "Mountain", "Erode", "Material",
-        "Biome", "Layer", "Flood", "Drain", "Sample", "Set spawn", "Pan", "Pyramid", "Rotated pyramid", "Selection"};
+        "Biome", "Layer", "Flood", "Drain", "Sample", "Set spawn", "Pan", "Pyramid", "Rotated pyramid", "Selection", "River"};
     return label(tool, labels);
 }
 const char *name(Terrain terrain) {
@@ -714,6 +714,13 @@ void Document::beginStroke(const Brush &brush, QPointF point, bool inverted, flo
     stroking_ = true;
     inverted_ = inverted;
     strokeBounds_ = {};
+    if (brush_.tool == Tool::River) {
+        const auto &source = std::as_const(world_).at(column);
+        riverLevel_ = source.water;
+        riverLava_ = hasLayer(source, Layer::Lava);
+        const float strength = filterStrength(column, 1);
+        riverDepth_ = strength > 0 ? (source.water - source.height) / strength : -1;
+    }
     if (brush_.tool == Tool::Flood) {
         flood(column);
         endStroke();
@@ -1422,6 +1429,64 @@ void Document::flood(QPoint point) {
     }
 }
 
+void Document::paintRiver(QPoint center) {
+    if (riverDepth_ < 0) { return; }
+    const int radius = brush_.radius;
+    const auto area = QRect(center - QPoint(radius, radius), QSize(radius * 2 + 1, radius * 2 + 1))
+        .intersected(world_.bounds);
+    const auto strengthAt = [&](QPoint column) {
+        const auto delta = column - center;
+        return filterStrength(column, radialStrength(brush_.shape, delta.x(), delta.y(), radius));
+    };
+    constexpr float floodThreshold = 0.25f;
+    constexpr std::array neighbors{QPoint(-1, 0), QPoint(0, -1), QPoint(1, 0), QPoint(0, 1)};
+    for (int x = area.left(); x <= area.right(); ++x) {
+        for (int z = area.top(); z <= area.bottom(); ++z) {
+            const QPoint point(x, z);
+            if (!world_.contains(point) || strengthAt(point) > floodThreshold) { continue; }
+            const auto &cell = std::as_const(world_).at(point);
+            const int height = blockHeight(cell);
+            if (cell.water < height && height < riverLevel_ &&
+                std::any_of(neighbors.cbegin(), neighbors.cend(), [&](QPoint delta) {
+                    return strengthAt(point + delta) > floodThreshold;
+                })) {
+                riverLevel_ = qint16(height);
+            }
+        }
+    }
+
+    QRect dirty;
+    for (int x = area.left(); x <= area.right(); ++x) {
+        for (int z = area.top(); z <= area.bottom(); ++z) {
+            const QPoint point(x, z);
+            const float strength = strengthAt(point);
+            if (!(strength > 0)) { continue; }
+            auto cell = std::as_const(world_).at(point);
+            const bool flooded = strength > floodThreshold;
+            constexpr double twoPi = 2 * std::numbers::pi;
+            constexpr double halfPi = std::numbers::pi / 2;
+            const float maximumHeight = flooded ? riverLevel_ - strength / 0.75f * riverDepth_
+                : riverLevel_ + float(std::tan(-strength * twoPi + halfPi) / twoPi);
+            if (cell.height > maximumHeight) {
+                const int minimum = world_.heightMapBase;
+                const int raw = int((std::max(float(minimum), maximumHeight) - minimum) * 256);
+                cell.setRawHeight(raw + (minimum - MinY) * 256);
+            }
+            if (flooded) {
+                cell.water = riverLevel_;
+                if (riverLava_) { cell.layers |= quint8(Layer::Lava); }
+                else { cell.layers &= ~quint8(Layer::Lava); }
+            }
+            if (!riverLava_ && (flooded || (maximumHeight - riverLevel_) < 2)) { cell.terrain = Terrain::Beach; }
+            changeCell(point, cell, dirty);
+        }
+    }
+    if (!dirty.isEmpty()) {
+        strokeBounds_ |= dirty;
+        emit changed(dirty);
+    }
+}
+
 void Document::erode(QPoint center) {
     const int radius = brush_.radius;
     const float level = brush_.strength / 100.0f;
@@ -1518,6 +1583,7 @@ void Document::raisePyramid(QPoint center, bool rotated) {
 }
 
 void Document::applyStamp(QPointF point) {
+    if (brush_.tool == Tool::River) { paintRiver(point.toPoint()); return; }
     if (brush_.tool == Tool::Erode) { erode(point.toPoint()); return; }
     if (brush_.tool == Tool::Pyramid || brush_.tool == Tool::RotatedPyramid) {
         raisePyramid(point.toPoint(), brush_.tool == Tool::RotatedPyramid);
@@ -1672,6 +1738,7 @@ void Document::applyStamp(QPointF point) {
                     } else { next.water = MinY; }
                     break;
                 case Tool::Select:
+                case Tool::River:
                 case Tool::Erode:
                 case Tool::Flood:
                 case Tool::Pick:
