@@ -25,6 +25,7 @@ for i in $(seq "$RUNS"); do
   echo "java opensave large: $(J opensave "$OUT/large.world" "$OUT/java-copy.world")"
 done
 # Peak memory of one large export, in bytes (exec keeps it one process).
+# Java runs single-threaded for byte comparisons only (see README); timings use its default thread count.
 rss() { /usr/bin/time -l sh -c 'exec "$@" >/dev/null 2>&1' sh "$@" 2>&1 | awk '/maximum resident/ {print $1}'; }
 echo "native peak rss large: $(rss build/wp_bench export "$OUT/large.world" "$OUT/native-large" full)"
 echo "java peak rss large: $(rss "$JAVA" -Djava.awt.headless=true -Duser.home="$OUT/home" -cp "$WP_JAVA_DIR/lib/*" bench/BenchReference.java export "$OUT/large.world" "$OUT/java-large" full)"

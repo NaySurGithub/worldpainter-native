@@ -41,3 +41,8 @@ inside a chunk).
 
 `wp_bench verify <world> <digests>` runs the parity export and checks each file against a `shasum -a 256` listing; the
 `bench_parity` test does this for `tests/fixtures/bench-512.world`.
+
+## Profiling
+
+`WP_PROFILE=1 build/wp_bench export ...` prints the time spent in each export stage (rendering, caves, layers,
+post-processing, fluids, writing, fixups).
