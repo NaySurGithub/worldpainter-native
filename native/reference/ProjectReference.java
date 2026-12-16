@@ -128,6 +128,18 @@ public final class ProjectReference {
                 world.getDimension(Dimension.Anchor.NORMAL_DETAIL).setLayerSettings(Resources.INSTANCE, null);
                 write(args[1], world, null);
             }
+            case "layers" -> {
+                final var world = flatWorld("Created in C++ 🌍");
+                final var surface = world.getDimension(Dimension.Anchor.NORMAL_DETAIL);
+                surface.setLayerSettings(Resources.INSTANCE, null);
+                final var tile = surface.getTile(0, 0);
+                tile.setBitLayerValue(Frost.INSTANCE, 22, 38, true);
+                tile.setBitLayerValue(FloodWithLava.INSTANCE, 9, 61, true);
+                tile.setLayerValue(Resources.INSTANCE, 119, 87, 11);
+                tile.setLayerValue(DeciduousForest.INSTANCE, 19, 52, 15);
+                tile.setLayerValue(Biome.INSTANCE, 64, 64, 37);
+                write(args[1], world, null);
+            }
             case "read" -> {
                 final var io = new WorldIO();
                 io.load(new FileInputStream(args[1]));

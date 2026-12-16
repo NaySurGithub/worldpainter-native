@@ -52,6 +52,46 @@ std::optional<quint32> keyHash(const Object &object) {
     return std::nullopt;
 }
 
+void setHashMap(Object &value, Entries entries) {
+    const auto count = quint32(entries.size());
+    quint32 capacity = std::max(16u, std::bit_ceil((count * 4 + 2) / 3));
+    if (!value.annotations.empty() && value.annotations.front().block.size() == 8) {
+        capacity = std::max(capacity, qFromBigEndian<quint32>(value.annotations.front().block.constData()));
+    }
+    if (count) { value.scalars["threshold"] = capacity * 3 / 4; }
+    const auto hash = [](const Object *key) -> std::optional<quint32> { return key ? keyHash(*key) : std::optional<quint32>(0); };
+    if (std::all_of(entries.begin(), entries.end(), [&](const auto &entry) { return hash(entry.first).has_value(); })) {
+        const auto bucket = [capacity, &hash](const Object *key) {
+            const auto code = hash(key).value();
+            return (code ^ (code >> 16)) & (capacity - 1);
+        };
+        std::stable_sort(entries.begin(), entries.end(), [&](const auto &left, const auto &right) {
+            return bucket(left.first) < bucket(right.first);
+        });
+    }
+    QByteArray header(8, Qt::Uninitialized);
+    qToBigEndian(capacity, header.data());
+    qToBigEndian(count, header.data() + 4);
+    value.annotations = {{.block = std::move(header)}};
+    value.children.clear();
+    for (const auto &[key, item] : entries) {
+        value.annotations.push_back({.object = key});
+        value.annotations.push_back({.object = item});
+        value.children.push_back(key);
+        value.children.push_back(item);
+    }
+}
+
+QByteArray projectSchema() {
+    static const auto schema = [] {
+        initJavaProjectResource();
+        QFile file(":/worldpainter/java-project-schema.gz");
+        if (!file.open(QIODevice::ReadOnly)) { throw std::runtime_error("The Java project schema is unavailable."); }
+        return nbt::unzip(file.readAll(), 4 * 1024 * 1024);
+    }();
+    return schema;
+}
+
 struct TileMask {
     explicit TileMask(int bitCount) : words(bitCount / 64) {}
     void set(int bit) { words[bit / 64] |= 1ULL << (bit % 64); used = true; }
@@ -156,26 +196,7 @@ private:
 
     Object &hashMap(const Object &prototype, Entries entries) {
         auto &value = clone(prototype);
-        const auto count = quint32(entries.size());
-        const auto capacity = std::max(16u, std::bit_ceil((count * 4 + 2) / 3));
-        value.scalars["threshold"] = count ? capacity * 3 / 4 : prototype.number("threshold");
-        if (std::all_of(entries.begin(), entries.end(), [](const auto &entry) { return keyHash(*entry.first).has_value(); })) {
-            const auto bucket = [capacity](const Object *key) {
-                const auto hash = keyHash(*key).value();
-                return (hash ^ (hash >> 16)) & (capacity - 1);
-            };
-            std::stable_sort(entries.begin(), entries.end(), [&](const auto &left, const auto &right) {
-                return bucket(left.first) < bucket(right.first);
-            });
-        }
-        QByteArray header(8, Qt::Uninitialized);
-        qToBigEndian(capacity, header.data());
-        qToBigEndian(count, header.data() + 4);
-        value.annotations = {{.block = std::move(header)}};
-        for (const auto &[key, item] : entries) {
-            value.annotations.push_back({.object = key});
-            value.annotations.push_back({.object = item});
-        }
+        setHashMap(value, std::move(entries));
         return value;
     }
 
@@ -499,20 +520,144 @@ private:
     const Object *tallTile_ = nullptr;
 };
 
+bool sameDescriptor(const Object &left, const Object &right) {
+    if (left.serialVersion != right.serialVersion || left.flags != right.flags || left.definitions.size() != right.definitions.size()) {
+        return false;
+    }
+    for (std::size_t i = 0; i < left.definitions.size(); ++i) {
+        const auto &a = left.definitions[i], &b = right.definitions[i];
+        if (a.type != b.type || a.name != b.name || (a.signature && (!b.signature || a.signature->text != b.signature->text))) {
+            return false;
+        }
+    }
+    return true;
+}
+
+class TileLayerWriter {
+public:
+    explicit TileLayerWriter(java::Stream &target) : target_(target), schema_(java::read(projectSchema())) {
+        for (const auto &value : target_.objects) {
+            if (value->kind == Object::Kind::Descriptor) {
+                descriptors_.emplace(value->text, value.get());
+                for (const auto &definition : value->definitions) {
+                    if (definition.signature) { signatures_.try_emplace(definition.signature->text, definition.signature); }
+                }
+            }
+            if (value->kind == Object::Kind::Instance &&
+                value->descriptor->text.startsWith("org.pepsoft.worldpainter.layers.")) {
+                existingLayers_.try_emplace(value->descriptor->text.section('.', -1), value.get());
+            }
+        }
+    }
+
+    void put(JavaTileLayerBuffer buffer) {
+        auto &map = edit(field(*buffer.tile, buffer.bitLayer ? "bitLayerData" : "layerData"));
+        if (!map.is("java.util.HashMap") || map.children.size() % 2 != 0) {
+            throw std::runtime_error("This Java tile uses an unsupported layer map.");
+        }
+        Entries entries;
+        for (std::size_t i = 0; i < map.children.size(); i += 2) {
+            const auto *key = map.children[i];
+            const auto *value = map.children[i + 1];
+            if (key && key->descriptor && key->descriptor->text.section('.', -1) == buffer.layer) {
+                if (!value) { continue; }
+                auto &array = edit(buffer.bitLayer ? field(*value, "bits") : *value);
+                array.arrayBytes = std::move(buffer.bytes);
+                return;
+            }
+            entries.emplace_back(key, value);
+        }
+        const auto &key = layer(buffer.layer);
+        auto &array = target_.create(Object::Kind::Array);
+        array.arrayBytes = std::move(buffer.bytes);
+        if (buffer.bitLayer) {
+            const auto &prototype = namedEntry(*schema_.roots.at(2), "bitBuffer");
+            auto &bitset = target_.create(Object::Kind::Instance);
+            bitset.descriptor = transplant(prototype.descriptor);
+            array.descriptor = transplant(field(prototype, "bits").descriptor);
+            bitset.fields["bits"] = &array;
+            entries.emplace_back(&key, &bitset);
+        } else {
+            array.descriptor = field(*buffer.tile, "terrain").descriptor;
+            entries.emplace_back(&key, &array);
+        }
+        setHashMap(map, std::move(entries));
+    }
+
+private:
+    static Object &edit(const Object &object) { return const_cast<Object &>(object); }
+
+    const Object &layer(const QString &name) {
+        if (const auto entry = existingLayers_.find(name); entry != existingLayers_.end()) { return *entry->second; }
+        for (const auto *key : namedEntry(*schema_.roots.at(2), "layerKeys").children) {
+            if (key->descriptor->text.section('.', -1) == name) {
+                const auto *object = transplant(key);
+                existingLayers_.emplace(name, object);
+                return *object;
+            }
+        }
+        throw std::runtime_error(QStringLiteral("The Java writer has no layer definition for %1.").arg(name).toStdString());
+    }
+
+    const Object *transplant(const Object *value) {
+        if (!value) { return nullptr; }
+        if (const auto entry = transplanted_.find(value); entry != transplanted_.end()) { return entry->second; }
+        if (value->kind == Object::Kind::Descriptor) {
+            const auto [first, last] = descriptors_.equal_range(value->text);
+            for (auto it = first; it != last; ++it) {
+                if (sameDescriptor(*value, *it->second)) {
+                    transplanted_.emplace(value, it->second);
+                    return it->second;
+                }
+            }
+        }
+        auto &copy = target_.create(value->kind);
+        copy = *value;
+        transplanted_.emplace(value, &copy);
+        if (copy.kind == Object::Kind::Descriptor) { descriptors_.emplace(copy.text, &copy); }
+        if (copy.kind == Object::Kind::Array && !copy.data.isEmpty()) { copy.arrayBytes = copy.data.toByteArray(); }
+        copy.descriptor = transplant(copy.descriptor);
+        copy.enumName = transplant(copy.enumName);
+        for (auto &definition : copy.definitions) {
+            if (!definition.signature) { continue; }
+            const auto signature = signatures_.find(definition.signature->text);
+            if (signature == signatures_.end()) {
+                definition.signature = transplant(definition.signature);
+                signatures_.emplace(definition.signature->text, definition.signature);
+            } else {
+                definition.signature = signature->second;
+            }
+        }
+        for (auto &field : copy.fields) { field.second = transplant(field.second); }
+        for (auto &child : copy.children) { child = transplant(child); }
+        for (auto &annotation : copy.annotations) { annotation.object = transplant(annotation.object); }
+        if (!copy.shadowFields.empty() || !copy.shadowScalars.empty()) {
+            throw std::runtime_error("An imported Java layer definition contains unexpected inherited fields.");
+        }
+        return &copy;
+    }
+
+    java::Stream &target_;
+    java::Stream schema_;
+    std::map<QString, const Object *> existingLayers_;
+    std::multimap<QString, const Object *> descriptors_;
+    std::map<QString, const Object *> signatures_;
+    std::map<const Object *, const Object *> transplanted_;
+};
+
 } // namespace
 
 void writeJavaProject(const Project &project, const QString &path, std::optional<qint64> clockMillis) {
-    static const auto schema = [] {
-        initJavaProjectResource();
-        QFile file(":/worldpainter/java-project-schema.gz");
-        if (!file.open(QIODevice::ReadOnly)) { throw std::runtime_error("The Java project schema is unavailable."); }
-        return nbt::unzip(file.readAll(), 4 * 1024 * 1024);
-    }();
-    const auto bytes = nbt::zip(ProjectWriter(schema, clockMillis.value_or(QDateTime::currentMSecsSinceEpoch())).write(project), true);
+    const auto bytes = nbt::zip(ProjectWriter(projectSchema(), clockMillis.value_or(QDateTime::currentMSecsSinceEpoch())).write(project), true);
     QSaveFile file(path);
     if (!file.open(QIODevice::WriteOnly) || file.write(bytes) != bytes.size() || !file.commit()) {
         throw std::runtime_error(file.errorString().toStdString());
     }
+}
+
+void patchJavaTileLayers(java::Stream &graph, std::vector<JavaTileLayerBuffer> buffers) {
+    TileLayerWriter writer(graph);
+    for (auto &buffer : buffers) { writer.put(std::move(buffer)); }
 }
 
 } // namespace wp

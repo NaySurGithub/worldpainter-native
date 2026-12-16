@@ -96,6 +96,21 @@ void checkComplexJavaProject(const QString &path) {
         reopened.dimensions.value(DimensionKey{.inverted = true}).ceilingHeight == 257,
         "New Java project retains Nether materials and inverted dimension settings");
 }
+
+void addJavaProjectLayers(const QString &source, const QString &path) {
+    using namespace wp;
+    const auto imported = readLegacyWorld(source);
+    auto world = imported.world;
+    world.at({22, 38}).layers |= quint8(Layer::Frost);
+    world.at({9, 61}).layers |= quint8(Layer::Lava);
+    world.at({119, 87}).resourceLevel = 11;
+    world.at({19, 52}).layers |= quint8(Layer::Trees);
+    world.at({64, 64}).biome = Biome::Badlands;
+    world.at({64, 64}).biomeExplicit = true;
+    writeLegacyCopy(imported.sourceBytes, world, path);
+    const auto reopened = readLegacyWorld(path);
+    require(reopened.world.cells == world.cells, "Edited Java project gained bit, nibble and biome layer buffers");
+}
 }
 
 int main(int argc, char **argv) {
@@ -103,6 +118,16 @@ int main(int argc, char **argv) {
     try {
         using namespace wp;
         const auto arguments = app.arguments();
+        if (arguments.size() >= 4 && arguments[1] == "--add-java-layers") {
+            addJavaProjectLayers(arguments[2], arguments[3]);
+            if (arguments.size() == 5) {
+                QFile created(arguments[3]), reference(arguments[4]);
+                require(created.open(QIODevice::ReadOnly) && reference.open(QIODevice::ReadOnly),
+                        "Could not read the edited and Java reference projects");
+                require(created.readAll() == reference.readAll(), "Java layer edit bytes differ from the reference");
+            }
+            return 0;
+        }
         if (arguments.size() == 3 && arguments[1] == "--create-complex-world") {
             checkComplexJavaProject(arguments[2]);
             return 0;
@@ -360,6 +385,12 @@ int main(int argc, char **argv) {
                 QCryptographicHash::hash(exactProject.readAll(), QCryptographicHash::Sha256).toHex() ==
                     "daabca86048a96ededc70fab371292295c468cd7bc20f1ef7bb37f3502481a18",
                 "New flat Java project matches the complete Java reference file");
+        QFile paintedProject(dir.filePath("with-new-layers.world"));
+        addJavaProjectLayers(exactProject.fileName(), paintedProject.fileName());
+        require(paintedProject.open(QIODevice::ReadOnly) &&
+                QCryptographicHash::hash(paintedProject.readAll(), QCryptographicHash::Sha256).toHex() ==
+                    "29fa51b2b4c3b1d8df5b7987400882c434d518c798d9a50c6d78036bc636a3d3",
+                "Java project with added layers matches the complete Java reference file");
         if (argc > 2) { exportAnvil(world, QString::fromLocal8Bit(argv[2])); }
         std::cout << "Terrain editing, file workflows, and Java project imports passed.\n";
     } catch (const std::exception &error) {

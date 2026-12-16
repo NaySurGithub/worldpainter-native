@@ -23,7 +23,7 @@ On Linux or Windows, use the same CMake configure and build steps with `CMAKE_PR
 - **Brush filters** restrict edits by elevation, slope, material, biome, or layer. Elevation filters can fade gradually across their limits.
 - Use the **Selection** brush to mark terrain and secondary click to remove it. Brush filters can keep edits inside or outside the mark. **Selection → Copy selection** lets you choose which terrain data to copy and place it with a click. Selection edits and copies support undo and native project saves.
 - **View → Reference images** places local images over the map with per-image scale, opacity, visibility, and world coordinates. Native projects store those settings and keep the original image files as references. Imported Java projects retain their existing placement settings.
-- Open or drop `.wpnative` and gzip `.world` projects into the editor. Java project import opens supported dimensions and converts materials and layers outside the current editor palette. Native saves of imported projects embed the original Java file. **Save Java WorldPainter copy** remains available after reopening the native project and writes edits that fit existing Java tile arrays. Some newly painted layers and added or removed tiles still require a native save.
+- Open or drop `.wpnative` and gzip `.world` projects into the editor. Java project import opens supported dimensions and converts materials and layers outside the current editor palette. Native saves of imported projects embed the original Java file. **Save Java WorldPainter copy** remains available after reopening the native project and preserves the source's serialized data while applying supported terrain and layer edits, including layers newly painted on an existing tile. Added or removed tiles still require a native save.
 - **Save as Java WorldPainter project** creates a `.world` from a new native project, including its tiles, dimensions, and supported layer settings. The native writer uses the bundled WorldPainter 2.27.1 class schema and runs without Java.
 - Import height maps with explicit sample and elevation ranges, an X/Z offset, and an optional void threshold. TIFF import includes 32-bit integer samples and floating-point elevations. **Export height map** offers whole-block or 1/256-block WorldPainter samples in PNG or TIFF, including 32-bit TIFF for taller worlds. It also offers a 16-bit PNG scaled across the full Overworld elevation range of −64 to 319.
 - Switch dimensions in the header. **Edit → Add dimension** creates a Nether, End, Master, or ceiling. Set the roof altitude when creating a ceiling. Minecraft export inverts the ceiling into the corresponding playable dimension and uses the 16× Master terrain where detail terrain is absent. Save the whole project in one `.wpnative` file.
@@ -130,6 +130,9 @@ native/build/height_map_parity "$ref/heightmaps"
 java -Djava.awt.headless=true -Duser.home="$ref" -cp '/path/to/worldpainter/lib/*' \
   native/reference/ProjectReference.java flat "$ref/reference.world"
 native/build/worldpainter_checks --create-reference-world "$ref/native.world" "$ref/reference.world"
+java -Djava.awt.headless=true -Duser.home="$ref" -cp '/path/to/worldpainter/lib/*' \
+  native/reference/ProjectReference.java layers "$ref/reference-layers.world"
+native/build/worldpainter_checks --add-java-layers "$ref/reference.world" "$ref/native-layers.world" "$ref/reference-layers.world"
 native/build/worldpainter_checks --create-complex-world "$ref/multidimensional.world"
 java -Djava.awt.headless=true -Duser.home="$ref" -cp '/path/to/worldpainter/lib/*' \
   native/reference/ProjectReference.java read "$ref/multidimensional.world" complex
