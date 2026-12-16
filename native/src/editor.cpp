@@ -431,8 +431,14 @@ QWidget *Editor::buildInspector() {
         if (i < 0) { return; }
         const auto item = layers_->itemData(i);
         auto &brush = canvas_->brush();
-        if (item.metaType().id() == QMetaType::QString) { brush.groundCover = item.toString(); }
-        else { brush.groundCover.clear(); brush.layer = Layer(item.toInt()); }
+        brush.groundCover.clear();
+        brush.undergroundPockets.clear();
+        if (item.metaType().id() == QMetaType::QString) {
+            if (layers_->itemData(i, Qt::UserRole + 1).toBool()) { brush.undergroundPockets = item.toString(); }
+            else { brush.groundCover = item.toString(); }
+        } else {
+            brush.layer = Layer(item.toInt());
+        }
     });
     auto *layerPanel = new QWidget;
     auto *layerLayout = new QVBoxLayout(layerPanel);
@@ -656,8 +662,22 @@ void Editor::updateDocumentLabels() {
         for (auto it = world.groundCover.cbegin(); it != world.groundCover.cend(); ++it) {
             layers_->addItem(swatch(QColor::fromRgb(it->settings.color)), it->settings.name, it.key());
         }
-        const int custom = brush.groundCover.isEmpty() ? -1 : layers_->findData(brush.groundCover);
-        if (custom < 0) { brush.groundCover.clear(); }
+        for (auto it = world.undergroundPockets.cbegin(); it != world.undergroundPockets.cend(); ++it) {
+            layers_->addItem(swatch(QColor::fromRgb(it->color)), it->name, it.key());
+            layers_->setItemData(layers_->count() - 1, true, Qt::UserRole + 1);
+        }
+        int custom = -1;
+        if (!brush.undergroundPockets.isEmpty()) {
+            for (int i = 0; i < layers_->count(); ++i) {
+                if (layers_->itemData(i, Qt::UserRole + 1).toBool() && layers_->itemData(i).toString() == brush.undergroundPockets) {
+                    custom = i;
+                    break;
+                }
+            }
+        } else if (world.groundCover.contains(brush.groundCover)) {
+            custom = layers_->findData(brush.groundCover);
+        }
+        if (custom < 0) { brush.groundCover.clear(); brush.undergroundPockets.clear(); }
         layers_->setCurrentIndex(custom >= 0 ? custom : layers_->findData(int(brush.layer)));
     }
     const bool spawnEditable = document_.activeDimension() == Overworld;

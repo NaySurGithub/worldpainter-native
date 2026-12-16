@@ -263,6 +263,65 @@ QMap<QString, GroundCoverLayer> decodeGroundCover(QByteArrayView bytes, qsizetyp
     return layers;
 }
 
+bool validUndergroundPockets(const UndergroundPockets &pockets) {
+    return pockets.name.size() <= 4096 && pockets.palette.size() <= 4096 && pockets.minimum <= pockets.maximum &&
+        pockets.frequency >= 1 && pockets.frequency <= 1000 && pockets.scale >= 0 && std::isfinite(pockets.opacity) &&
+        pockets.opacity >= 0 && pockets.opacity <= 1 &&
+        (pockets.material ? validCustomTerrain(*pockets.material) : pockets.terrain && *pockets.terrain < Terrain::Count);
+}
+
+QByteArray encodeUndergroundPockets(const QMap<QString, UndergroundPockets> &layers, qsizetype columns) {
+    QJsonArray array;
+    for (auto it = layers.cbegin(); it != layers.cend(); ++it) {
+        const auto &layer = it.value();
+        check(!it.key().isEmpty() && it.key().size() <= 4096 && validUndergroundPockets(layer) &&
+              (layer.painted.isEmpty() || layer.painted.size() == (columns + 1) / 2));
+        QJsonObject entry{{"id", it.key()}, {"name", layer.name}, {"priority", layer.priority},
+            {"color", QString::number(layer.color, 16)}, {"opacity", double(layer.opacity)}, {"frequency", layer.frequency},
+            {"minimum", layer.minimum}, {"maximum", layer.maximum}, {"scale", layer.scale}, {"hidden", layer.hidden},
+            {"export", layer.exportLayer}, {"discrete", layer.discrete}};
+        if (!layer.palette.isNull()) { entry["palette"] = layer.palette; }
+        if (layer.exportIndex) { entry["index"] = *layer.exportIndex; }
+        if (layer.material) { entry["material"] = terrainJson(*layer.material); }
+        if (layer.terrain) { entry["terrain"] = int(*layer.terrain); }
+        if (!layer.painted.isEmpty()) { entry["painted"] = QString::fromLatin1(nbt::zip(layer.painted, false).toBase64()); }
+        array.append(entry);
+    }
+    return QJsonDocument(array).toJson(QJsonDocument::Compact);
+}
+
+QMap<QString, UndergroundPockets> decodeUndergroundPockets(QByteArrayView bytes, qsizetype columns) {
+    const auto document = QJsonDocument::fromJson(bytes.toByteArray());
+    check(document.isArray() && document.array().size() <= 1024);
+    QMap<QString, UndergroundPockets> layers;
+    for (const auto object : document.array()) {
+        const auto entry = object.toObject();
+        const auto id = entry["id"].toString();
+        check(!id.isEmpty() && id.size() <= 4096 && !layers.contains(id));
+        UndergroundPockets layer{.name = entry["name"].toString(), .palette = entry["palette"].toString(),
+            .priority = entry["priority"].toInt(15), .color = entry["color"].toString().toUInt(nullptr, 16),
+            .opacity = float(entry["opacity"].toDouble(1)), .frequency = entry["frequency"].toInt(),
+            .minimum = entry["minimum"].toInt(), .maximum = entry["maximum"].toInt(), .scale = entry["scale"].toInt(-1),
+            .hidden = entry["hidden"].toBool(), .exportLayer = entry["export"].toBool(true), .discrete = entry["discrete"].toBool()};
+        if (entry.contains("index")) { layer.exportIndex = entry["index"].toInt(); }
+        if (entry.contains("material")) { layer.material = terrainFromJson(entry["material"].toObject()); }
+        if (entry.contains("terrain")) {
+            const int index = entry["terrain"].toInt(-1);
+            check(index >= 0 && index < int(Terrain::Count));
+            layer.terrain = Terrain(index);
+        }
+        if (entry.contains("painted")) {
+            const auto buffer = QByteArray::fromBase64(entry["painted"].toString().toLatin1(), QByteArray::AbortOnBase64DecodingErrors);
+            check(!buffer.isEmpty());
+            layer.painted = nbt::unzip(buffer, (columns + 1) / 2);
+            check(layer.painted.size() == (columns + 1) / 2);
+        }
+        check(validUndergroundPockets(layer));
+        layers.insert(id, std::move(layer));
+    }
+    return layers;
+}
+
 TerrainMaterial legacyTerrainMaterial(int blockType, int data) {
     const auto &materials = legacyMaterials();
     const auto it = materials.constFind(blockType * 16 + data);

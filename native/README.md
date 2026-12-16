@@ -31,6 +31,7 @@ On Linux or Windows, use the same CMake configure and build steps with `CMAKE_PR
 - **File → Export Overworld tiles** exports a rectangle of 128-block tiles. If the original spawn is outside the selection, the save uses the selected area's center or the nearest available terrain.
 - **Edit → Dimension border** configures finite or endless water, lava, void, and barrier borders, plus bedrock or barrier walls and roofs. Selected-tile export skips finite borders and outer walls. Native projects store these settings, and Java imports retain them.
 - **Generate underground resources** uses resource layer intensity, vertical ranges, and per-material placement settings from an imported Java project. Paint the Resources layer to change local intensity.
+- Imported Underground Pockets appear by name in the **Layer** brush. Paint or erase their intensity, save the changes in a native workspace or Java copy, and enable **Generate underground resources** to include the deposits in Minecraft export.
 - **Project materials** exports the dimension's stored subsurface, including WorldPainter's Stone Mix with granite, diorite, andesite, tuff, and oriented deepslate.
 - **Edit → Custom terrain** creates, edits, duplicates, and removes material mixes. The material picker shows each mix by name. Both `.wpnative` and Java `.world` saves carry the definitions, including block states, weights, noise, and layer variation. **Edit → Terrain layers** chooses the dimension's subsurface material and whether layers follow the terrain.
 - Import Java `.terrain` presets from the **Custom terrain** dialog, the **File** menu, or by dropping them on the editor. The dialog also exports presets, replaces a slot while preserving its painted columns, and imports selected presets from Java or native projects.
@@ -177,6 +178,8 @@ The `ground_cover_authoring_parity` test compares Java project bytes before and 
 
 Two `.layer` preset fixtures compare the complete files with Java WorldPainter and check that native workspaces retain the imported definitions. The patterned fixture contains a layered material, a transparent paint pattern, an icon, and an unset palette.
 
+The `underground_pockets_parity` test compares controlled Minecraft 1.21.11 and 1.12 saves and the edited Java project bytes. The fixtures cover layered ore mixes, variable paint intensity, gravel deposits at full frequency, disabled exports, and painting a previously unpainted tile. The terrain-based gravel fixture replaces every block within its range at the selected intensity. Java uses an object identity hash to seed terrain-based pockets below full frequency. That value is absent from the source `.world`, so the native exporter derives a reproducible seed from the terrain name.
+
 ```sh
 java -Djava.awt.headless=true -Duser.home="$ref" -cp '/path/to/worldpainter/lib/*' \
   native/reference/ExportReference.java controlledCustomNoise "$ref/custom-noise"
@@ -203,6 +206,11 @@ java -Djava.awt.headless=true -Duser.home="$ref" -cp '/path/to/worldpainter/lib/
 for preset in "$ref"/ground-cover-presets/*.layer; do
   native/build/worldpainter_checks --roundtrip-ground-cover-preset "$preset"
 done
+java -Djava.awt.headless=true -Duser.home="$ref" -cp '/path/to/worldpainter/lib/*' \
+  native/reference/ExportReference.java controlledPockets "$ref/pockets" "$ref/pockets-java.world"
+native/build/worldpainter_checks --export-underground-pockets "$ref/pockets/Controlled Flat.world" \
+  "$ref/pockets-minecraft" 1.21 "$ref/pockets-native.world"
+cmp "$ref/pockets-java.world" "$ref/pockets-native.world"
 ```
 
 ## Remaining parity work

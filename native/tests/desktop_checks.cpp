@@ -31,6 +31,7 @@ private slots:
     void authorCustomTerrain();
     void dropTerrainPresets();
     void paintGroundCover();
+    void paintUndergroundPockets();
 };
 
 void DesktopChecks::paintUndoAndOpenMcp() {
@@ -273,6 +274,34 @@ void DesktopChecks::paintGroundCover() {
     QVERIFY(drop.isAccepted());
     QVERIFY(document->world().groundCover.contains(id));
     QCOMPARE(document->world().groundCover.constFind(id)->settings, settings);
+}
+
+void DesktopChecks::paintUndergroundPockets() {
+    using namespace wp;
+    Editor editor;
+    editor.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&editor));
+    auto *canvas = editor.findChild<Canvas *>();
+    auto *document = editor.findChild<Document *>();
+    auto *layers = editor.findChild<QComboBox *>("PaintLayers");
+    QVERIFY(canvas && document && layers);
+    auto world = generate("Ore field", {0, 0, 64, 64}, 9, 62, Landscape::Flat);
+    const QString id = "gravel-deposit";
+    world.undergroundPockets.insert(id, UndergroundPockets{.name = "Gravel deposit", .terrain = Terrain::Gravel});
+    document->replace(std::move(world));
+    canvas->fitWorld();
+    canvas->setFocus();
+    QTest::keyClick(canvas, Qt::Key_L);
+    QCOMPARE(canvas->brush().tool, Tool::Layer);
+    const int custom = layers->findText("Gravel deposit");
+    QVERIFY(custom >= 0);
+    layers->setCurrentIndex(custom);
+    QCOMPARE(canvas->brush().undergroundPockets, id);
+    canvas->brush().strength = 100;
+    QTest::mouseClick(canvas, Qt::LeftButton, Qt::NoModifier, canvas->rect().center());
+    QVERIFY(!document->world().undergroundPockets.constFind(id)->painted.isEmpty());
+    document->history().undo();
+    QVERIFY(document->world().undergroundPockets.constFind(id)->painted.isEmpty());
 }
 } // namespace
 

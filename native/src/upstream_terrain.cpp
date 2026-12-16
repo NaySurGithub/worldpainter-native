@@ -245,6 +245,14 @@ public:
         return bicubic(x, z, covered) >= 0.5;
     }
 
+    quint8 pockets(const UndergroundPockets &layer, QPoint point) const {
+        constexpr float scale = 16;
+        const float x = point.x() / scale, z = point.y() / scale;
+        const auto intensity = [&](QPoint column) { return world_.pocketIntensity(layer, column); };
+        if (layer.discrete) { return intensity({int(std::floor(x + 0.5f)), int(std::floor(z + 0.5f))}); }
+        return int(std::floor(bicubic(x, z, intensity) + 0.5));
+    }
+
 private:
     const Cell *cellAt(QPoint point) const {
         if (!world_.bounds.contains(point)) { return nullptr; }
@@ -304,6 +312,28 @@ World flattenMasterTerrain(const World &detail, const World &master) {
                 if (!painted) { continue; }
                 if (it->painted.isEmpty()) { it->painted.resize(flattened.cells.size()); }
                 it->painted.setBit(flattened.index(point));
+            }
+        }
+    }
+    for (auto it = master.undergroundPockets.cbegin(); it != master.undergroundPockets.cend(); ++it) {
+        if (!flattened.undergroundPockets.contains(it.key())) { flattened.undergroundPockets.insert(it.key(), it.value()); }
+    }
+    for (auto it = flattened.undergroundPockets.begin(); it != flattened.undergroundPockets.end(); ++it) {
+        const auto detailLayer = detail.undergroundPockets.constFind(it.key());
+        const auto masterLayer = master.undergroundPockets.constFind(it.key());
+        it->painted.clear();
+        if ((detailLayer == detail.undergroundPockets.cend() || detailLayer->painted.isEmpty()) &&
+            (masterLayer == master.undergroundPockets.cend() || masterLayer->painted.isEmpty())) { continue; }
+        for (int z = flattened.bounds.top(); z <= flattened.bounds.bottom(); ++z) {
+            for (int x = flattened.bounds.left(); x <= flattened.bounds.right(); ++x) {
+                const QPoint point(x, z);
+                quint8 value = 0;
+                if (detail.contains(point)) {
+                    if (detailLayer != detail.undergroundPockets.cend()) { value = detail.pocketIntensity(*detailLayer, point); }
+                } else if (masterLayer != master.undergroundPockets.cend() && masterArea.contains(point)) {
+                    value = sampler.pockets(*masterLayer, point);
+                }
+                flattened.setPocketIntensity(it.value(), point, value);
             }
         }
     }

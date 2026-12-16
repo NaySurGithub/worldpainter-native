@@ -1,5 +1,6 @@
 #include "anvil.h"
 #include "custom_terrain.h"
+#include "java_project.h"
 #include "nbt.h"
 #include "perlin_noise.h"
 #include "upstream_terrain.h"
@@ -495,6 +496,50 @@ struct GroundCoverPattern {
     std::map<Block, std::array<Block, 7>> partialBlocks;
 };
 
+struct UndergroundPocketsPattern {
+    UndergroundPocketsPattern(const UndergroundPockets &layer, const CustomTerrain *mix, BlockCatalog &catalog, qint64 seed)
+        : layer(layer), scale(double(4.099f) * (layer.scale / 100.0)),
+          noise(qint64(quint64(seed) + quint64(seedOffset(layer, mix)))) {
+        if (mix) { material.emplace(*mix, catalog, seed); }
+        for (int level = 1; level <= 15; ++level) {
+            const auto chance = float(layer.frequency * std::pow(0.9, 8 - level));
+            thresholds[level - 1] = perlinThreshold(std::min(chance, 1000.0f));
+        }
+    }
+
+    bool replaces(QPoint point, int y, quint8 intensity) const {
+        const auto threshold = thresholds[intensity - 1];
+        return threshold <= -0.5f || (scale > 0 && noise.sample(point.x() / scale, point.y() / scale, y / scale) >= threshold);
+    }
+
+    const UndergroundPockets &layer;
+    double scale;
+    PerlinNoise noise;
+    std::array<float, 15> thresholds{};
+    std::optional<CustomTerrainPattern> material;
+
+private:
+    static qint32 seedOffset(const UndergroundPockets &layer, const CustomTerrain *material) {
+        if (material && !material->identity.isNull()) {
+            const auto uuid = material->identity.toRfc4122();
+            const auto bits = qFromBigEndian<quint64>(uuid.constData()) ^ qFromBigEndian<quint64>(uuid.constData() + 8);
+            return qint32(quint32(bits) ^ quint32(bits >> 32));
+        }
+        const auto name = material ? material->name : javaTerrainName(*layer.terrain);
+        quint32 hash = 0;
+        for (const auto letter : name) { hash = hash * 31 + letter.unicode(); }
+        return qint32(hash);
+    }
+};
+
+template <typename A, typename B> bool layerOrder(const A &a, const B &b) {
+    if (a.exportIndex || b.exportIndex) { return a.exportIndex && (!b.exportIndex || *a.exportIndex < *b.exportIndex); }
+    if (a.priority != b.priority) { return a.priority < b.priority; }
+    if (a.palette.isNull() != b.palette.isNull()) { return !a.palette.isNull(); }
+    if (a.palette != b.palette) { return a.palette < b.palette; }
+    return a.name < b.name;
+}
+
 class SurfacePattern {
 public:
     SurfacePattern(const World &world, const ExportSettings &exportSettings, DimensionKey key, BlockCatalog &catalog)
@@ -519,6 +564,22 @@ public:
             });
             groundCover_.emplace_back(*layer, shared == world.customTerrain.cend() ? material : *shared, catalog, seed_,
                                       exportSettings.edition >= Edition::Java115);
+        }
+        std::vector<const UndergroundPockets *> pockets;
+        for (const auto &layer : world.undergroundPockets) {
+            require(validUndergroundPockets(layer), "The world contains an invalid Underground Pockets definition.");
+            if (exportSettings.includeResources && layer.exportLayer && !layer.painted.isEmpty()) { pockets.push_back(&layer); }
+        }
+        std::stable_sort(pockets.begin(), pockets.end(), [](const auto *a, const auto *b) { return layerOrder(*a, *b); });
+        for (const auto *layer : pockets) {
+            const CustomTerrain *material = layer->material ? &*layer->material : nullptr;
+            if (material && !material->identity.isNull()) {
+                const auto shared = std::find_if(world.customTerrain.cbegin(), world.customTerrain.cend(), [&](const auto &candidate) {
+                    return candidate.identity == material->identity;
+                });
+                if (shared != world.customTerrain.cend()) { material = &*shared; }
+            }
+            undergroundPockets_.emplace_back(*layer, material, catalog, seed_);
         }
         if (!settings_ || !exportSettings.includeResources) { return; }
         for (const auto &deposit : settings_->deposits) {
@@ -555,6 +616,7 @@ public:
 
     bool bottomless() const { return settings_ && settings_->bottomless; }
     const auto &groundCover() const { return groundCover_; }
+    const auto &undergroundPockets() const { return undergroundPockets_; }
     const BlockCatalog &catalog() const { return catalog_; }
     Block stoneMix(QPoint point, int y) const {
         const bool deep = !(y >= 0 || (y >= -4 && y >= -stoneRandom_.nextInt(5)));
@@ -586,6 +648,17 @@ public:
                                          ground, follow);
         }
         return cell.terrain == Terrain::StoneMix && base != Block::Sand ? stoneMix(point, y) : base;
+    }
+
+    Block pocketsMaterial(const UndergroundPocketsPattern &pockets, QPoint point, int y, int ground) const {
+        if (pockets.material) { return pockets.material->sample(point, y, ground, false); }
+        const auto terrain = *pockets.layer.terrain;
+        if (const auto mixed = customTerrain_.find(terrain); mixed != customTerrain_.end()) {
+            return mixed->second.sample(point, y, ground, settings_ && settings_->topLayersFollowTerrain);
+        }
+        if (terrain == Terrain::StoneMix) { return stoneMix(point, y); }
+        if (terrain == Terrain::Grass && y < ground) { return Block::Dirt; }
+        return terrainBlock(terrain);
     }
     bool excavates(Layer layer, QPoint point, int y, float bias) const {
         const float x = point.x() / 32.771f, z = point.y() / 32.771f;
@@ -640,6 +713,7 @@ private:
     mutable JavaRandom stoneRandom_;
     std::map<Terrain, CustomTerrainPattern> customTerrain_;
     std::vector<GroundCoverPattern> groundCover_;
+    std::vector<UndergroundPocketsPattern> undergroundPockets_;
     std::vector<Deposit> deposits_;
 };
 
@@ -908,66 +982,105 @@ int groundCoverOffset(const GroundCoverPattern &pattern, int ground, int effecti
     Q_UNREACHABLE();
 }
 
-void applyGroundCover(const World &world, RenderedChunk &chunk, const SurfacePattern &surface, QPoint origin, int minimumY, int maximumY) {
-    const auto &catalog = surface.catalog();
-    for (const auto &pattern : surface.groundCover()) {
-        const auto &layer = pattern.layer;
-        const auto &settings = layer.settings;
-        const int thickness = std::abs(settings.thickness);
-        const int width = settings.edgeWidth;
-        const bool tapered = settings.edge != GroundCoverSettings::Edge::Sheer && thickness > 1;
-        for (int x = 0; x < ChunkSize; ++x) {
-            for (int z = 0; z < ChunkSize; ++z) {
-                const int column = z * ChunkSize + x;
-                const QPoint point = origin + QPoint(x, z);
-                if (!world.hasGroundCover(layer, point)) { continue; }
-                const int ground = chunk.ground[column];
-                if (ground < minimumY || ground > maximumY) { continue; }
-                const auto block = [&](int y) -> Block & {
-                    const int index = y - minimumY;
-                    return chunk.blocks[index / ChunkSize][(index % ChunkSize) * ChunkColumns + column];
-                };
-                const auto base = block(ground);
-                if (catalog.empty(base) || catalog.info(base).insubstantial) { continue; }
-                const float distance = tapered ? groundCoverDistance(world, layer, point, width + 1) : width + 1;
-                const auto variation = pattern.thicknessVariation(point);
-                const double reversed = 1 - (distance - 0.5) / width;
-                int effective = thickness;
-                if (distance < width + 1) {
-                    const float normalized = (distance - 1) / (width - 1);
-                    const int edgeThickness = thickness - 2;
-                    const double edgeHeight = settings.edge == GroundCoverSettings::Edge::Smooth
-                        ? 1.5 + edgeThickness / 2.0 - std::cos(normalized * std::numbers::pi) * (edgeThickness / 2.0)
-                        : 1.5 + groundCoverTaper(settings.edge, normalized, reversed) * edgeThickness;
-                    effective = std::isnan(edgeHeight) ? 0 : int(edgeHeight);
+void applyGroundCover(const World &world, RenderedChunk &chunk, const GroundCoverPattern &pattern, const BlockCatalog &catalog,
+                      QPoint origin, int minimumY, int maximumY) {
+    const auto &layer = pattern.layer;
+    const auto &settings = layer.settings;
+    const int thickness = std::abs(settings.thickness);
+    const int width = settings.edgeWidth;
+    const bool tapered = settings.edge != GroundCoverSettings::Edge::Sheer && thickness > 1;
+    for (int x = 0; x < ChunkSize; ++x) {
+        for (int z = 0; z < ChunkSize; ++z) {
+            const int column = z * ChunkSize + x;
+            const QPoint point = origin + QPoint(x, z);
+            if (!world.hasGroundCover(layer, point)) { continue; }
+            const int ground = chunk.ground[column];
+            if (ground < minimumY || ground > maximumY) { continue; }
+            const auto block = [&](int y) -> Block & {
+                const int index = y - minimumY;
+                return chunk.blocks[index / ChunkSize][(index % ChunkSize) * ChunkColumns + column];
+            };
+            const auto base = block(ground);
+            if (catalog.empty(base) || catalog.info(base).insubstantial) { continue; }
+            const float distance = tapered ? groundCoverDistance(world, layer, point, width + 1) : width + 1;
+            const auto variation = pattern.thicknessVariation(point);
+            const double reversed = 1 - (distance - 0.5) / width;
+            int effective = thickness;
+            if (distance < width + 1) {
+                const float normalized = (distance - 1) / (width - 1);
+                const int edgeThickness = thickness - 2;
+                const double edgeHeight = settings.edge == GroundCoverSettings::Edge::Smooth
+                    ? 1.5 + edgeThickness / 2.0 - std::cos(normalized * std::numbers::pi) * (edgeThickness / 2.0)
+                    : 1.5 + groundCoverTaper(settings.edge, normalized, reversed) * edgeThickness;
+                effective = std::isnan(edgeHeight) ? 0 : int(edgeHeight);
+            }
+            effective = int(effective + variation);
+            const int offset = groundCoverOffset(pattern, ground, effective);
+            if (settings.thickness < 0) {
+                for (int y = ground; y >= minimumY && ground - y < effective; --y) {
+                    if (!catalog.empty(block(y))) { block(y) = pattern.material.sample(point, y + offset, ground, false); }
                 }
-                effective = int(effective + variation);
-                const int offset = groundCoverOffset(pattern, ground, effective);
-                if (settings.thickness < 0) {
-                    for (int y = ground; y >= minimumY && ground - y < effective; --y) {
-                        if (!catalog.empty(block(y))) { block(y) = pattern.material.sample(point, y + offset, ground, false); }
-                    }
-                    continue;
-                }
-                int eighths = effective * 8;
-                if (pattern.smooth) {
-                    const float normalized = distance / (width + 1);
-                    const float taperedHeight = distance < width
-                        ? float(groundCoverTaper(settings.edge, normalized, reversed) * thickness) : float(thickness);
-                    const float height = float(taperedHeight + variation);
-                    eighths = std::max(int(std::floor(double((chunk.columns[column].height + height - ground) / 0.125f) + 0.5)), 1);
-                }
-                for (int y = ground + 1; y <= maximumY && eighths > 0; ++y, eighths -= 8) {
-                    const auto material = pattern.material.sample(point, y + offset, ground, false);
-                    auto &existing = block(y);
-                    if (catalog.empty(material) || (catalog.info(material).veryInsubstantial &&
-                        !catalog.empty(existing) && !catalog.info(existing).insubstantial)) { continue; }
-                    if (pattern.smooth && eighths < 8) { existing = pattern.partialBlocks.at(material)[eighths - 1]; }
-                    else { existing = pattern.smooth && material == Block::Snow8 ? Block::SnowBlock : material; }
-                }
+                continue;
+            }
+            int eighths = effective * 8;
+            if (pattern.smooth) {
+                const float normalized = distance / (width + 1);
+                const float taperedHeight = distance < width
+                    ? float(groundCoverTaper(settings.edge, normalized, reversed) * thickness) : float(thickness);
+                const float height = float(taperedHeight + variation);
+                eighths = std::max(int(std::floor(double((chunk.columns[column].height + height - ground) / 0.125f) + 0.5)), 1);
+            }
+            for (int y = ground + 1; y <= maximumY && eighths > 0; ++y, eighths -= 8) {
+                const auto material = pattern.material.sample(point, y + offset, ground, false);
+                auto &existing = block(y);
+                if (catalog.empty(material) || (catalog.info(material).veryInsubstantial &&
+                    !catalog.empty(existing) && !catalog.info(existing).insubstantial)) { continue; }
+                if (pattern.smooth && eighths < 8) { existing = pattern.partialBlocks.at(material)[eighths - 1]; }
+                else { existing = pattern.smooth && material == Block::Snow8 ? Block::SnowBlock : material; }
             }
         }
     }
+}
+
+void applyUndergroundPockets(const World &world, RenderedChunk &chunk, const SurfacePattern &surface,
+                              const UndergroundPocketsPattern &pockets, QPoint origin, int minimumY, int maximumY) {
+    const auto &layer = pockets.layer;
+    const int minimum = std::max(minimumY + 1, layer.minimum);
+    for (int x = 0; x < ChunkSize; ++x) {
+        for (int z = 0; z < ChunkSize; ++z) {
+            const int column = z * ChunkSize + x;
+            const auto &cell = chunk.columns[column];
+            if (!cell.present || hasLayer(cell, Layer::Void)) { continue; }
+            const QPoint point = origin + QPoint(x, z);
+            const auto intensity = world.pocketIntensity(layer, point);
+            if (!intensity) { continue; }
+            const int ground = chunk.ground[column];
+            int maximum = std::min({ground - surface.depth(world, point, ground, false), maximumY, layer.maximum});
+            if (world.surfaceSettings && world.surfaceSettings->coverSteepTerrain) {
+                for (const auto offset : {QPoint(-1, 0), QPoint(1, 0), QPoint(0, -1), QPoint(0, 1)}) {
+                    const auto neighbor = point + offset;
+                    if (world.contains(neighbor)) { maximum = std::min(maximum, int(std::floor(double(world.at(neighbor).height) + 0.5))); }
+                }
+            }
+            for (int y = maximum; y >= minimum; --y) {
+                if (!pockets.replaces(point, y, intensity)) { continue; }
+                const int index = y - minimumY;
+                chunk.blocks[index / ChunkSize][(index % ChunkSize) * ChunkColumns + column] = surface.pocketsMaterial(pockets, point, y, ground);
+            }
+        }
+    }
+}
+
+void applyCustomTerrainLayers(const World &world, RenderedChunk &chunk, const SurfacePattern &surface, QPoint origin, int minimumY, int maximumY) {
+    auto pocket = surface.undergroundPockets().cbegin();
+    const auto end = surface.undergroundPockets().cend();
+    for (const auto &cover : surface.groundCover()) {
+        while (pocket != end && layerOrder(pocket->layer, cover.layer.settings)) {
+            applyUndergroundPockets(world, chunk, surface, *pocket++, origin, minimumY, maximumY);
+        }
+        applyGroundCover(world, chunk, cover, surface.catalog(), origin, minimumY, maximumY);
+    }
+    for (; pocket != end; ++pocket) { applyUndergroundPockets(world, chunk, surface, *pocket, origin, minimumY, maximumY); }
 }
 
 struct SectionLight {
@@ -1506,7 +1619,7 @@ RenderedChunk renderChunk(const World &world, int chunkX, int chunkZ, const Expo
             if (columns[column].present) { section[15 * ColumnCount + column] = boundaryBlock(world.edges.roof); }
         }
     }
-    applyGroundCover(world, chunk, pattern, origin, minimumY, maximumY);
+    applyCustomTerrainLayers(world, chunk, pattern, origin, minimumY, maximumY);
     if (settings.includeCaverns) {
         const auto caverns = world.cavernSettings.value_or(CaveLayerSettings{});
         const auto chasms = world.chasmSettings.value_or(CaveLayerSettings{});

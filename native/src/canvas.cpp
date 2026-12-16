@@ -108,6 +108,7 @@ void Canvas::rebuild(QRect area) {
     area = area.intersected(world.bounds);
     struct CoverPaint { const GroundCoverLayer *layer; const QImage *pattern; };
     std::vector<CoverPaint> covers;
+    std::vector<const UndergroundPockets *> pockets;
     if (layersVisible_ && view_ != View::Elevation && view_ != View::Biomes) {
         for (auto it = world.groundCover.cbegin(); it != world.groundCover.cend(); ++it) {
             if (it->settings.hidden || it->painted.isEmpty()) { continue; }
@@ -117,6 +118,9 @@ void Canvas::rebuild(QRect area) {
         std::stable_sort(covers.begin(), covers.end(), [](const auto &a, const auto &b) {
             return groundCoverOrder(a.layer->settings, b.layer->settings);
         });
+        for (const auto &layer : world.undergroundPockets) {
+            if (!layer.hidden && !layer.painted.isEmpty()) { pockets.push_back(&layer); }
+        }
     }
     const auto surface = [&](int x, int z, float fallback) {
         return world.contains({x, z}) ? world.at({x, z}).height : fallback;
@@ -170,6 +174,10 @@ void Canvas::rebuild(QRect area) {
                 }
             }
             if (cell.present && !hasLayer(cell, Layer::Void)) {
+                for (const auto *layer : pockets) {
+                    const auto amount = world.pocketIntensity(*layer, {x, z});
+                    if (amount > 0) { pixel = blend(pixel, QColor::fromRgb(layer->color), amount / 15.0f * layer->opacity); }
+                }
                 for (const auto &[layer, pattern] : covers) {
                     if (world.hasGroundCover(*layer, {x, z})) {
                         if (pattern) {

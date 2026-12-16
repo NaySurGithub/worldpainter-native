@@ -290,6 +290,21 @@ bool World::hasGroundCover(const GroundCoverLayer &layer, QPoint point) const {
     return !layer.painted.isEmpty() && bounds.contains(point) && layer.painted.testBit(index(point));
 }
 
+quint8 World::pocketIntensity(const UndergroundPockets &pockets, QPoint point) const {
+    if (pockets.painted.isEmpty() || !bounds.contains(point)) { return 0; }
+    const auto offset = index(point);
+    return (quint8(pockets.painted[offset / 2]) >> (offset % 2 * 4)) & 15;
+}
+
+void World::setPocketIntensity(UndergroundPockets &pockets, QPoint point, quint8 value) const {
+    if (!bounds.contains(point) || (pockets.painted.isEmpty() && value == 0)) { return; }
+    if (pockets.painted.isEmpty()) { pockets.painted = QByteArray((cells.size() + 1) / 2, 0); }
+    const auto offset = index(point);
+    const int shift = offset % 2 * 4;
+    auto &byte = pockets.painted.data()[offset / 2];
+    byte = char((quint8(byte) & ~(15 << shift)) | ((value & 15) << shift));
+}
+
 bool groundCoverOrder(const GroundCoverSettings &a, const GroundCoverSettings &b) {
     if (a.exportIndex || b.exportIndex) {
         return a.exportIndex && (!b.exportIndex || *a.exportIndex < *b.exportIndex);
@@ -388,9 +403,9 @@ QString dimensionName(DimensionKey key) {
 class StrokeCommand : public QUndoCommand {
 public:
     StrokeCommand(Document &document, QRect bounds, std::unordered_map<qsizetype, Cell> original, QString label,
-                  QMap<QString, QBitArray> groundCover = {})
+                  QMap<QString, QBitArray> groundCover = {}, QMap<QString, QByteArray> undergroundPockets = {})
         : QUndoCommand(label), document_(document), bounds_(bounds), alternate_(std::move(original)),
-          groundCover_(std::move(groundCover)), dimension_(document.active_) {}
+          groundCover_(std::move(groundCover)), undergroundPockets_(std::move(undergroundPockets)), dimension_(document.active_) {}
     void undo() override { swap(); }
     void redo() override {
         if (std::exchange(first_, false)) { return; }
@@ -406,12 +421,16 @@ private:
         for (auto it = groundCover_.begin(); it != groundCover_.end(); ++it) {
             it.value().swap(world.groundCover[it.key()].painted);
         }
+        for (auto it = undergroundPockets_.begin(); it != undergroundPockets_.end(); ++it) {
+            it.value().swap(world.undergroundPockets[it.key()].painted);
+        }
         if (document_.active_ == dimension_) { emit document_.changed(bounds_); }
     }
     Document &document_;
     QRect bounds_;
     std::unordered_map<qsizetype, Cell> alternate_;
     QMap<QString, QBitArray> groundCover_;
+    QMap<QString, QByteArray> undergroundPockets_;
     DimensionKey dimension_;
     bool first_ = true;
 };
@@ -679,12 +698,13 @@ void Document::tickStroke() {
 void Document::endStroke() {
     if (!std::exchange(stroking_, false)) { return; }
     std::erase_if(original_, [this](const auto &entry) { return world_.cells[entry.first] == entry.second; });
-    if (!original_.empty() || !originalGroundCover_.isEmpty()) {
+    if (!original_.empty() || !originalGroundCover_.isEmpty() || !originalUndergroundPockets_.isEmpty()) {
         history_.push(new StrokeCommand(*this, strokeBounds_, std::move(original_), name(brush_.tool),
-                                       std::move(originalGroundCover_)));
+                                       std::move(originalGroundCover_), std::move(originalUndergroundPockets_)));
     }
     original_.clear();
     originalGroundCover_.clear();
+    originalUndergroundPockets_.clear();
 }
 
 void Document::setSpawn(QPoint point) {
@@ -730,6 +750,17 @@ void Document::resizeWorld(QRect bounds) {
         for (int z = overlap.top(); z <= overlap.bottom(); ++z) {
             for (int x = overlap.left(); x <= overlap.right(); ++x) {
                 if (world_.hasGroundCover(original, {x, z})) { it->painted.setBit(next.index({x, z})); }
+            }
+        }
+    }
+    for (auto it = next.undergroundPockets.begin(); it != next.undergroundPockets.end(); ++it) {
+        const auto &original = *world_.undergroundPockets.constFind(it.key());
+        it->painted.clear();
+        if (original.painted.isEmpty()) { continue; }
+        for (int z = overlap.top(); z <= overlap.bottom(); ++z) {
+            for (int x = overlap.left(); x <= overlap.right(); ++x) {
+                const QPoint point(x, z);
+                next.setPocketIntensity(it.value(), point, world_.pocketIntensity(original, point));
             }
         }
     }
@@ -900,6 +931,7 @@ void Document::copySelection(QPoint destination, const SelectionCopy &options) {
     if (area.isEmpty()) { return; }
     const auto source = world_.cells;
     const auto sourceGroundCover = options.layers ? world_.groundCover : QMap<QString, GroundCoverLayer>{};
+    const auto sourcePockets = options.layers ? world_.undergroundPockets : QMap<QString, UndergroundPockets>{};
     QRect dirty;
     const auto copyIntensity = [&](quint8 sourceValue, quint8 &target) {
         if (options.replaceLayers || sourceValue) { target = sourceValue; }
@@ -931,6 +963,10 @@ void Document::copySelection(QPoint destination, const SelectionCopy &options) {
                     const bool painted = world_.hasGroundCover(it.value(), {x, z});
                     if (options.replaceLayers || painted) { changeGroundCover(it.key(), point, painted, dirty); }
                 }
+                for (auto it = sourcePockets.cbegin(); it != sourcePockets.cend(); ++it) {
+                    const auto value = world_.pocketIntensity(it.value(), {x, z});
+                    if (options.replaceLayers || value) { changeUndergroundPockets(it.key(), point, value, dirty); }
+                }
             }
             if (options.biomes) {
                 next.biome = from.biome;
@@ -939,10 +975,12 @@ void Document::copySelection(QPoint destination, const SelectionCopy &options) {
             changeCell(point, next, dirty);
         }
     }
-    if (!original_.empty() || !originalGroundCover_.isEmpty()) {
-        history_.push(new StrokeCommand(*this, dirty, std::move(original_), "Copy selection", std::move(originalGroundCover_)));
+    if (!original_.empty() || !originalGroundCover_.isEmpty() || !originalUndergroundPockets_.isEmpty()) {
+        history_.push(new StrokeCommand(*this, dirty, std::move(original_), "Copy selection", std::move(originalGroundCover_),
+                                       std::move(originalUndergroundPockets_)));
         original_.clear();
         originalGroundCover_.clear();
+        originalUndergroundPockets_.clear();
         emit changed(dirty);
     }
 }
@@ -953,6 +991,14 @@ void Document::changeGroundCover(const QString &id, QPoint point, bool painted, 
     if (!originalGroundCover_.contains(id)) { originalGroundCover_.insert(id, layer->painted); }
     if (layer->painted.isEmpty()) { layer->painted.resize(world_.cells.size()); }
     layer->painted.setBit(world_.index(point), painted);
+    dirty |= QRect(point, QSize(1, 1));
+}
+
+void Document::changeUndergroundPockets(const QString &id, QPoint point, quint8 value, QRect &dirty) {
+    auto layer = world_.undergroundPockets.find(id);
+    if (layer == world_.undergroundPockets.end() || world_.pocketIntensity(layer.value(), point) == value) { return; }
+    if (!originalUndergroundPockets_.contains(id)) { originalUndergroundPockets_.insert(id, layer->painted); }
+    world_.setPocketIntensity(layer.value(), point, value);
     dirty |= QRect(point, QSize(1, 1));
 }
 
@@ -1111,10 +1157,16 @@ void Document::applyStamp(QPointF point) {
     }
     const int radius = brush_.radius;
     const bool timed = usesTimedBrush(brush_.tool);
-    const bool builtInLayer = brush_.tool == Tool::Layer && brush_.groundCover.isEmpty();
+    const bool pockets = brush_.tool == Tool::Layer && !brush_.undergroundPockets.isEmpty();
+    UndergroundPockets *pocketsLayer = nullptr;
+    if (pockets) {
+        const auto layer = world_.undergroundPockets.find(brush_.undergroundPockets);
+        if (layer != world_.undergroundPockets.end()) { pocketsLayer = &layer.value(); }
+    }
+    const bool builtInLayer = brush_.tool == Tool::Layer && brush_.groundCover.isEmpty() && !pockets;
     const auto intensity = builtInLayer ? intensityField(brush_.layer) : nullptr;
     const bool chunkLayer = builtInLayer && brush_.layer == Layer::ReadOnly;
-    if (timed || intensity || chunkLayer) { point = point.toPoint(); }
+    if (timed || intensity || pockets || chunkLayer) { point = point.toPoint(); }
     const QRect area = QRect(point.toPoint() - QPoint(radius, radius), QSize(radius * 2 + 1, radius * 2 + 1))
         .intersected(world_.bounds);
     if (area.isEmpty()) { return; }
@@ -1153,7 +1205,7 @@ void Document::applyStamp(QPointF point) {
                 }
                 continue;
             }
-            const float strength = !timed && !intensity && !chunkLayer && brush_.shape == BrushShape::Soft ? 1 - distance * distance
+            const float strength = !timed && !intensity && !pockets && !chunkLayer && brush_.shape == BrushShape::Soft ? 1 - distance * distance
                 : radialStrength(brush_.shape, x - center.x(), z - center.y(), radius);
             const float weight = filterStrength({x, z}, strength);
             if (!(weight > 0)) { continue; }
@@ -1199,15 +1251,21 @@ void Document::applyStamp(QPointF point) {
                         }
                         break;
                     }
-                    if (intensity) {
+                    if (intensity || pockets) {
+                        if (pockets && !pocketsLayer) { break; }
+                        const QPoint column(x, z);
+                        const auto value = pockets ? world_.pocketIntensity(*pocketsLayer, column) : current.*intensity;
+                        int changed = value;
                         if (inverted_ && pressure_ > 0) {
                             const float scaled = (pressure_ * weight) * 14;
                             const int removal = oneTile ? int(std::floor(double(scaled) + 0.5)) : int(scaled);
-                            next.*intensity = std::min(int(current.*intensity), 14 - removal);
+                            changed = std::min(int(value), 14 - removal);
                         } else if (amount > 0) {
                             const int target = 1 + int(std::floor(double(amount * 14) + 0.5));
-                            next.*intensity = std::max(int(current.*intensity), target);
+                            changed = std::max(int(value), target);
                         }
+                        if (pockets) { changeUndergroundPockets(brush_.undergroundPockets, column, changed, dirty); }
+                        else { next.*intensity = changed; }
                         break;
                     }
                     if (chunkLayer) {
@@ -1366,7 +1424,8 @@ static void writeWorld(const World &world, QIODevice &file) {
     // Store bounded byte lengths so file input never allocates through QDataStream's container deserializers.
     const quint8 anchors = world.surfaceSettings ?
         quint8(world.surfaceSettings->topLayersFollowTerrain) | (quint8(world.surfaceSettings->subsurfaceLayersFollowTerrain) << 1) : 0;
-    const quint16 version = !world.groundCover.isEmpty() ? 19 : !world.customTerrain.isEmpty() || anchors ? 18 : world.tileFactory ? 17 : 16;
+    const quint16 version = !world.undergroundPockets.isEmpty() ? 20 : !world.groundCover.isEmpty() ? 19
+        : !world.customTerrain.isEmpty() || anchors ? 18 : world.tileFactory ? 17 : 16;
     stream << version << world.seed << qint16(world.seaLevel) << world.bounds << world.spawn << quint16(title.size());
     require(stream.writeRawData(title.constData(), title.size()) == title.size(), file.errorString());
     stream << quint8(world.surfaceSettings.has_value());
@@ -1442,6 +1501,12 @@ static void writeWorld(const World &world, QIODevice &file) {
         stream << quint32(layers.size());
         require(stream.writeRawData(layers.constData(), layers.size()) == layers.size(), file.errorString());
     }
+    if (version >= 20) {
+        const auto pockets = encodeUndergroundPockets(world.undergroundPockets, world.cells.size());
+        require(pockets.size() <= MaxLegacyProjectBytes, "Underground Pockets metadata exceeds the supported size.");
+        stream << quint32(pockets.size());
+        require(stream.writeRawData(pockets.constData(), pockets.size()) == pockets.size(), file.errorString());
+    }
     require(file.write(payload) == payload.size() && stream.status() == QDataStream::Ok, file.errorString());
 }
 
@@ -1454,7 +1519,7 @@ static World readWorld(QIODevice &file, qint64 length) {
     quint16 version, titleSize;
     qint16 sea;
     stream >> version >> world.seed >> sea >> world.bounds >> world.spawn >> titleSize;
-    require(stream.status() == QDataStream::Ok && version >= 1 && version <= 19, "Unsupported Native project format.");
+    require(stream.status() == QDataStream::Ok && version >= 1 && version <= 20, "Unsupported Native project format.");
     validateBounds(world.bounds);
     require(sea >= MinY && sea <= MaxY && titleSize <= 4096 && world.bounds.contains(world.spawn),
             "Invalid project metadata.");
@@ -1648,6 +1713,15 @@ static World readWorld(QIODevice &file, qint64 length) {
         const auto layers = file.read(length);
         require(layers.size() == length, "Incomplete Ground Cover layer metadata.");
         world.groundCover = decodeGroundCover(layers, count);
+    }
+    if (version >= 20) {
+        quint32 length;
+        stream >> length;
+        require(stream.status() == QDataStream::Ok && length <= MaxLegacyProjectBytes && length < end - file.pos(),
+                "Invalid Underground Pockets metadata.");
+        const auto pockets = file.read(length);
+        require(pockets.size() == length, "Incomplete Underground Pockets metadata.");
+        world.undergroundPockets = decodeUndergroundPockets(pockets, count);
     }
     const int cellBytes = version == 1 ? FirstCellBytes : version == 2 ? SecondCellBytes : version < 5 ? ResourceCellBytes : CellBytes;
     const auto remaining = end - file.pos();

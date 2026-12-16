@@ -93,6 +93,7 @@ struct Brush {
     BrushTarget exceptOn;
     SelectionFilter selection = SelectionFilter::Anywhere;
     QString groundCover;
+    QString undergroundPockets;
 };
 
 struct ResourceDeposit {
@@ -190,6 +191,26 @@ struct GroundCoverLayer {
     bool operator==(const GroundCoverLayer &) const = default;
 };
 
+struct UndergroundPockets {
+    QString name;
+    QString palette;
+    std::optional<CustomTerrain> material;
+    std::optional<Terrain> terrain;
+    std::optional<int> exportIndex;
+    int priority = 15;
+    QRgb color = 0xffa68362;
+    float opacity = 1;
+    int frequency = 100;
+    int minimum = MinY;
+    int maximum = MaxY;
+    int scale = 100;
+    bool hidden = false;
+    bool exportLayer = true;
+    bool discrete = false;
+    QByteArray painted;
+    bool operator==(const UndergroundPockets &) const = default;
+};
+
 bool groundCoverOrder(const GroundCoverSettings &a, const GroundCoverSettings &b);
 QString groundCoverDescription(const GroundCoverSettings &settings);
 
@@ -277,6 +298,7 @@ struct World {
     std::optional<TileFactorySettings> tileFactory;
     QMap<Terrain, CustomTerrain> customTerrain;
     QMap<QString, GroundCoverLayer> groundCover;
+    QMap<QString, UndergroundPockets> undergroundPockets;
 
     qsizetype index(QPoint point) const;
     const Cell &at(QPoint point) const;
@@ -285,6 +307,8 @@ struct World {
     QString terrainName(Terrain terrain) const;
     QColor terrainColor(Terrain terrain) const;
     bool hasGroundCover(const GroundCoverLayer &layer, QPoint point) const;
+    quint8 pocketIntensity(const UndergroundPockets &pockets, QPoint point) const;
+    void setPocketIntensity(UndergroundPockets &pockets, QPoint point, quint8 value) const;
 };
 
 struct DimensionKey {
@@ -379,6 +403,7 @@ private:
     void raisePyramid(QPoint point, bool rotated);
     void changeCell(QPoint point, const Cell &next, QRect &dirty);
     void changeGroundCover(const QString &id, QPoint point, bool painted, QRect &dirty);
+    void changeUndergroundPockets(const QString &id, QPoint point, quint8 value, QRect &dirty);
     World &worldFor(DimensionKey key);
 
     World world_;
@@ -388,6 +413,7 @@ private:
     Brush brush_;
     std::unordered_map<qsizetype, Cell> original_;
     QMap<QString, QBitArray> originalGroundCover_;
+    QMap<QString, QByteArray> originalUndergroundPockets_;
     QPointF lastStamp_;
     QRect strokeBounds_;
     float flattenHeight_ = 64;

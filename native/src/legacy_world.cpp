@@ -224,10 +224,45 @@ bool isGroundCover(const Object &layer) {
     return layer.is("org.pepsoft.worldpainter.layers.groundcover.GroundCoverLayer");
 }
 
-QString groundCoverId(const Object &layer) {
+QString customLayerId(const Object &layer) {
     if (const auto *id = layer.get("id")) { return id->text; }
     if (const auto *name = layer.get("name")) { return name->text; }
     return {};
+}
+
+bool isUndergroundPockets(const Object &layer) {
+    return layer.is("org.pepsoft.worldpainter.layers.pockets.UndergroundPocketsLayer");
+}
+
+std::optional<UndergroundPockets> readUndergroundPockets(const Object &layer) {
+    UndergroundPockets result;
+    if (const auto *name = layer.get("name")) { result.name = name->text; }
+    if (const auto *mixed = layer.get("mixedMaterial")) {
+        result.material = decodeMixedMaterial(*mixed);
+    } else if (const auto *legacy = layer.get("material")) {
+        auto material = readJavaMaterial(*legacy);
+        result.material = CustomTerrain{.name = material.id, .rows = {{std::move(material), 3, 1}}};
+    }
+    if (const auto *terrain = layer.get("terrain")) {
+        for (int i = 0; i < int(Terrain::Count); ++i) {
+            if (terrain->text == javaTerrainName(Terrain(i))) { result.terrain = Terrain(i); break; }
+        }
+    }
+    const auto version = layer.number("version");
+    if (const auto *palette = layer.get("palette")) { result.palette = palette->text; }
+    else if (version < 2) { result.palette = "Custom Layers"; }
+    if (const auto *index = layer.get("index")) { result.exportIndex = int(index->number("value")); }
+    result.priority = layer.number("priority", 15);
+    result.color = QRgb(layer.number("colour", result.color));
+    result.opacity = version < 4 ? 1 : std::bit_cast<float>(quint32(layer.number("opacity", 0x3f800000)));
+    result.frequency = layer.number("frequency");
+    result.minimum = layer.number("minLevel");
+    result.maximum = layer.number("maxLevel");
+    result.scale = layer.number("scale");
+    result.hidden = layer.number("hide");
+    result.exportLayer = version < 3 || layer.number("export");
+    result.discrete = layer.number("discrete");
+    return validUndergroundPockets(result) ? std::optional(std::move(result)) : std::nullopt;
 }
 
 std::optional<GroundCoverSettings> readGroundCover(const Object &layer) {
@@ -299,6 +334,7 @@ struct Masks {
     QByteArrayView selectedBlocks, selectedChunks, readOnly, absentBlocks, deciduous;
     std::vector<QByteArrayView> forests;
     QMap<QString, std::pair<const Object *, QByteArrayView>> groundCover;
+    QMap<QString, std::pair<const Object *, QByteArrayView>> undergroundPockets;
 };
 
 Masks layers(const Object &tile, bool &converted) {
@@ -330,7 +366,9 @@ Masks layers(const Object &tile, bool &converted) {
                 masks.forests.push_back(value->data);
                 converted = true;
             } else if (isGroundCover(*key)) {
-                masks.groundCover.insert(groundCoverId(*key), {key, array(*value, "bits")});
+                masks.groundCover.insert(customLayerId(*key), {key, array(*value, "bits")});
+            } else if (isUndergroundPockets(*key)) {
+                masks.undergroundPockets.insert(customLayerId(*key), {key, value->data});
             } else {
                 converted = true;
             }
@@ -549,9 +587,17 @@ static LegacyImport decode(const Surface &surface) {
         if (settings && !id.isEmpty()) { world.groundCover.insert(id, GroundCoverLayer{*settings}); }
         else { result.convertedLayers = true; }
     };
+    const auto addPockets = [&](const Object &definition, const QString &id) {
+        if (world.undergroundPockets.contains(id)) { return; }
+        auto pockets = readUndergroundPockets(definition);
+        if (pockets && !id.isEmpty()) { world.undergroundPockets.insert(id, std::move(*pockets)); }
+        else { result.convertedLayers = true; }
+    };
     if (const auto *custom = surface.dimension->get("customLayers")) {
         for (const auto *definition : custom->children) {
-            if (definition && isGroundCover(*definition)) { addGroundCover(*definition, groundCoverId(*definition)); }
+            if (!definition) { continue; }
+            if (isGroundCover(*definition)) { addGroundCover(*definition, customLayerId(*definition)); }
+            else if (isUndergroundPockets(*definition)) { addPockets(*definition, customLayerId(*definition)); }
         }
     }
     for (const auto &[origin, tile] : surface.tiles) {
@@ -563,6 +609,15 @@ static LegacyImport decode(const Surface &surface) {
         require(heights.size() == TileArea * (tall ? 4 : 2) && waters.size() == TileArea * (tall ? 2 : 1) &&
                 materials.size() == TileArea, "A WorldPainter tile has invalid terrain buffers.");
         const auto masks = layers(*tile, result.convertedLayers);
+        for (auto it = masks.undergroundPockets.cbegin(); it != masks.undergroundPockets.cend(); ++it) {
+            addPockets(*it->first, it.key());
+            auto imported = world.undergroundPockets.find(it.key());
+            if (imported == world.undergroundPockets.end()) { continue; }
+            const auto buffer = it->second;
+            for (int i = 0; i < std::min(TileArea, int(buffer.size() * 2)); ++i) {
+                world.setPocketIntensity(imported.value(), origin + QPoint(i % TileSize, i / TileSize), nibble(buffer, i));
+            }
+        }
         for (auto it = masks.groundCover.cbegin(); it != masks.groundCover.cend(); ++it) {
             addGroundCover(*it->first, it.key());
             auto imported = world.groundCover.find(it.key());
@@ -653,7 +708,7 @@ std::pair<QString, GroundCoverSettings> readJavaGroundCoverPreset(const QString 
             "The file does not contain a WorldPainter Ground Cover layer.");
     const auto &layer = *stream.roots.front();
     auto settings = readGroundCover(layer);
-    auto id = groundCoverId(layer);
+    auto id = customLayerId(layer);
     require(settings.has_value() && !id.isEmpty() && id.size() <= 4096, "The Ground Cover preset has unsupported settings.");
     return {std::move(id), std::move(*settings)};
 }
@@ -833,6 +888,13 @@ void writeLegacyCopy(QByteArrayView source, const Project &project, const QStrin
                 world.frostSettings == initial.frostSettings && world.overlays == initial.overlays &&
                 world.showOverlays == initial.showOverlays && world.edges == initial.edges,
                 "Changed generator settings, borders, reference images or name cannot be written to this Java dimension yet.");
+        require(world.undergroundPockets.keys() == initial.undergroundPockets.keys(), "Java copies can paint existing Underground Pockets layers.");
+        for (auto layer = world.undergroundPockets.cbegin(); layer != world.undergroundPockets.cend(); ++layer) {
+            auto settings = layer.value();
+            const auto &before = *initial.undergroundPockets.constFind(layer.key());
+            settings.painted = before.painted;
+            require(settings == before, "Java copies preserve the Underground Pockets definitions.");
+        }
         for (auto after = world.groundCover.cbegin(); after != world.groundCover.cend(); ++after) {
             const auto before = initial.groundCover.constFind(after.key());
             if (before == initial.groundCover.cend() || before->settings != after->settings) {
@@ -844,7 +906,7 @@ void writeLegacyCopy(QByteArrayView source, const Project &project, const QStrin
             if (!world.groundCover.contains(before.key())) { coverEdits.emplace_back(key, &world, before.key(), before->settings); }
         }
         if (world.bounds == initial.bounds && world.cells == initial.cells && world.spawn == initial.spawn &&
-            world.groundCover == initial.groundCover) { continue; }
+            world.groundCover == initial.groundCover && world.undergroundPockets == initial.undergroundPockets) { continue; }
         altered = true;
         if (surface.key == Overworld && world.spawn != initial.spawn) {
             const auto *spawn = surface.root->get("spawnPoint");
@@ -870,9 +932,9 @@ void writeLegacyCopy(QByteArrayView source, const Project &project, const QStrin
             const auto materials = array(*tile, "terrain");
             bool ignored = false;
             const auto masks = layers(*tile, ignored);
-            std::map<std::pair<QString, bool>, std::size_t> pending;
+            std::map<std::tuple<QString, bool, bool>, std::size_t> pending;
             const auto writableLayer = [&](const QString &name, QByteArrayView original, int index, int width, int length, bool bits, bool custom = false) {
-                if (const auto previous = pending.find({name, custom}); previous != pending.end()) {
+                if (const auto previous = pending.find({name, custom, bits}); previous != pending.end()) {
                     auto &bytes = deferred[previous->second].bytes;
                     if (index + width > bytes.size()) { bytes.resize(index + width, '\0'); }
                     return bytes.data() + index;
@@ -883,7 +945,7 @@ void writeLegacyCopy(QByteArrayView source, const Project &project, const QStrin
                     const auto *current = offsetOf(original, "Missing Java tile layer buffer.", 0, original.size());
                     std::copy_n(current, original.size(), bytes.data());
                 }
-                pending.emplace(std::pair{name, custom}, deferred.size());
+                pending.emplace(std::tuple{name, custom, bits}, deferred.size());
                 return deferred.emplace_back(DeferredLayer{key, tileIndex, name, bits, std::move(bytes), custom}).bytes.data() + index;
             };
             const auto patchBit = [&](const QString &name, QByteArrayView bits, int index, bool enabled, bool chunk = false, bool custom = false) {
@@ -900,6 +962,18 @@ void writeLegacyCopy(QByteArrayView source, const Project &project, const QStrin
                     const QPoint point = origin + QPoint(i % TileSize, i / TileSize);
                     const bool painted = world.hasGroundCover(layer.value(), point);
                     if (painted != bit(bits, i)) { patchBit(layer.key(), bits, i, painted, false, true); }
+                }
+            }
+            for (auto layer = world.undergroundPockets.cbegin(); layer != world.undergroundPockets.cend(); ++layer) {
+                const auto before = masks.undergroundPockets.constFind(layer.key());
+                const auto nibbles = before != masks.undergroundPockets.cend() ? before->second : QByteArrayView{};
+                if (nibbles.isEmpty() && layer->painted.isEmpty()) { continue; }
+                for (int i = 0; i < TileArea; ++i) {
+                    const auto value = world.pocketIntensity(layer.value(), origin + QPoint(i % TileSize, i / TileSize));
+                    if (value == nibble(nibbles, i)) { continue; }
+                    auto *byte = writableLayer(layer.key(), nibbles, i / 2, 1, TileArea / 2, false, true);
+                    const int shift = i % 2 * 4;
+                    *byte = char((quint8(*byte) & ~(15 << shift)) | (value << shift));
                 }
             }
             const Cell cropped{.present = false};

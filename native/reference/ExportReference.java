@@ -38,6 +38,7 @@ import org.pepsoft.worldpainter.layers.Chasms;
 import org.pepsoft.worldpainter.layers.Frost;
 import org.pepsoft.worldpainter.layers.ReadOnly;
 import org.pepsoft.worldpainter.layers.groundcover.GroundCoverLayer;
+import org.pepsoft.worldpainter.layers.pockets.UndergroundPocketsLayer;
 import org.pepsoft.worldpainter.layers.exporters.AbstractCavesExporter.CaveDecorationSettings;
 import org.pepsoft.worldpainter.layers.exporters.CavernsExporter.CavernsSettings;
 import org.pepsoft.worldpainter.layers.exporters.CavesExporter.CavesSettings;
@@ -125,11 +126,26 @@ public final class ExportReference {
             case "controlledEndlessWater15" -> DefaultPlugin.JAVA_ANVIL_1_15;
             case "controlledEndlessVoid12" -> DefaultPlugin.JAVA_ANVIL;
             case "controlledEndlessVoidRegion" -> DefaultPlugin.JAVA_MCREGION;
-            case "controlledStoneMix12", "controlledCustom12", "controlledGroundCover12" -> DefaultPlugin.JAVA_ANVIL;
+            case "controlledStoneMix12", "controlledCustom12", "controlledGroundCover12", "controlledPockets12" -> DefaultPlugin.JAVA_ANVIL;
             default -> DefaultPlugin.JAVA_ANVIL_1_21_11;
         };
         Configuration.setInstance(new Configuration());
         WPPluginManager.initialise(UUID.fromString("315a64a1-1458-4b13-8a01-f4d95eae057c"), WPContext.INSTANCE);
+        if (args[0].equals("pockets-copy")) {
+            final var io = new WorldIO();
+            io.load(new FileInputStream(args[1]));
+            final var world = io.getWorld();
+            final var surface = world.getDimension(Dimension.Anchor.NORMAL_DETAIL);
+            final var gravel = surface.getCustomLayers().stream().filter(entry -> entry.getName().equals("Gravel deposit")).findFirst().orElseThrow();
+            if (surface.getLayerValueAt(gravel, -112, 40) != 15 || surface.getLayerValueAt(gravel, 34, 48) != 0) {
+                throw new IllegalStateException("The Java reader did not find the native Underground Pockets edits");
+            }
+            final var folder = Files.createDirectories(Path.of(args[2])).toFile();
+            new JavaWorldExporter(world, new WorldExportSettings(null, null, Set.of(WorldExportSettings.Step.CAVES,
+                    WorldExportSettings.Step.LIGHTING, WorldExportSettings.Step.LEAVES))).export(folder, world.getName(), null, null);
+            normalizeClock(folder.toPath().resolve(world.getName()));
+            return;
+        }
         if (args[0].equals("ground-cover-copy")) {
             final var io = new WorldIO();
             io.load(new FileInputStream(args[1]));
@@ -196,6 +212,35 @@ public final class ExportReference {
         if (args[0].equals("controlledUndergroundBiome")) { surface.setUndergroundBiome(175); }
         final var tile = factory.createTile(0, 0);
         surface.addTile(tile);
+        if (args[0].startsWith("controlledPockets")) {
+            surface.setLayerSettings(Resources.INSTANCE, null);
+            final var west = factory.createTile(-1, 0);
+            surface.addTile(west);
+            final var bands = new MixedMaterial("Ore bands", new MixedMaterial.Row[]{
+                    new MixedMaterial.Row(Material.get("minecraft:iron_ore"), 2, 1),
+                    new MixedMaterial.Row(Material.get("minecraft:red_sandstone"), 3, 1)}, -1, null,
+                    null, 0.125, -0.0625, true);
+            final var id = MixedMaterial.class.getDeclaredField("id");
+            id.setAccessible(true);
+            id.set(bands, new UUID(0x456789abcd124000L, 0x8100000000000036L));
+            final var ores = new UndergroundPocketsLayer("Banded ore", bands, null, 183, minHeight + 3, 49, 175, Color.ORANGE);
+            final var gravel = new UndergroundPocketsLayer("Gravel deposit", null, Terrain.GRAVEL, 1000, 44, 58, 80, Color.GRAY);
+            final var disabled = new UndergroundPocketsLayer("Disabled deposit", null, Terrain.SANDSTONE, 1000, 14, 29, 100, Color.BLUE);
+            disabled.setExport(false);
+            surface.setCustomLayers(List.of(ores, gravel, disabled));
+            for (int z = 0; z < 104; z++) {
+                for (int x = -24; x < 111; x++) {
+                    final var target = x < 0 ? west : tile;
+                    final int local = x & 127;
+                    target.setHeight(local, z, 46 + Math.floorMod(x * 3 + z, 12) * 1.125f);
+                    if (x >= -20 && x < 58 && z >= 4 && z < 80) {
+                        target.setLayerValue(ores, local, z, Math.floorMod(x + z, 14) + 1);
+                    }
+                    if (x >= 20 && x < 83 && z >= 36 && z < 91) { target.setLayerValue(gravel, local, z, 15); }
+                    if (x >= 82 && x < 106 && z >= 41 && z < 94) { target.setLayerValue(disabled, local, z, 15); }
+                }
+            }
+        }
         if (args[0].startsWith("controlledGroundCover")) {
             final var west = factory.createTile(-1, 0);
             surface.addTile(west);
@@ -437,11 +482,24 @@ public final class ExportReference {
             writeGroundCoverProjects(world, project, new File(args[2]));
             return;
         }
+        if (args[0].startsWith("controlledPockets") && args.length == 3) {
+            final var metadata = projectMetadata(world);
+            writeProject(world, project, metadata);
+            final var gravel = surface.getCustomLayers().stream().filter(entry -> entry.getName().equals("Gravel deposit")).findFirst().orElseThrow();
+            for (int dz = -1; dz <= 1; dz++) {
+                for (int dx = -1; dx <= 1; dx++) {
+                    surface.setLayerValueAt(gravel, -112 + dx, 40 + dz, 15);
+                    surface.setLayerValueAt(gravel, 34 + dx, 48 + dz, 0);
+                }
+            }
+            writeProject(world, new File(args[2]), metadata);
+            return;
+        }
         new WorldIO(world).save(new FileOutputStream(project));
         if (args[0].equals("dimensions")) { return; }
         final var skip = new java.util.HashSet<>(Set.of(WorldExportSettings.Step.CAVES,
                 WorldExportSettings.Step.LIGHTING, WorldExportSettings.Step.LEAVES));
-        if (!mineral) { skip.add(WorldExportSettings.Step.RESOURCES); }
+        if (!mineral && !args[0].startsWith("controlledPockets")) { skip.add(WorldExportSettings.Step.RESOURCES); }
         if (cavern || chasm || tunnels || lightCave) { skip.remove(WorldExportSettings.Step.CAVES); }
         if (lighting) { skip.remove(WorldExportSettings.Step.LIGHTING); }
         if (lightCave) {
@@ -463,12 +521,8 @@ public final class ExportReference {
         normalizeClock(folder.toPath().resolve(world.getName()));
     }
 
-    @SuppressWarnings("unchecked")
     private static void writeGroundCoverProjects(World2 world, File source, File edited) throws Exception {
-        final var method = WorldIO.class.getDeclaredMethod("getMetadata");
-        method.setAccessible(true);
-        final var metadata = (Map<String, Object>) method.invoke(new WorldIO(world));
-        metadata.put(World2.METADATA_KEY_TIMESTAMP, new Date(FIXED_TIME));
+        final var metadata = projectMetadata(world);
         writeProject(world, source, metadata);
         final var surface = world.getDimension(Dimension.Anchor.NORMAL_DETAIL);
         final var layer = surface.getCustomLayers().stream().filter(entry -> entry.getName().equals("Buried bands")).findFirst().orElseThrow();
@@ -479,6 +533,15 @@ public final class ExportReference {
             }
         }
         writeProject(world, edited, metadata);
+    }
+
+    @SuppressWarnings("unchecked")
+    private static Map<String, Object> projectMetadata(World2 world) throws Exception {
+        final var method = WorldIO.class.getDeclaredMethod("getMetadata");
+        method.setAccessible(true);
+        final var metadata = (Map<String, Object>) method.invoke(new WorldIO(world));
+        metadata.put(World2.METADATA_KEY_TIMESTAMP, new Date(FIXED_TIME));
+        return metadata;
     }
 
     private static void writeProject(World2 world, File file, Map<String, Object> metadata) throws Exception {

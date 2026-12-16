@@ -284,6 +284,50 @@ void exportGroundCover(const QString &source, const QString &destination, wp::Ex
         .starterChest = true, .clockMillis = 1700000000000LL});
 }
 
+void exportUndergroundPockets(const QString &source, const QString &destination, wp::ExportSettings::Edition edition, const QString &copy = {}) {
+    using namespace wp;
+    const auto imported = readLegacyWorld(source);
+    const auto &world = imported.world;
+    const auto layer = std::find_if(world.undergroundPockets.cbegin(), world.undergroundPockets.cend(), [](const auto &candidate) {
+        return candidate.name == "Banded ore";
+    });
+    require(world.undergroundPockets.size() == 3 && layer != world.undergroundPockets.cend() && layer->frequency == 183 &&
+            layer->scale == 175 && world.pocketIntensity(*layer, {-4, 17}) == 14 && !imported.convertedLayers,
+            "Imported Underground Pockets retain material settings and negative-coordinate paint");
+    QTemporaryDir directory;
+    require(directory.isValid(), "Could not create an Underground Pockets test directory");
+    const auto path = directory.filePath("pockets.wpnative");
+    writeWorkspace(imported.project(), path);
+    const auto saved = readWorkspace(path);
+    require(saved.dimensions.constFind(Overworld)->undergroundPockets == world.undergroundPockets,
+            "Native workspace retained Underground Pockets");
+    if (!copy.isEmpty()) {
+        const auto gravel = std::find_if(world.undergroundPockets.cbegin(), world.undergroundPockets.cend(), [](const auto &candidate) {
+            return candidate.name == "Gravel deposit";
+        });
+        require(gravel != world.undergroundPockets.cend(), "Missing gravel deposit layer");
+        Document document;
+        document.replace(saved);
+        const Brush brush{.tool = Tool::Layer, .shape = BrushShape::Square, .radius = 1, .strength = 100, .undergroundPockets = gravel.key()};
+        const auto intensity = [&](QPoint point) { return document.world().pocketIntensity(*document.world().undergroundPockets.constFind(gravel.key()), point); };
+        document.applyBrush(brush, {-112, 40});
+        document.applyBrush(brush, {34, 48}, true);
+        require(intensity({-112, 40}) == 15 && intensity({34, 48}) == 0, "Underground Pockets painting and erasing");
+        document.history().undo();
+        document.history().undo();
+        require(intensity({-112, 40}) == 0 && intensity({34, 48}) == 15, "Underground Pockets paint undo");
+        document.history().redo();
+        document.history().redo();
+        const auto edited = document.project();
+        writeLegacyCopy(edited.legacySource, edited, copy);
+        require(readLegacyWorld(copy).world.undergroundPockets == document.world().undergroundPockets,
+                "Java copy retained both Underground Pockets edits");
+    }
+    exportAnvil(saved, destination, {.mode = ExportSettings::Mode::Survival, .allowCommands = false,
+        .edition = edition, .layout = ExportSettings::Layout::WorldPainter, .subsurface = ExportSettings::Subsurface::Project,
+        .starterChest = true, .includeResources = true, .clockMillis = 1700000000000LL});
+}
+
 void checkCustomMaterialAuthoring(const QString &original, const QString &edited) {
     using namespace wp;
     const auto slot = [](int offset) { return Terrain(int(Terrain::CustomFirst) + offset); };
@@ -458,6 +502,39 @@ int main(int argc, char **argv) {
         if (arguments.size() >= 5 && arguments[1] == "--export-ground-cover") {
             exportGroundCover(arguments[2], arguments[3],
                 arguments[4] == "1.12" ? ExportSettings::Edition::Java112 : ExportSettings::Edition::Java12111, arguments.value(5));
+            return 0;
+        }
+        if (arguments.size() >= 5 && arguments[1] == "--export-underground-pockets") {
+            exportUndergroundPockets(arguments[2], arguments[3],
+                arguments[4] == "1.12" ? ExportSettings::Edition::Java112 : ExportSettings::Edition::Java12111, arguments.value(5));
+            return 0;
+        }
+        if (arguments.size() == 4 && arguments[1] == "--check-underground-pockets") {
+            QTemporaryDir directory;
+            require(directory.isValid(), "Could not create an Underground Pockets parity directory");
+            const auto modern = directory.filePath("modern");
+            const auto legacy = directory.filePath("legacy");
+            const auto edited = directory.filePath("painted.world");
+            exportUndergroundPockets(arguments[2], modern, ExportSettings::Edition::Java12111, edited);
+            exportUndergroundPockets(arguments[3], legacy, ExportSettings::Edition::Java112);
+            const auto matches = [](const QString &path, QByteArrayView digest) {
+                QFile created(path);
+                return created.open(QIODevice::ReadOnly) && QCryptographicHash::hash(created.readAll(), QCryptographicHash::Sha256).toHex() == digest;
+            };
+            require(matches(edited, "ff974b45cedfef335185b3ec99dcc4d3db0a5c919fd2985d8a6b62e65a307531"),
+                    "Underground Pockets project edit differs from the Java reference");
+            for (const auto &[file, modernHash, legacyHash] : {
+                    std::tuple{"level.dat", "2394caa5327f336816e6e5b155bd8ff3be56230a85de4782c957382bbef88cce",
+                               "8a31643b022a4eab63795a352064234816d37f180b15808c4fcca18c3f533123"},
+                    {"session.lock", "121bd109d766c8df8316f3924cbb3023e02ae3d4e0fdd3174dd7736eba53ac0f",
+                                     "121bd109d766c8df8316f3924cbb3023e02ae3d4e0fdd3174dd7736eba53ac0f"},
+                    {"region/r.-1.0.mca", "f217a22ac4e83acd052e2cc28da76ae0564caae2015a3fa4eb2b004b1a7883ed",
+                                          "d62f853204b8ea40d7018ae52feb258dfef6c4dfbfcedea01be6b29c958c9fbf"},
+                    {"region/r.0.0.mca", "29080a73d5a6aaa1cd888623426884d3759ee7b7b6dd0cc7d974d917621ed1cb",
+                                         "a972942f3e1eeab0f5f05bf2bf42eb42ac4ea23291674572a2283aebccc2e9fb"}}) {
+                require(matches(QDir(modern).filePath(file), modernHash) && matches(QDir(legacy).filePath(file), legacyHash),
+                        "Underground Pockets Minecraft export differs from the Java reference");
+            }
             return 0;
         }
         if (arguments.size() == 4 && arguments[1] == "--author-ground-cover") {

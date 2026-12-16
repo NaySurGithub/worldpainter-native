@@ -26,14 +26,15 @@ using Entries = std::vector<std::pair<const Object *, const Object *>>;
 constexpr int TileSize = 128;
 constexpr int TileArea = TileSize * TileSize;
 constexpr auto GroundCoverClass = "org.pepsoft.worldpainter.layers.groundcover.GroundCoverLayer";
+constexpr auto UndergroundPocketsClass = "org.pepsoft.worldpainter.layers.pockets.UndergroundPocketsLayer";
 
 const Object &field(const Object &object, const QString &name) {
     if (const auto *value = object.get(name)) { return *value; }
     throw std::runtime_error(QStringLiteral("Missing %1 in the Java project schema.").arg(name).toStdString());
 }
 
-bool isGroundCover(const Object *layer, QStringView id) {
-    if (!layer || !layer->is(GroundCoverClass)) { return false; }
+bool isCustomLayer(const Object *layer, QStringView id, bool bitLayer) {
+    if (!layer || !layer->is(bitLayer ? GroundCoverClass : UndergroundPocketsClass)) { return false; }
     const auto *identity = layer->get("id");
     if (!identity) { identity = layer->get("name"); }
     return identity && identity->text == id;
@@ -719,6 +720,9 @@ private:
     }
 
     Object &makeDimension(DimensionKey key, const World &world, const Object &root, JavaRandom &identities) {
+        if (!world.undergroundPockets.isEmpty()) {
+            throw std::runtime_error("Use a native workspace or a copy of the source Java project to retain Underground Pockets.");
+        }
         if (key.id < Overworld.id || key.id > End.id || world.bounds.isEmpty() ||
             world.bounds.width() > MaxExtent || world.bounds.height() > MaxExtent ||
             world.cells.size() != qsizetype(world.bounds.width()) * world.bounds.height()) {
@@ -882,6 +886,9 @@ public:
                 if (value->is(GroundCoverClass)) {
                     if (const auto *id = value->get("id")) { existingGroundCover_.try_emplace(id->text, value.get()); }
                     else if (const auto *name = value->get("name")) { existingGroundCover_.try_emplace(name->text, value.get()); }
+                } else if (value->is(UndergroundPocketsClass)) {
+                    if (const auto *id = value->get("id")) { existingPockets_.try_emplace(id->text, value.get()); }
+                    else if (const auto *name = value->get("name")) { existingPockets_.try_emplace(name->text, value.get()); }
                 }
             }
             if (value->kind == Object::Kind::Enum) {
@@ -902,7 +909,7 @@ public:
         for (std::size_t i = 0; i < map.children.size(); i += 2) {
             const auto *key = map.children[i];
             const auto *value = map.children[i + 1];
-            if (buffer.custom ? isGroundCover(key, buffer.layer) :
+            if (buffer.custom ? isCustomLayer(key, buffer.layer, buffer.bitLayer) :
                                 key && key->descriptor && key->descriptor->text.section('.', -1) == buffer.layer) {
                 if (!value) { continue; }
                 auto &array = edit(buffer.bitLayer ? field(*value, "bits") : *value);
@@ -911,8 +918,8 @@ public:
             }
             entries.emplace_back(key, value);
         }
-        const auto *custom = buffer.custom ? findGroundCover(buffer.dimension, buffer.layer) : nullptr;
-        if (buffer.custom && !custom) { throw std::runtime_error("The Java Ground Cover definition is missing."); }
+        const auto *custom = buffer.custom ? findCustomLayer(buffer.dimension, buffer.layer, buffer.bitLayer) : nullptr;
+        if (buffer.custom && !custom) { throw std::runtime_error("The Java custom layer definition is missing."); }
         const auto &key = custom ? *custom : layer(buffer.layer);
         auto &array = target_.create(Object::Kind::Array);
         array.arrayBytes = std::move(buffer.bytes);
@@ -932,7 +939,7 @@ public:
 
     void updateGroundCover(const JavaGroundCoverEdit &update) {
         auto &dimension = edit(*update.dimension);
-        const auto *original = findGroundCover(&dimension, update.id);
+        const auto *original = findCustomLayer(&dimension, update.id, true);
         const auto edited = update.world->groundCover.constFind(update.id);
         const Object *replacement = nullptr;
         if (edited != update.world->groundCover.cend()) {
@@ -941,7 +948,7 @@ public:
         }
         const auto *existing = dimension.get("customLayers");
         auto layers = existing ? existing->children : std::vector<const Object *>{};
-        const auto entry = std::find_if(layers.begin(), layers.end(), [&](const auto *layer) { return isGroundCover(layer, update.id); });
+        const auto entry = std::find_if(layers.begin(), layers.end(), [&](const auto *layer) { return isCustomLayer(layer, update.id, true); });
         if (entry != layers.end()) {
             if (replacement) { *entry = replacement; }
             else { layers.erase(entry); }
@@ -960,7 +967,7 @@ public:
             const auto *bits = tile->get("bitLayerData");
             if (!bits) { continue; }
             auto entries = mapEntries(*bits);
-            const auto match = std::find_if(entries.begin(), entries.end(), [&](const auto &pair) { return isGroundCover(pair.first, update.id); });
+            const auto match = std::find_if(entries.begin(), entries.end(), [&](const auto &pair) { return isCustomLayer(pair.first, update.id, true); });
             if (match == entries.end()) { continue; }
             if (replacement) { match->first = replacement; }
             else { entries.erase(match); }
@@ -1003,6 +1010,18 @@ public:
                     if (update.world->hasGroundCover(layer.value(), origin + QPoint(i % TileSize, i / TileSize))) { mask.set(i); }
                 }
                 if (mask.used) { put({added, layer.key(), true, mask.bytes(), true, &dimension}); }
+            }
+            for (auto layer = update.world->undergroundPockets.cbegin(); layer != update.world->undergroundPockets.cend(); ++layer) {
+                if (layer->painted.isEmpty()) { continue; }
+                QByteArray nibbles(TileArea / 2, 0);
+                bool any = false;
+                for (int i = 0; i < TileArea; ++i) {
+                    const auto value = update.world->pocketIntensity(layer.value(), origin + QPoint(i % TileSize, i / TileSize));
+                    if (!value) { continue; }
+                    nibbles[i / 2] = char(quint8(nibbles.at(i / 2)) | (value << (i % 2 * 4)));
+                    any = true;
+                }
+                if (any) { put({added, layer.key(), false, std::move(nibbles), true, &dimension}); }
             }
         }
         QRect bounds;
@@ -1097,15 +1116,16 @@ public:
 private:
     static Object &edit(const Object &object) { return const_cast<Object &>(object); }
 
-    const Object *findGroundCover(const Object *dimension, const QString &id) const {
+    const Object *findCustomLayer(const Object *dimension, const QString &id, bool bitLayer) const {
         if (const auto *layers = dimension ? dimension->get("customLayers") : nullptr) {
             const auto found = std::find_if(layers->children.cbegin(), layers->children.cend(), [&](const auto *layer) {
-                return isGroundCover(layer, id);
+                return isCustomLayer(layer, id, bitLayer);
             });
             if (found != layers->children.cend()) { return *found; }
         }
-        const auto found = existingGroundCover_.find(id);
-        return found == existingGroundCover_.end() ? nullptr : found->second;
+        const auto &layers = bitLayer ? existingGroundCover_ : existingPockets_;
+        const auto found = layers.find(id);
+        return found == layers.end() ? nullptr : found->second;
     }
 
     Object &editGroundCover(const Object &original, const Object &source, const GroundCoverSettings &before, const GroundCoverSettings &after) {
@@ -1240,6 +1260,7 @@ private:
     ProjectWriter builder_;
     std::map<QString, const Object *> existingLayers_;
     std::map<QString, const Object *> existingGroundCover_;
+    std::map<QString, const Object *> existingPockets_;
     std::vector<std::pair<TerrainMaterial, const Object *>> existingMaterials_;
     std::map<std::pair<QString, QString>, const Object *> existingEnums_;
     std::multimap<QString, const Object *> descriptors_;
