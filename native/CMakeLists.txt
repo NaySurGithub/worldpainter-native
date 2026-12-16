@@ -53,6 +53,10 @@ if(BUILD_TESTING)
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/ground-cover.world"
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/ground-cover-1.12.world")
     add_test(NAME ground_cover_authoring_parity COMMAND worldpainter_checks --check-ground-cover-authoring)
+    foreach(preset river patterned)
+        add_test(NAME ground_cover_preset_${preset} COMMAND worldpainter_checks --roundtrip-ground-cover-preset
+            "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/ground-cover-${preset}.layer")
+    endforeach()
     add_executable(export_parity tests/export_parity.cpp)
     target_link_libraries(export_parity PRIVATE worldpainter_core)
     add_test(NAME export_parity COMMAND export_parity)

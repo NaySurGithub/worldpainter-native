@@ -44,12 +44,14 @@ Canvas::Canvas(Document &document, QWidget *parent) : QWidget(parent), document_
         endSelectionCopy();
         raster_ = QImage(document_.world().bounds.size(), QImage::Format_RGB32);
         loadOverlays();
+        loadGroundCoverPatterns();
         rebuild(document_.world().bounds);
         fitWorld();
     });
     connect(&document_, &Document::changed, this, [this](QRect area) { rebuild(area.adjusted(-2, -2, 2, 2)); });
     connect(&document_, &Document::spawnChanged, this, [this] { update(); });
     connect(&document_, &Document::overlaysChanged, this, &Canvas::loadOverlays);
+    connect(&document_, &Document::groundCoverChanged, this, &Canvas::loadGroundCoverPatterns);
     connect(&document_.history(), &QUndoStack::indexChanged, this, &Canvas::endSelectionCopy);
 }
 
@@ -90,17 +92,30 @@ void Canvas::endSelectionCopy() {
     update();
 }
 
+void Canvas::loadGroundCoverPatterns() {
+    groundCoverPatterns_.clear();
+    const auto &layers = document_.world().groundCover;
+    for (auto it = layers.cbegin(); it != layers.cend(); ++it) {
+        if (it->settings.pattern.isEmpty()) { continue; }
+        auto pattern = QImage::fromData(it->settings.pattern);
+        if (!pattern.isNull()) { groundCoverPatterns_.insert(it.key(), std::move(pattern)); }
+    }
+}
+
 void Canvas::rebuild(QRect area) {
     if (raster_.isNull()) { return; }
     const auto &world = document_.world();
     area = area.intersected(world.bounds);
-    std::vector<const GroundCoverLayer *> covers;
+    struct CoverPaint { const GroundCoverLayer *layer; const QImage *pattern; };
+    std::vector<CoverPaint> covers;
     if (layersVisible_ && view_ != View::Elevation && view_ != View::Biomes) {
-        for (const auto &layer : world.groundCover) {
-            if (!layer.settings.hidden && !layer.painted.isEmpty()) { covers.push_back(&layer); }
+        for (auto it = world.groundCover.cbegin(); it != world.groundCover.cend(); ++it) {
+            if (it->settings.hidden || it->painted.isEmpty()) { continue; }
+            const auto pattern = groundCoverPatterns_.constFind(it.key());
+            covers.push_back({&it.value(), pattern == groundCoverPatterns_.cend() ? nullptr : &pattern.value()});
         }
-        std::stable_sort(covers.begin(), covers.end(), [](const auto *a, const auto *b) {
-            return groundCoverOrder(a->settings, b->settings);
+        std::stable_sort(covers.begin(), covers.end(), [](const auto &a, const auto &b) {
+            return groundCoverOrder(a.layer->settings, b.layer->settings);
         });
     }
     const auto surface = [&](int x, int z, float fallback) {
@@ -155,9 +170,16 @@ void Canvas::rebuild(QRect area) {
                 }
             }
             if (cell.present && !hasLayer(cell, Layer::Void)) {
-                for (const auto *layer : covers) {
+                for (const auto &[layer, pattern] : covers) {
                     if (world.hasGroundCover(*layer, {x, z})) {
-                        pixel = blend(pixel, QColor::fromRgb(layer->settings.color), layer->settings.opacity);
+                        if (pattern) {
+                            const int u = (x % pattern->width() + pattern->width()) % pattern->width();
+                            const int v = (z % pattern->height() + pattern->height()) % pattern->height();
+                            const auto color = pattern->pixelColor(u, v);
+                            pixel = blend(pixel, color, float(color.alphaF()) * layer->settings.opacity);
+                        } else {
+                            pixel = blend(pixel, QColor::fromRgb(layer->settings.color), layer->settings.opacity);
+                        }
                     }
                 }
             }

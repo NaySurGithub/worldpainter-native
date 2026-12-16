@@ -35,6 +35,7 @@ On Linux or Windows, use the same CMake configure and build steps with `CMAKE_PR
 - **Edit → Custom terrain** creates, edits, duplicates, and removes material mixes. The material picker shows each mix by name. Both `.wpnative` and Java `.world` saves carry the definitions, including block states, weights, noise, and layer variation. **Edit → Terrain layers** chooses the dimension's subsurface material and whether layers follow the terrain.
 - Import Java `.terrain` presets from the **Custom terrain** dialog, the **File** menu, or by dropping them on the editor. The dialog also exports presets, replaces a slot while preserving its painted columns, and imports selected presets from Java or native projects.
 - **Edit → Ground Cover** creates, edits, and removes Ground Cover layers in new and imported projects. Select a layer by name in the **Layer** brush. Paint with the primary button and erase with the secondary button. Native workspaces and Java projects retain the definitions and painted areas. Minecraft export applies the saved material, thickness, edge shape, layer anchor, and variation.
+- Import standalone Ground Cover `.layer` presets from the **Ground Cover** dialog, the **File** menu, or by dropping them on the editor. Export a selected layer from the dialog. Presets carry the material, layer settings, icon, and map paint pattern.
 - **Edit → Underground biome** sets the biome beneath the terrain's top layer. The surface keeps its painted or automatic biome.
 - **Carve Caverns, Chasms and Caves** applies the painted layers with the depth limits and intensity from an imported Java project. The editor supports painting these layers and keeping their settings in a native project.
 - **Add cave mushrooms and glow lichen** uses the decoration ranges from imported Java projects. Glow lichen is available from Minecraft 1.17 onward and can be waterlogged.
@@ -174,6 +175,8 @@ The `ground_cover_parity` test compares complete Minecraft 1.21.11 and 1.12 save
 
 The `ground_cover_authoring_parity` test compares Java project bytes before and after renaming and recolouring a painted layer, changing its thickness, removing another painted layer, and adding a new one.
 
+Two `.layer` preset fixtures compare the complete files with Java WorldPainter and check that native workspaces retain the imported definitions. The patterned fixture contains a layered material, a transparent paint pattern, an icon, and an unset palette.
+
 ```sh
 java -Djava.awt.headless=true -Duser.home="$ref" -cp '/path/to/worldpainter/lib/*' \
   native/reference/ExportReference.java controlledCustomNoise "$ref/custom-noise"
@@ -195,6 +198,11 @@ java -Djava.awt.headless=true -Duser.home="$ref" -cp '/path/to/worldpainter/lib/
 native/build/worldpainter_checks --author-ground-cover "$ref/authored-cover-native.world" "$ref/edited-cover-native.world"
 cmp "$ref/authored-cover-java.world" "$ref/authored-cover-native.world"
 cmp "$ref/edited-cover-java.world" "$ref/edited-cover-native.world"
+java -Djava.awt.headless=true -Duser.home="$ref" -cp '/path/to/worldpainter/lib/*' \
+  native/reference/ProjectReference.java ground-cover-presets "$ref/ground-cover-presets"
+for preset in "$ref"/ground-cover-presets/*.layer; do
+  native/build/worldpainter_checks --roundtrip-ground-cover-preset "$preset"
+done
 ```
 
 ## Remaining parity work

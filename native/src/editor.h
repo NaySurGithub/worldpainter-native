@@ -73,6 +73,8 @@ private:
     void editUndergroundBiome();
     void manageCustomTerrain();
     void manageGroundCover();
+    bool importGroundCoverPresets(QStringList paths = {});
+    void exportGroundCoverPreset(const QString &id);
     void editTerrainLayers();
     bool importTerrainPresets(QStringList paths = {}, std::optional<Terrain> replace = std::nullopt);
     void importTerrainFromProject();
@@ -103,6 +105,7 @@ private:
     QLabel *zoom_ = nullptr;
     QString projectPath_;
     QString terrainPresetDirectory_;
+    QString groundCoverPresetDirectory_;
     QAction *legacySave_ = nullptr;
     McpWindow *mcp_ = nullptr;
     ReliefWindow *relief_ = nullptr;

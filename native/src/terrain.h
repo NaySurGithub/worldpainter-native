@@ -175,6 +175,12 @@ struct GroundCoverSettings {
     Anchor anchor = Anchor::Terrain;
     bool smooth = false;
     std::optional<CustomTerrain::Variation> variation;
+    QString description;
+    int biome = -1;
+    std::optional<int> paletteIndex;
+    bool discrete = false;
+    QByteArray icon;
+    QByteArray pattern;
     bool operator==(const GroundCoverSettings &) const = default;
 };
 
@@ -185,6 +191,7 @@ struct GroundCoverLayer {
 };
 
 bool groundCoverOrder(const GroundCoverSettings &a, const GroundCoverSettings &b);
+QString groundCoverDescription(const GroundCoverSettings &settings);
 
 struct CaveLayerSettings {
     struct ElevationRange {
@@ -338,6 +345,7 @@ public:
     void setTerrainLayers(std::optional<Terrain> subsurface, bool topFollowsTerrain, bool subsurfaceFollowsTerrain);
     void setCustomTerrain(Terrain slot, std::optional<CustomTerrain> definition);
     void setGroundCover(QString id, std::optional<GroundCoverSettings> settings);
+    void importGroundCoverPresets(QMap<QString, GroundCoverSettings> presets);
     QList<Terrain> importCustomTerrains(QVector<CustomTerrain> definitions, bool duplicateIdentities);
     bool usesTerrain(Terrain terrain) const;
     void setSelection(bool selected);

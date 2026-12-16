@@ -464,6 +464,29 @@ int main(int argc, char **argv) {
             authorGroundCover(arguments[2], arguments[3]);
             return 0;
         }
+        if ((arguments.size() == 3 || arguments.size() == 4) && arguments[1] == "--roundtrip-ground-cover-preset") {
+            const auto [id, settings] = readJavaGroundCoverPreset(arguments[2]);
+            QTemporaryDir directory;
+            require(directory.isValid(), "Could not create a Ground Cover preset test directory");
+            const auto output = arguments.size() == 4 ? arguments[3] : directory.filePath("ground-cover.layer");
+            writeJavaGroundCoverPreset(id, settings, output);
+            require(readJavaGroundCoverPreset(output) == std::pair(id, settings), "Ground Cover preset settings changed");
+            if (arguments.size() == 3) {
+                QFile created(output), expected(arguments[2]);
+                require(created.open(QIODevice::ReadOnly) && expected.open(QIODevice::ReadOnly) && created.readAll() == expected.readAll(),
+                        "Ground Cover preset bytes differ from the Java reference");
+            }
+            Document document;
+            document.replace(flatJavaProject());
+            document.importGroundCoverPresets({{id, settings}});
+            const auto path = directory.filePath("ground-cover.wpnative");
+            writeWorkspace(document.project(), path);
+            require(readWorkspace(path).dimensions.constFind(Overworld)->groundCover == document.world().groundCover,
+                    "Ground Cover preset settings changed in the native project");
+            document.history().undo();
+            require(document.world().groundCover.isEmpty(), "Ground Cover preset import did not undo");
+            return 0;
+        }
         if (arguments.size() == 2 && arguments[1] == "--check-ground-cover-authoring") {
             QTemporaryDir directory;
             require(directory.isValid(), "Could not create a Ground Cover authoring directory");

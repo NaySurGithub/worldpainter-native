@@ -175,7 +175,8 @@ QMap<Terrain, CustomTerrain> decodeCustomTerrain(QByteArrayView bytes) {
 }
 
 bool validGroundCover(const GroundCoverSettings &layer) {
-    if (layer.name.size() > 4096 || layer.palette.size() > 4096 || layer.thickness == 0 ||
+    if (layer.name.size() > 4096 || layer.palette.size() > 4096 || layer.description.size() > 32768 ||
+        layer.icon.size() > 16 * 1024 * 1024 || layer.pattern.size() > 16 * 1024 * 1024 || layer.thickness == 0 ||
         layer.thickness < -4096 || layer.thickness > 4096 || layer.edgeWidth < 1 || layer.edgeWidth > 4096 ||
         layer.edge > GroundCoverSettings::Edge::Rounded || layer.anchor > GroundCoverSettings::Anchor::Top ||
         !std::isfinite(layer.opacity) || layer.opacity < 0 || layer.opacity > 1 || !validCustomTerrain(layer.material)) { return false; }
@@ -196,7 +197,13 @@ QByteArray encodeGroundCover(const QMap<QString, GroundCoverLayer> &layers, qsiz
             {"width", settings.edgeWidth}, {"edge", int(settings.edge)}, {"anchor", int(settings.anchor)},
             {"smooth", settings.smooth}, {"material", terrainJson(settings.material)}};
         if (!settings.palette.isNull()) { entry["palette"] = settings.palette; }
+        if (!settings.description.isNull()) { entry["description"] = settings.description; }
         if (settings.exportIndex) { entry["index"] = *settings.exportIndex; }
+        if (settings.paletteIndex) { entry["paletteIndex"] = *settings.paletteIndex; }
+        if (settings.biome != -1) { entry["biome"] = settings.biome; }
+        if (settings.discrete) { entry["discrete"] = true; }
+        if (!settings.icon.isEmpty()) { entry["icon"] = QString::fromLatin1(settings.icon.toBase64()); }
+        if (!settings.pattern.isEmpty()) { entry["pattern"] = QString::fromLatin1(settings.pattern.toBase64()); }
         if (settings.variation) {
             entry["variation"] = QJsonObject{{"range", settings.variation->range}, {"roughness", settings.variation->roughness},
                 {"scale", settings.variation->scale}, {"seed", QString::number(settings.variation->seed)}};
@@ -222,8 +229,14 @@ QMap<QString, GroundCoverLayer> decodeGroundCover(QByteArrayView bytes, qsizetyp
         auto &settings = layer.settings;
         settings.name = entry["name"].toString();
         settings.palette = entry["palette"].toString();
+        settings.description = entry["description"].toString();
         settings.material = terrainFromJson(entry["material"].toObject());
         if (entry.contains("index")) { settings.exportIndex = entry["index"].toInt(); }
+        if (entry.contains("paletteIndex")) { settings.paletteIndex = entry["paletteIndex"].toInt(); }
+        settings.biome = entry["biome"].toInt(-1);
+        settings.discrete = entry["discrete"].toBool();
+        settings.icon = QByteArray::fromBase64(entry["icon"].toString().toLatin1());
+        settings.pattern = QByteArray::fromBase64(entry["pattern"].toString().toLatin1());
         settings.priority = entry["priority"].toInt(30);
         settings.color = entry["color"].toString().toUInt(nullptr, 16);
         settings.opacity = float(entry["opacity"].toDouble(1));

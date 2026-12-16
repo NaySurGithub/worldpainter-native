@@ -301,6 +301,12 @@ bool groundCoverOrder(const GroundCoverSettings &a, const GroundCoverSettings &b
     return a.name < b.name;
 }
 
+QString groundCoverDescription(const GroundCoverSettings &settings) {
+    return settings.description.isNull()
+        ? QStringLiteral("a %1 block layer of %2 on top of the terrain").arg(settings.thickness).arg(settings.name)
+        : settings.description;
+}
+
 World generate(QString name, QRect bounds, qint64 seed, int seaLevel, Landscape landscape) {
     validateBounds(bounds);
     require(seaLevel >= MinY && seaLevel <= MaxY, "Water level is outside the build height limits.");
@@ -805,6 +811,7 @@ void Document::setGroundCover(QString id, std::optional<GroundCoverSettings> set
     auto layers = world_.groundCover;
     require(!id.isEmpty() && id.size() <= 4096, "Choose a valid Ground Cover layer identity.");
     if (settings) {
+        require(layers.contains(id) || layers.size() < 1024, "This dimension has reached the Ground Cover layer limit.");
         require(validGroundCover(*settings), "The Ground Cover layer has invalid settings.");
         auto &layer = layers[id];
         if (settings->material.identity.isNull()) {
@@ -817,6 +824,19 @@ void Document::setGroundCover(QString id, std::optional<GroundCoverSettings> set
     if (layers != world_.groundCover) {
         history_.push(new GroundCoverCommand(*this, std::move(layers), settings ? "Edit Ground Cover" : "Remove Ground Cover"));
     }
+}
+
+void Document::importGroundCoverPresets(QMap<QString, GroundCoverSettings> presets) {
+    endStroke();
+    auto layers = world_.groundCover;
+    require(presets.size() <= 1024 - layers.size(), "There is not enough room for these Ground Cover presets.");
+    for (auto it = presets.begin(); it != presets.end(); ++it) {
+        require(!it.key().isEmpty() && it.key().size() <= 4096 && validGroundCover(it.value()), "The Ground Cover preset is invalid.");
+        require(!layers.contains(it.key()), "A Ground Cover preset with this identity is already present.");
+        if (it->material.identity.isNull()) { it->material.identity = QUuid::createUuid(); }
+        layers.insert(it.key(), GroundCoverLayer{.settings = std::move(it.value())});
+    }
+    if (!presets.isEmpty()) { history_.push(new GroundCoverCommand(*this, std::move(layers), "Import Ground Cover presets")); }
 }
 
 QList<Terrain> Document::importCustomTerrains(QVector<CustomTerrain> definitions, bool duplicateIdentities) {

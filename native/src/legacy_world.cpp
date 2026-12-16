@@ -256,6 +256,11 @@ std::optional<GroundCoverSettings> readGroundCover(const Object &layer) {
         }
     }
     result.opacity = version < 4 ? 1 : std::bit_cast<float>(quint32(layer.number("opacity", 0x3f800000)));
+    result.biome = version < 1 ? -1 : int(layer.number("biome", -1));
+    result.discrete = layer.number("discrete");
+    if (const auto *index = layer.get("paletteIndex")) { result.paletteIndex = int(index->number("value")); }
+    result.icon = array(layer, "storedIcon").toByteArray();
+    result.pattern = array(layer, "storedPattern").toByteArray();
     result.hidden = layer.number("hide");
     result.exportLayer = version < 3 || layer.number("export");
     result.thickness = layer.number("thickness", 1);
@@ -278,6 +283,9 @@ std::optional<GroundCoverSettings> readGroundCover(const Object &layer) {
         result.anchor = GroundCoverSettings::Anchor::Bedrock;
     }
     result.smooth = layer.number("smooth");
+    if (const auto *description = layer.get("description"); description && description->text != groundCoverDescription(result)) {
+        result.description = description->text;
+    }
     if (const auto *variation = layer.get("noiseSettings")) {
         result.variation = CustomTerrain::Variation{int(variation->number("range")), int(variation->number("roughness")),
             std::bit_cast<float>(quint32(variation->number("scale", 0x3f800000))), variation->number("seed")};
@@ -637,6 +645,17 @@ CustomTerrain readJavaTerrainPreset(const QString &path) {
     auto material = decodeMixedMaterial(*stream.roots.front());
     require(material.has_value(), "The file does not contain a supported WorldPainter terrain preset.");
     return std::move(*material);
+}
+
+std::pair<QString, GroundCoverSettings> readJavaGroundCoverPreset(const QString &path) {
+    const auto stream = java::read(nbt::unzip(readJavaFile(path), 64 * 1024 * 1024));
+    require(stream.roots.size() == 1 && stream.roots.front() && isGroundCover(*stream.roots.front()),
+            "The file does not contain a WorldPainter Ground Cover layer.");
+    const auto &layer = *stream.roots.front();
+    auto settings = readGroundCover(layer);
+    auto id = groundCoverId(layer);
+    require(settings.has_value() && !id.isEmpty() && id.size() <= 4096, "The Ground Cover preset has unsupported settings.");
+    return {std::move(id), std::move(*settings)};
 }
 
 QMap<Terrain, CustomTerrain> readLegacyTerrainPresets(const QString &path) {

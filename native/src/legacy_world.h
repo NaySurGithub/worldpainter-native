@@ -16,6 +16,7 @@ struct LegacyImport {
 
 LegacyImport readLegacyWorld(const QString &path);
 CustomTerrain readJavaTerrainPreset(const QString &path);
+std::pair<QString, GroundCoverSettings> readJavaGroundCoverPreset(const QString &path);
 QMap<Terrain, CustomTerrain> readLegacyTerrainPresets(const QString &path);
 bool legacyTerrainDependency(QByteArrayView source, Terrain slot, const QList<DimensionKey> &editableDimensions);
 bool fillLegacyFactoryTerrain(QByteArrayView source, DimensionKey key, World &world, QRect retained);

@@ -145,6 +145,11 @@ public:
         return java::write(schema_);
     }
 
+    QByteArray writeGroundCoverPreset(const QString &id, const GroundCoverSettings &settings) {
+        schema_.roots = {&groundCover(id, settings, {})};
+        return java::write(schema_);
+    }
+
     QByteArray write(const Project &project) {
         const auto surface = project.dimensions.constFind(Overworld);
         if (surface == project.dimensions.cend() || !surface->contains(surface->spawn)) {
@@ -369,10 +374,16 @@ private:
         auto &value = clone(type("groundCover"));
         value.fields["id"] = &string(id);
         value.fields["name"] = &string(settings.name);
-        value.fields["description"] = &string(QStringLiteral("a %1 block layer of %2 on top of the terrain").arg(settings.thickness).arg(settings.name));
+        value.fields["description"] = &string(groundCoverDescription(settings));
         value.fields["palette"] = settings.palette.isNull() ? nullptr : &string(settings.palette);
         value.fields["index"] = settings.exportIndex ? &integer(*settings.exportIndex) : nullptr;
+        value.fields["paletteIndex"] = settings.paletteIndex ? &integer(*settings.paletteIndex) : nullptr;
+        const auto &bytes = field(*tallTile_, "terrain");
+        value.fields["storedIcon"] = settings.icon.isEmpty() ? nullptr : &array(bytes, settings.icon);
+        value.fields["storedPattern"] = settings.pattern.isEmpty() ? nullptr : &array(bytes, settings.pattern);
         value.scalars["priority"] = settings.priority;
+        value.scalars["biome"] = settings.biome;
+        value.scalars["discrete"] = settings.discrete;
         value.scalars["hide"] = settings.hidden;
         value.scalars["export"] = settings.exportLayer;
         value.scalars["opacity"] = std::bit_cast<quint32>(settings.opacity);
@@ -1104,9 +1115,12 @@ private:
             if (changed) { value.fields[name] = transplant(source.get(name)); }
         };
         setField("name", before.name != after.name);
-        setField("description", before.name != after.name || before.thickness != after.thickness);
+        setField("description", groundCoverDescription(before) != groundCoverDescription(after));
         setField("palette", before.palette != after.palette || before.palette.isNull() != after.palette.isNull());
         setField("index", before.exportIndex != after.exportIndex);
+        setField("paletteIndex", before.paletteIndex != after.paletteIndex);
+        setField("storedIcon", before.icon != after.icon);
+        setField("storedPattern", before.pattern != after.pattern);
         setField("edgeShape", before.edge != after.edge);
         setField("layerAnchor", before.anchor != after.anchor);
         setField("noiseSettings", before.variation != after.variation);
@@ -1118,6 +1132,8 @@ private:
             if (changed) { value.scalars[name] = source.number(name); }
         };
         setScalar("priority", before.priority != after.priority);
+        setScalar("biome", before.biome != after.biome);
+        setScalar("discrete", before.discrete != after.discrete);
         setScalar("thickness", before.thickness != after.thickness);
         setScalar("edgeWidth", before.edgeWidth != after.edgeWidth);
         setScalar("smooth", before.smooth != after.smooth);
@@ -1247,6 +1263,10 @@ void writeJavaProject(const Project &project, const QString &path, std::optional
 
 void writeJavaTerrainPreset(const CustomTerrain &terrain, const QString &path) {
     writeJavaFile(ProjectWriter(projectSchema(), 0).writeTerrainPreset(terrain), path);
+}
+
+void writeJavaGroundCoverPreset(const QString &id, const GroundCoverSettings &settings, const QString &path) {
+    writeJavaFile(ProjectWriter(projectSchema(), 0).writeGroundCoverPreset(id, settings), path);
 }
 
 void patchJavaProject(java::Stream &graph, const java::Object &root, std::vector<JavaTileLayerBuffer> buffers,

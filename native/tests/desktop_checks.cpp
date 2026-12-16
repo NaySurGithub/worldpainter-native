@@ -243,6 +243,7 @@ void DesktopChecks::paintGroundCover() {
     action->trigger();
     QCOMPARE(document->world().groundCover.size(), 1);
     const auto id = document->world().groundCover.cbegin().key();
+    const auto settings = document->world().groundCover.cbegin()->settings;
     canvas->fitWorld();
     canvas->setFocus();
     QTest::keyClick(canvas, Qt::Key_L);
@@ -258,6 +259,20 @@ void DesktopChecks::paintGroundCover() {
     QVERIFY(document->world().groundCover.constFind(id)->painted.isEmpty());
     document->history().undo();
     QVERIFY(document->world().groundCover.isEmpty());
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    const auto preset = directory.filePath("gravel.layer");
+    writeJavaGroundCoverPreset(id, settings, preset);
+    QMimeData mime;
+    mime.setUrls({QUrl::fromLocalFile(preset)});
+    QDragEnterEvent enter(QPoint(300, 240), Qt::CopyAction, &mime, Qt::LeftButton, Qt::NoModifier);
+    QCoreApplication::sendEvent(&editor, &enter);
+    QVERIFY(enter.isAccepted());
+    QDropEvent drop(QPointF(300, 240), Qt::CopyAction, &mime, Qt::LeftButton, Qt::NoModifier);
+    QCoreApplication::sendEvent(&editor, &drop);
+    QVERIFY(drop.isAccepted());
+    QVERIFY(document->world().groundCover.contains(id));
+    QCOMPARE(document->world().groundCover.constFind(id)->settings, settings);
 }
 } // namespace
 

@@ -347,6 +347,7 @@ std::optional<GroundCoverSettings> editGroundCover(QWidget *parent, GroundCoverS
             error->setText("Enter a name, a hexadecimal colour, and a nonzero thickness.");
             return;
         }
+        if (settings.name != title || settings.thickness != thickness->value()) { settings.description = {}; }
         settings.name = title;
         settings.thickness = thickness->value();
         settings.edge = GroundCoverSettings::Edge(edge->currentIndex());
@@ -360,7 +361,11 @@ std::optional<GroundCoverSettings> editGroundCover(QWidget *parent, GroundCoverS
         } else {
             settings.variation.reset();
         }
-        settings.color = parsed.rgb();
+        if (parsed.rgb() != settings.color) {
+            settings.pattern.clear();
+            settings.icon.clear();
+            settings.color = parsed.rgb();
+        }
         if (opacity->value() != initialOpacity) { settings.opacity = float(opacity->value() / 100); }
         settings.exportLayer = exportLayer->isChecked();
         dialog.accept();

@@ -173,11 +173,11 @@ QString droppedProject(const QMimeData &data) {
     return suffix == "world" || suffix == "wpnative" ? path : QString{};
 }
 
-QStringList droppedTerrainPresets(const QMimeData &data) {
+QStringList droppedPresets(const QMimeData &data, const QString &suffix) {
     QStringList paths;
     for (const auto &url : data.urls()) {
         const QFileInfo file(url.toLocalFile());
-        if (!url.isLocalFile() || !file.isFile() || file.suffix().compare("terrain", Qt::CaseInsensitive) != 0) { return {}; }
+        if (!url.isLocalFile() || !file.isFile() || file.suffix().compare(suffix, Qt::CaseInsensitive) != 0) { return {}; }
         paths.append(file.filePath());
     }
     return paths;
@@ -539,6 +539,7 @@ void Editor::buildMenus() {
     file->addSeparator();
     file->addAction("Import height map…", this, &Editor::importHeight);
     file->addAction("Import terrain presets…", this, [this] { importTerrainPresets(); });
+    file->addAction("Import Ground Cover presets…", this, [this] { importGroundCoverPresets(); });
     file->addAction("Import Minecraft world…", this, &Editor::importMinecraft);
     file->addAction("Export to Minecraft…", QKeySequence(QStringLiteral("Ctrl+E")), this, &Editor::exportMinecraft);
     file->addAction("Export Overworld tiles…", this, &Editor::exportOverworldTiles);
@@ -767,21 +768,28 @@ void Editor::manageGroundCover() {
     auto *buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &picker);
     auto *edit = buttons->button(QDialogButtonBox::Ok);
     auto *remove = buttons->addButton("Remove", QDialogButtonBox::ActionRole);
-    constexpr int Remove = 2;
+    auto *import = buttons->addButton("Import…", QDialogButtonBox::ActionRole);
+    auto *exportPreset = buttons->addButton("Export…", QDialogButtonBox::ActionRole);
+    enum { Remove = 2, Import, Export };
     const auto refresh = [&] {
         const bool existing = choices->currentIndex() > 0;
         edit->setText(existing ? "Edit" : "Create");
         remove->setEnabled(existing);
+        exportPreset->setEnabled(existing);
     };
     connect(choices, &QComboBox::currentIndexChanged, &picker, refresh);
     connect(buttons, &QDialogButtonBox::accepted, &picker, &QDialog::accept);
     connect(buttons, &QDialogButtonBox::rejected, &picker, &QDialog::reject);
     connect(remove, &QPushButton::clicked, &picker, [&] { picker.done(Remove); });
+    connect(import, &QPushButton::clicked, &picker, [&] { picker.done(Import); });
+    connect(exportPreset, &QPushButton::clicked, &picker, [&] { picker.done(Export); });
     layout->addRow(buttons);
     refresh();
     const int result = picker.exec();
     if (result == QDialog::Rejected) { return; }
     auto id = choices->currentData().toString();
+    if (result == Import) { importGroundCoverPresets(); return; }
+    if (result == Export) { exportGroundCoverPreset(id); return; }
     if (result == Remove) {
         document_.setGroundCover(id, std::nullopt);
         return;
@@ -794,6 +802,71 @@ void Editor::manageGroundCover() {
         layers_->setCurrentIndex(layers_->findData(id));
         selectTool(Tool::Layer);
     }
+}
+
+bool Editor::importGroundCoverPresets(QStringList paths) {
+    if (busy_) { return false; }
+    if (paths.isEmpty()) {
+        const auto initial = groundCoverPresetDirectory_.isEmpty()
+            ? QStandardPaths::writableLocation(QStandardPaths::DocumentsLocation) : groundCoverPresetDirectory_;
+        paths = QFileDialog::getOpenFileNames(this, "Import Ground Cover presets", initial, "WorldPainter layer presets (*.layer)");
+    }
+    if (paths.isEmpty()) { return false; }
+    QMap<QString, GroundCoverSettings> presets;
+    QStringList errors;
+    for (const auto &path : paths) {
+        try {
+            auto [id, settings] = readJavaGroundCoverPreset(path);
+            if (document_.world().groundCover.contains(id) || presets.contains(id)) {
+                throw std::runtime_error("A layer with this identity is already present.");
+            }
+            presets.insert(id, std::move(settings));
+        } catch (const std::exception &error) {
+            errors.append(QStringLiteral("Could not read %1. %2").arg(QFileInfo(path).fileName(), QString::fromUtf8(error.what())));
+        }
+    }
+    const int count = presets.size();
+    if (count > 0) {
+        const auto first = presets.firstKey();
+        try { document_.importGroundCoverPresets(std::move(presets)); }
+        catch (const std::exception &error) { showError(QString::fromUtf8(error.what())); return false; }
+        if (count == 1) {
+            layers_->setCurrentIndex(layers_->findData(first));
+            selectTool(Tool::Layer);
+        }
+        groundCoverPresetDirectory_ = QFileInfo(paths.constLast()).absolutePath();
+    }
+    if (!errors.isEmpty()) { showError(errors.join("\n")); }
+    return count > 0;
+}
+
+void Editor::exportGroundCoverPreset(const QString &id) {
+    const auto &world = document_.world();
+    const auto layer = world.groundCover.constFind(id);
+    if (layer == world.groundCover.cend()) { return; }
+    auto settings = layer->settings;
+    for (const auto &terrain : world.customTerrain) {
+        if (!settings.material.identity.isNull() && settings.material.identity == terrain.identity) {
+            settings.material = terrain;
+            break;
+        }
+    }
+    const auto folder = groundCoverPresetDirectory_.isEmpty()
+        ? QStandardPaths::writableLocation(QStandardPaths::DocumentsLocation) : groundCoverPresetDirectory_;
+    QFileDialog dialog(this, "Export Ground Cover preset", folder, "WorldPainter layer presets (*.layer)");
+    dialog.setAcceptMode(QFileDialog::AcceptSave);
+    dialog.setDefaultSuffix("layer");
+    dialog.selectFile(safeFolderName(settings.name) + ".layer");
+    if (dialog.exec() != QDialog::Accepted) { return; }
+    auto path = dialog.selectedFiles().first();
+    if (!path.endsWith(".layer", Qt::CaseInsensitive)) {
+        path += ".layer";
+        if (QFileInfo::exists(path) && QMessageBox::question(this, "Replace Ground Cover preset",
+                QStringLiteral("Replace %1?").arg(QFileInfo(path).fileName())) != QMessageBox::Yes) { return; }
+    }
+    try { writeJavaGroundCoverPreset(id, settings, path); }
+    catch (const std::exception &error) { showError(QString::fromUtf8(error.what())); return; }
+    groundCoverPresetDirectory_ = QFileInfo(path).absolutePath();
 }
 
 bool Editor::importTerrainPresets(QStringList paths, std::optional<Terrain> replace) {
@@ -1082,6 +1155,7 @@ void Editor::chooseOpen() {
 
 bool Editor::open(const QString &path) {
     if (path.endsWith(".terrain", Qt::CaseInsensitive)) { return importTerrainPresets({path}); }
+    if (path.endsWith(".layer", Qt::CaseInsensitive)) { return importGroundCoverPresets({path}); }
     if (busy_ || !confirmDiscard()) { return false; }
     if (path.endsWith(".world", Qt::CaseInsensitive)) {
         runTask("Importing WorldPainter project", [path](const Progress &) {
@@ -1107,15 +1181,21 @@ bool Editor::open(const QString &path) {
 }
 
 void Editor::dragEnterEvent(QDragEnterEvent *event) {
-    if (!busy_ && (!droppedProject(*event->mimeData()).isEmpty() || !droppedTerrainPresets(*event->mimeData()).isEmpty())) {
+    if (!busy_ && (!droppedProject(*event->mimeData()).isEmpty() || !droppedPresets(*event->mimeData(), "terrain").isEmpty() ||
+        !droppedPresets(*event->mimeData(), "layer").isEmpty())) {
         event->acceptProposedAction();
     }
 }
 
 void Editor::dropEvent(QDropEvent *event) {
-    const auto presets = droppedTerrainPresets(*event->mimeData());
+    const auto presets = droppedPresets(*event->mimeData(), "terrain");
     if (!presets.isEmpty()) {
         if (importTerrainPresets(presets)) { event->acceptProposedAction(); }
+        return;
+    }
+    const auto groundCover = droppedPresets(*event->mimeData(), "layer");
+    if (!groundCover.isEmpty()) {
+        if (importGroundCoverPresets(groundCover)) { event->acceptProposedAction(); }
         return;
     }
     const auto path = droppedProject(*event->mimeData());

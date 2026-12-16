@@ -237,8 +237,12 @@ public:
 
     bool groundCover(const GroundCoverLayer &layer, QPoint point) const {
         constexpr float scale = 16;
+        const float x = point.x() / scale, z = point.y() / scale;
+        if (layer.settings.discrete) {
+            return world_.hasGroundCover(layer, {int(std::floor(x + 0.5f)), int(std::floor(z + 0.5f))});
+        }
         const auto covered = [&](QPoint column) { return world_.hasGroundCover(layer, column) ? 1 : 0; };
-        return bicubic(point.x() / scale, point.y() / scale, covered) >= 0.5;
+        return bicubic(x, z, covered) >= 0.5;
     }
 
 private:

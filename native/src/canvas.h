@@ -56,6 +56,7 @@ private:
     void repositionFromNavigator(QPointF point);
     void adjustZoom(double factor, QPointF anchor);
     void rebuild(QRect area);
+    void loadGroundCoverPatterns();
     void updatePointer(QPointF point);
     void updateCursorShape();
 
@@ -65,6 +66,7 @@ private:
     QImage raster_;
     struct OverlayImage { QSize pixels; QImage image; };
     QHash<QString, OverlayImage> overlays_;
+    QHash<QString, QImage> groundCoverPatterns_;
     QTimer brushTimer_;
     QPointF origin_;
     QPointF pointer_;

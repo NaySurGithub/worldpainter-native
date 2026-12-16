@@ -1,5 +1,6 @@
 import java.awt.Color;
 import java.awt.Point;
+import java.awt.image.BufferedImage;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
@@ -229,6 +230,51 @@ public final class ProjectReference {
         write(edited, world, null);
     }
 
+    private static void groundCoverPresets(String folder) throws Exception {
+        final var path = Files.createDirectories(Path.of(folder));
+        final var layerId = org.pepsoft.worldpainter.layers.Layer.class.getDeclaredField("id");
+        layerId.setAccessible(true);
+        final var mixId = MixedMaterial.class.getDeclaredField("id");
+        mixId.setAccessible(true);
+        final var gravel = MixedMaterial.create("Gravel mix", Material.GRAVEL);
+        mixId.set(gravel, new UUID(0x456789abcd124000L, 0x8100000000000011L));
+        final var plain = new GroundCoverLayer("River gravel", gravel, new Color(0x80483b));
+        layerId.set(plain, "river-gravel.1");
+        plain.setThickness(5);
+        plain.setPalette("Rivers");
+        plain.setBiome(7);
+        plain.setPaletteIndex(2);
+        plain.setExportIndex(31);
+        plain.setOpacity(0.625f);
+        writeGroundCoverPreset(plain, path.resolve("river.layer"));
+
+        final var bands = new MixedMaterial("Bands", new MixedMaterial.Row[]{
+                new MixedMaterial.Row(Material.get("minecraft:orange_terracotta"), 2, 1),
+                new MixedMaterial.Row(Material.get("minecraft:birch_planks"), 3, 1)}, -1, null,
+                null, 0, 0, true);
+        mixId.set(bands, new UUID(0x456789abcd124000L, 0x8100000000000014L));
+        final var pattern = new BufferedImage(4, 4, BufferedImage.TYPE_INT_ARGB);
+        pattern.setRGB(1, 1, 0x7f4c715f);
+        pattern.setRGB(2, 2, 0xffd0a675);
+        final var patterned = new GroundCoverLayer("Patterned bands", bands, pattern);
+        layerId.set(patterned, "patterned-bands.2");
+        patterned.setEdgeShape(GroundCoverLayer.EdgeShape.ROUNDED);
+        patterned.setEdgeWidth(6);
+        patterned.setLayerAnchor(GroundCoverLayer.LayerAnchor.TOP_OF_LAYER);
+        patterned.setThickness(-7);
+        patterned.setPalette(null);
+        patterned.setHide(true);
+        patterned.setExport(false);
+        patterned.getIcon();
+        writeGroundCoverPreset(patterned, path.resolve("patterned.layer"));
+    }
+
+    private static void writeGroundCoverPreset(GroundCoverLayer layer, Path path) throws Exception {
+        try (var out = new ObjectOutputStream(new GZIPOutputStream(Files.newOutputStream(path)))) {
+            out.writeObject(layer);
+        }
+    }
+
     private static void checkMaterialPreset(String source, String candidate) throws Exception {
         final var reference = loadMaterialPreset(source);
         final var actual = loadMaterialPreset(candidate);
@@ -387,6 +433,17 @@ public final class ProjectReference {
             case "check-authored-factory" -> checkAuthoredFactory(args[1], args[2]);
             case "authored-materials" -> authorMaterials(args[1], args[2], args.length > 3 ? args[3] : null);
             case "authored-ground-cover" -> authorGroundCover(args[1], args[2]);
+            case "ground-cover-presets" -> groundCoverPresets(args[1]);
+            case "check-ground-cover-preset" -> {
+                try (var in = new ObjectInputStream(new GZIPInputStream(new FileInputStream(args[1])))) {
+                    final var layer = (GroundCoverLayer) in.readObject();
+                    if (!layer.getName().equals(args[2])) { throw new IllegalStateException("The layer name changed"); }
+                    if (layer.getName().equals("Patterned bands") && (!(layer.getPaint() instanceof BufferedImage pattern)
+                            || pattern.getRGB(1, 1) != 0x7f4c715f || layer.getMaterial().getMode() != MixedMaterial.Mode.LAYERED)) {
+                        throw new IllegalStateException("The layer texture or mix changed");
+                    }
+                }
+            }
             case "rewrite-terrain-preset" -> writeMaterialPreset(loadMaterialPreset(args[1]), args[2]);
             case "check-terrain-preset" -> checkMaterialPreset(args[1], args[2]);
             case "layers" -> {
