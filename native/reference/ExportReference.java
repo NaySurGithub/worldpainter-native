@@ -260,6 +260,8 @@ public final class ExportReference {
                 }
             }
         }
+        final boolean selected = args[0].equals("controlledSelection");
+        if (selected) { surface.addTile(factory.createTile(1, 0)); }
         new WorldIO(world).save(new FileOutputStream(new File(folder, world.getName() + ".world")));
         if (args[0].equals("dimensions")) { return; }
         final var skip = new java.util.HashSet<>(Set.of(WorldExportSettings.Step.CAVES,
@@ -272,7 +274,8 @@ public final class ExportReference {
             fluidRandom.setAccessible(true);
             ((java.util.Random) fluidRandom.get(null)).setSeed(FIXED_TIME);
         }
-        final var flags = controlled ? new WorldExportSettings(null, null, skip) : WorldExportSettings.EXPORT_EVERYTHING;
+        final var flags = selected ? new WorldExportSettings(Set.of(0), Set.of(new Point(1, 0)), skip)
+                : controlled ? new WorldExportSettings(null, null, skip) : WorldExportSettings.EXPORT_EVERYTHING;
         new JavaWorldExporter(world, flags).export(folder, world.getName(), null, null);
         if (controlled) { normalizeClock(folder.toPath().resolve(world.getName())); }
     }

@@ -25,6 +25,7 @@ On Linux or Windows, use the same CMake configure and build steps with `CMAKE_PR
 - Import height maps with explicit sample and elevation ranges, an X/Z offset, and an optional void threshold. TIFF import includes 32-bit integer samples and floating-point elevations. **Export height map** offers whole-block or 1/256-block WorldPainter samples in PNG or TIFF, including 32-bit TIFF for taller worlds. It also offers a 16-bit PNG scaled across the full Overworld elevation range of −64 to 319.
 - Switch dimensions in the header. **Edit → Add dimension** creates a Nether, End, Master, or ceiling. Set the roof altitude when creating a ceiling. Minecraft export inverts the ceiling into the corresponding playable dimension and uses the 16× Master terrain where detail terrain is absent. Save the whole project in one `.wpnative` file.
 - Import Minecraft Java terrain from McRegion and Anvil saves. Anvil imports cover the numeric, flattened, and modern chunk layouts. Imports sample terrain, water and lava levels, and biomes. Export the Overworld, Nether, and End using any of the nine Java format targets in WorldPainter 2.27.1. Exporting to a legacy format uses its lower build-height limits and converts block IDs where needed.
+- **File → Export Overworld tiles** exports a rectangle of 128-block tiles. If the original spawn is outside the selection, the save uses the selected area's center or the nearest available terrain.
 - **Generate underground resources** uses resource layer intensity, vertical ranges, and per-material placement settings from an imported Java project. Paint the Resources layer to change local intensity.
 - **Carve Caverns, Chasms and Caves** applies the painted layers with the depth limits and intensity from an imported Java project. The editor supports painting these layers and keeping their settings in a native project.
 - **Calculate skylight and block light** and **Schedule water and lava flow** are available for the 1.18 or later formats. Lighting propagates between neighboring chunks. Fluid scheduling writes ticks for exposed water and lava sources.
@@ -77,6 +78,8 @@ java -Djava.awt.headless=true -Duser.home="$ref" -cp '/path/to/worldpainter/lib/
   native/reference/ExportReference.java controlledFrost "$ref/frost"
 java -Djava.awt.headless=true -Duser.home="$ref" -cp '/path/to/worldpainter/lib/*' \
   native/reference/ExportReference.java controlledFrozenLake "$ref/frozen-lake"
+java -Djava.awt.headless=true -Duser.home="$ref" -cp '/path/to/worldpainter/lib/*' \
+  native/reference/ExportReference.java controlledSelection "$ref/tile-selection"
 native/build/terrain_parity "$ref/tiles"
 native/build/export_parity "$ref/exports/Controlled Flat" "$ref/exports26/Controlled Flat" \
   "$ref/ores/Controlled Flat" "$ref/caverns/Controlled Flat" "$ref/chasms/Controlled Flat" \
@@ -84,11 +87,11 @@ native/build/export_parity "$ref/exports/Controlled Flat" "$ref/exports26/Contro
   "$ref/exports17/Controlled Flat" "$ref/exports15/Controlled Flat" "$ref/exports12/Controlled Flat" \
   "$ref/exportsRegion/Controlled Flat" "$ref/skylight/Controlled Flat" "$ref/lava-light/Controlled Flat" \
   "$ref/tunnels/Controlled Flat" "$ref/ceiling/Controlled Flat" \
-  "$ref/frost/Controlled Flat" "$ref/frozen-lake/Controlled Flat"
+  "$ref/frost/Controlled Flat" "$ref/frozen-lake/Controlled Flat" "$ref/tile-selection/Controlled Flat"
 native/build/height_map_parity "$ref/heightmaps"
 ```
 
-Seven terrain fixtures compare fixed-point elevations, water levels, terrain IDs, and relevant layer data. They include a Master dimension filling exterior terrain and a missing detail chunk. Seven brush fixtures cover 12 shapes, raise and lower, smoothing and flattening, erosion, water and lava fills, the sponge, mountain, both pyramids, and painting and erasing the Resources, Caverns, and Chasms layers. They include negative coordinates, pressure, and multiple ticks. Eighteen controlled Minecraft exports compare the complete level metadata, `session.lock`, and region file, including the starter chest. The resources fixture covers iron, coal, diamonds, gravel, and locally painted resource intensity. The cave fixtures include all three carving layers with decorations disabled. Other exports check skylight, lighting from lava in caverns, scheduled lava ticks, an inverted ceiling with a custom altitude, and Frost on land and water. The fixtures fix the clock and the lava tick fixture also fixes Java's random seed.
+Seven terrain fixtures compare fixed-point elevations, water levels, terrain IDs, and relevant layer data. They include a Master dimension filling exterior terrain and a missing detail chunk. Seven brush fixtures cover 12 shapes, raise and lower, smoothing and flattening, erosion, water and lava fills, the sponge, mountain, both pyramids, and painting and erasing the Resources, Caverns, and Chasms layers. They include negative coordinates, pressure, and multiple ticks. Nineteen controlled Minecraft exports compare complete level metadata, `session.lock`, and regions. The fixtures cover all nine format targets, resource settings, all three cave carving layers without decorations, lighting, scheduled lava ticks, an inverted ceiling, Frost, and export of a selected tile with a relocated spawn. The fixtures fix the clock and the lava tick fixture also fixes Java's random seed.
 
 Eight height-map export fixtures compare the complete PNG or TIFF bytes, including missing tiles, negative tile coordinates, hidden chunks, and a legacy project with a different build-height baseline. Two height-map import fixtures compare raw heights, water, terrain IDs, and void flags after PNG or 32-bit TIFF import. The official portable distribution's TIFF writer throws when asked to write 32-bit floating-point pixels. The native editor currently offers the integer sample formats for export.
 

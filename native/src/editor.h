@@ -61,6 +61,8 @@ private:
     void importHeight();
     void importMinecraft();
     void exportMinecraft();
+    void exportOverworldTiles();
+    void exportMinecraftArea(std::optional<QRect> selectedTiles);
     void mergeMinecraft();
     void exportHeight();
     void resizeWorld();

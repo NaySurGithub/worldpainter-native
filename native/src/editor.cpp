@@ -487,6 +487,7 @@ void Editor::buildMenus() {
     file->addAction("Import height map…", this, &Editor::importHeight);
     file->addAction("Import Minecraft world…", this, &Editor::importMinecraft);
     file->addAction("Export to Minecraft…", QKeySequence(QStringLiteral("Ctrl+E")), this, &Editor::exportMinecraft);
+    file->addAction("Export Overworld tiles…", this, &Editor::exportOverworldTiles);
     file->addAction("Merge terrain into a Minecraft copy…", this, &Editor::mergeMinecraft);
     file->addAction("Export height map…", this, &Editor::exportHeight);
     file->addSeparator();
@@ -874,6 +875,30 @@ void Editor::importMinecraft() {
 }
 
 void Editor::exportMinecraft() {
+    exportMinecraftArea(std::nullopt);
+}
+
+void Editor::exportOverworldTiles() {
+    if (busy_) { return; }
+    const auto project = document_.project();
+    const auto bounds = project.dimensions.constFind(Overworld)->bounds;
+    const int left = bounds.left() >> 7, right = bounds.right() >> 7, top = bounds.top() >> 7, bottom = bounds.bottom() >> 7;
+    QDialog dialog(this);
+    auto *layout = form(dialog, "Export Overworld tiles");
+    auto *leftTile = integer(left, right, left, &dialog), *rightTile = integer(left, right, right, &dialog);
+    auto *topTile = integer(top, bottom, top, &dialog), *bottomTile = integer(top, bottom, bottom, &dialog);
+    layout->addRow("From tile X", leftTile);
+    layout->addRow("Through tile X", rightTile);
+    layout->addRow("From tile Z", topTile);
+    layout->addRow("Through tile Z", bottomTile);
+    layout->addRow(new QLabel("Each tile covers 128 × 128 blocks.", &dialog));
+    if (!accept(dialog, layout, "Export settings")) { return; }
+    const QRect selection(QPoint(leftTile->value(), topTile->value()), QPoint(rightTile->value(), bottomTile->value()));
+    if (selection.isEmpty()) { showError("Choose a tile range with the start coordinates before or equal to the end coordinates."); return; }
+    exportMinecraftArea(selection);
+}
+
+void Editor::exportMinecraftArea(std::optional<QRect> selectedTiles) {
     if (busy_) { return; }
     const auto folder = QFileDialog::getExistingDirectory(this, "Choose the parent folder for a new Minecraft save");
     if (folder.isEmpty()) { return; }
@@ -928,7 +953,7 @@ void Editor::exportMinecraft() {
                                  .subsurface = ExportSettings::Subsurface(subsurface->currentIndex()),
                                  .starterChest = starter->isChecked(), .includeResources = resources->isChecked(),
                                  .includeCaverns = caverns->isChecked(), .includeLighting = lighting->isEnabled() && lighting->isChecked(),
-                                 .scheduleFluids = fluids->isEnabled() && fluids->isChecked()};
+                                 .scheduleFluids = fluids->isEnabled() && fluids->isChecked(), .selectedOverworldTiles = selectedTiles};
     const auto project = document_.project();
     runTask("Exporting Minecraft regions", [project, path, options](const Progress &progress) {
         exportAnvil(project, path, options, progress);

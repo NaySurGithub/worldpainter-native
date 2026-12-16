@@ -17,7 +17,7 @@ int main(int argc, char **argv) {
         World world{.name = "Controlled Flat", .seed = 123, .seaLevel = MinY, .bounds = bounds, .spawn = {64, 64}};
         world.cells.fill(Cell{.height = 58, .terrain = Terrain::Stone}, 128 * 128);
         struct Fixture { const char *path; const char *sha256; };
-        enum class Pass { Terrain, Resources, Caverns, Chasms, Lighting, LitCaverns, Caves, Ceiling, Frost, FrozenLake };
+        enum class Pass { Terrain, Resources, Caverns, Chasms, Lighting, LitCaverns, Caves, Ceiling, Frost, FrozenLake, Selection };
         struct Case { const char *directory; ExportSettings::Edition edition; std::initializer_list<Fixture> files; Pass pass = Pass::Terrain; };
         const Case cases[]{
             {"1.21.11", ExportSettings::Edition::Java12111, {
@@ -93,6 +93,10 @@ int main(int argc, char **argv) {
                 {"level.dat", "4d7fa5c62b0ad396e66230c43ef62f8085e29767fff6255e05275165ee6592d1"},
                 {"session.lock", "121bd109d766c8df8316f3924cbb3023e02ae3d4e0fdd3174dd7736eba53ac0f"},
                 {"region/r.0.0.mca", "ffc0fd11549f05251ba897bf329648e0e5e4591e7afec3d2acfe07f308d0dac1"}}, Pass::FrozenLake},
+            {"1.21.11-selected-tile", ExportSettings::Edition::Java12111, {
+                {"level.dat", "93b2751fd6547d07db2709faba828f643f899a7498650ba78e27ff78db88cf0f"},
+                {"session.lock", "121bd109d766c8df8316f3924cbb3023e02ae3d4e0fdd3174dd7736eba53ac0f"},
+                {"region/r.0.0.mca", "f628dc50c1e63d37765e7375258c458b8d19cbfea6405fabbc977661c7b2711a"}}, Pass::Selection},
         };
         int failures = 0;
         int argument = 1;
@@ -105,8 +109,13 @@ int main(int argc, char **argv) {
                 .includeCaverns = test.pass == Pass::Caverns || test.pass == Pass::Chasms || test.pass == Pass::LitCaverns || test.pass == Pass::Caves,
                 .includeLighting = test.pass == Pass::Lighting || test.pass == Pass::LitCaverns,
                 .scheduleFluids = test.pass == Pass::LitCaverns,
+                .selectedOverworldTiles = test.pass == Pass::Selection ? std::optional<QRect>(QRect(1, 0, 1, 1)) : std::nullopt,
                 .clockMillis = 1700000000000LL};
             auto input = world;
+            if (test.pass == Pass::Selection) {
+                input.bounds = QRect(0, 0, 256, 128);
+                input.cells.fill(Cell{.height = 58, .terrain = Terrain::Stone}, 256 * 128);
+            }
             if (test.pass == Pass::Resources) {
                 input.surfaceSettings = SurfaceSettings{.terrainSeed = 123, .minimumTopDepth = 3, .coverSteepTerrain = true,
                     .resourceMinimum = 8, .deposits = {
@@ -186,7 +195,7 @@ int main(int argc, char **argv) {
             }
             ++argument;
         }
-        if (!failures) { std::cout << "All eighteen controlled Minecraft exports match the Java reference.\n"; }
+        if (!failures) { std::cout << "All nineteen controlled Minecraft exports match the Java reference.\n"; }
         else { directory.setAutoRemove(false); std::cerr << directory.path().toStdString() << '\n'; }
         return failures ? 1 : 0;
     } catch (const std::exception &error) {

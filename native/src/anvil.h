@@ -22,6 +22,7 @@ struct ExportSettings {
     bool includeCaverns = false;
     bool includeLighting = false;
     bool scheduleFluids = false;
+    std::optional<QRect> selectedOverworldTiles;
     std::optional<qint64> clockMillis;
 };
 

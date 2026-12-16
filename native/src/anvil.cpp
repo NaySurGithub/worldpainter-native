@@ -41,6 +41,7 @@ constexpr auto WorldGenPath = "data/minecraft/world_gen_settings.dat";
 constexpr int Sector = 4096;
 constexpr int RegionSize = 32;
 constexpr int ChunkSize = 16;
+constexpr int TileSize = 128;
 constexpr int LowestSection = MinY / ChunkSize;
 constexpr int HighestSection = MaxY / ChunkSize;
 
@@ -49,6 +50,16 @@ bool usesOldBuildHeight(Edition edition) { return edition >= Edition::Java117; }
 int lastBuildHeight(Edition edition) { return edition == Edition::McRegion ? 127 : usesOldBuildHeight(edition) ? 255 : MaxY; }
 bool usesWorldPainterCodec(const ExportSettings &settings) {
     return settings.layout == ExportSettings::Layout::WorldPainter || settings.edition >= Edition::Java1205;
+}
+
+QRect tileBlockBounds(QRect tiles) {
+    constexpr int worldLimit = 29995904;
+    if (tiles.isEmpty() || tiles.width() > MaxExtent / TileSize || tiles.height() > MaxExtent / TileSize ||
+        qint64(tiles.left()) * TileSize < -worldLimit || qint64(tiles.top()) * TileSize < -worldLimit ||
+        (qint64(tiles.right()) + 1) * TileSize > worldLimit || (qint64(tiles.bottom()) + 1) * TileSize > worldLimit) {
+        throw std::invalid_argument("The selected tiles exceed the native export extent or the Minecraft world border.");
+    }
+    return QRect(tiles.x() * TileSize, tiles.y() * TileSize, tiles.width() * TileSize, tiles.height() * TileSize);
 }
 int currentDataVersion(Edition edition) {
     switch (edition) {
@@ -1705,14 +1716,17 @@ void replaceRegionChunk(QFile &file, quint32 entry, int slot, const QByteArray &
 } // namespace
 
 static void exportDimension(const World &world, const World *ceiling, const QDir &output, DimensionKey key, bool separated, qint64 now,
-                            const ExportSettings &settings, const Progress &progress) {
+                            const ExportSettings &settings, const std::optional<QRect> &selection, const Progress &progress) {
     const auto regionDirectory = regionPath(key, separated);
     require(output.mkpath(regionDirectory), "Could not create the region directory.");
-    const QRect span = ceiling ? world.bounds.united(ceiling->bounds) : world.bounds;
+    const auto selected = [&](QRect extent) { return selection ? extent.intersected(*selection) : extent; };
+    const QRect span = selected(ceiling ? world.bounds.united(ceiling->bounds) : world.bounds);
     const int left = floorDiv(span.left(), ChunkSize), right = floorDiv(span.right(), ChunkSize);
     const int top = floorDiv(span.top(), ChunkSize), bottom = floorDiv(span.bottom(), ChunkSize);
     std::set<std::pair<int, int>> regions;
     const auto addRegions = [&](QRect bounds) {
+        bounds = selected(bounds);
+        if (bounds.isEmpty()) { return; }
         for (int z = floorDiv(bounds.top(), 512); z <= floorDiv(bounds.bottom(), 512); ++z) {
             for (int x = floorDiv(bounds.left(), 512); x <= floorDiv(bounds.right(), 512); ++x) { regions.emplace(z, x); }
         }
@@ -1732,6 +1746,7 @@ static void exportDimension(const World &world, const World *ceiling, const QDir
     std::optional<SurfacePattern> ceilingPattern;
     if (ceiling) { ceilingPattern.emplace(*ceiling, ceilingOptions, key); }
     const auto renderTerrain = [&](int x, int z) {
+        if (selection && !selection->contains(x * ChunkSize, z * ChunkSize)) { return RenderedChunk{}; }
         auto surface = renderChunk(world, x, z, settings, key, pattern);
         if (ceiling) {
             const auto roof = renderChunk(*ceiling, x, z, ceilingOptions, key, *ceilingPattern);
@@ -1818,22 +1833,45 @@ void exportAnvil(const Project &project, const QString &destination, const Expor
     const QDir output(staging.path());
     const auto now = settings.clockMillis.value_or(QDateTime::currentMSecsSinceEpoch());
     const bool separated = settings.edition == ExportSettings::Edition::Java261;
-    const int count = 1 + int(project.dimensions.contains(Nether)) + int(project.dimensions.contains(End));
+    const auto selection = settings.selectedOverworldTiles ? std::optional<QRect>(tileBlockBounds(*settings.selectedOverworldTiles)) : std::nullopt;
+    const int count = selection ? 1 : 1 + int(project.dimensions.contains(Nether)) + int(project.dimensions.contains(End));
+    std::optional<World> levelWorld;
     int completed = 0;
     for (const auto key : {Overworld, Nether, End}) {
+        if (selection && key != Overworld) { continue; }
         const auto terrain = project.dimensions.constFind(key);
         if (terrain == project.dimensions.cend()) { continue; }
         const auto master = project.dimensions.constFind(DimensionKey{.id = key.id, .role = DimensionKey::Role::Master});
         const auto flattened = master == project.dimensions.cend() ? std::optional<World>{}
             : std::optional<World>(flattenMasterTerrain(terrain.value(), master.value()));
+        const auto &detail = flattened ? *flattened : terrain.value();
+        if (selection && !selection->contains(world.spawn)) {
+            const QPoint center((selection->left() + selection->right()) / 2, (selection->top() + selection->bottom()) / 2);
+            const auto occupied = selection->intersected(detail.bounds);
+            int closest = std::numeric_limits<int>::max();
+            QPoint spawn;
+            for (int z = occupied.top(); z <= occupied.bottom(); ++z) {
+                for (int x = occupied.left(); x <= occupied.right(); ++x) {
+                    const QPoint point(x, z);
+                    const int distance = (point - center).manhattanLength();
+                    if (distance < closest && detail.contains(point) && !hasLayer(detail.at(point), Layer::Void)) {
+                        closest = distance;
+                        spawn = point;
+                    }
+                }
+            }
+            require(closest != std::numeric_limits<int>::max(), "The selected tiles contain no terrain suitable for spawn.");
+            levelWorld = detail;
+            levelWorld->spawn = spawn;
+        }
         const auto ceiling = project.dimensions.constFind(DimensionKey{.id = key.id, .inverted = true});
-        exportDimension(flattened ? *flattened : terrain.value(), ceiling == project.dimensions.cend() ? nullptr : &ceiling.value(), output, key, separated, now,
-                        settings, [&](int percent) {
+        exportDimension(detail, ceiling == project.dimensions.cend() ? nullptr : &ceiling.value(), output, key, separated, now,
+                        settings, selection, [&](int percent) {
             return !progress || progress((completed * 99 + percent) / count);
         });
         ++completed;
     }
-    writeFile(output.filePath("level.dat"), levelData(world, settings, now));
+    writeFile(output.filePath("level.dat"), levelData(levelWorld ? *levelWorld : world, settings, now));
     if (separated) {
         require(output.mkpath("data/minecraft"), "Could not create the Minecraft data directory.");
         writeFile(output.filePath(WorldGenPath), generationData(world, settings));
