@@ -29,7 +29,7 @@ Run the tests with `ctest --test-dir build --output-on-failure`.
 | | |
 |---|---|
 | 🏔️ **Sculpt** | Raise, lower, smooth and flatten terrain, and carve rivers |
-| 🎨 **Paint** | Materials, biomes, custom terrain mixes, Ground Cover, Underground Pockets, Combined Layers, annotations |
+| 🎨 **Paint** | Materials, biomes, custom terrain mixes, Ground Cover, Plants, Underground Pockets, Combined Layers, annotations |
 | 🕳️ **Underground** | Caverns, chasms, caves, ores, lush and dripstone caves |
 | ✂️ **Select** | Copy areas with edge blending and fill connected regions |
 | 🖼️ **Reference images** | Trace over imported images |
@@ -57,7 +57,8 @@ The host can then inspect the map, paint with brushes, use undo and redo, save t
 
 This is a work in progress. These features are not ported yet:
 
-- custom object and plant layers
+- custom object layers (Bo2, Bo3, schematics)
+- random flowers and tall grass on the Grass terrain at export
 - Java scripts and plugins
 
 [docs/REFERENCE.md](docs/REFERENCE.md) has every feature in detail and how the byte-for-byte checks against Java WorldPainter work.

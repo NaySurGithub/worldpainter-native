@@ -7,9 +7,12 @@
 #include "java_project.h"
 #include "legacy_world.h"
 #include "mcp_window.h"
+#include "plants.h"
 #include "relief_view.h"
 #include "upstream_terrain.h"
 
+#include <QVBoxLayout>
+#include <QUuid>
 #include <QAction>
 #include <QButtonGroup>
 #include <QCheckBox>
@@ -499,6 +502,10 @@ QWidget *Editor::buildInspector() {
     auto *groundCover = new QPushButton("Ground Cover…", layerPanel);
     connect(groundCover, &QPushButton::clicked, this, &Editor::manageGroundCover);
     layerLayout->addWidget(groundCover);
+    auto *plants = new QPushButton("Plants…", layerPanel);
+    plants->setObjectName("PlantsButton");
+    connect(plants, &QPushButton::clicked, this, &Editor::managePlants);
+    layerLayout->addWidget(plants);
     auto *pockets = new QPushButton("Underground Pockets…", layerPanel);
     connect(pockets, &QPushButton::clicked, this, &Editor::manageUndergroundPockets);
     layerLayout->addWidget(pockets);
@@ -634,6 +641,7 @@ void Editor::buildMenus() {
     customTerrain->setObjectName("CustomTerrainAction");
     edit->addAction("Terrain layers…", this, &Editor::editTerrainLayers);
     edit->addAction("Ground Cover…", this, &Editor::manageGroundCover)->setObjectName("GroundCoverAction");
+    edit->addAction("Plants…", this, &Editor::managePlants)->setObjectName("PlantsAction");
     edit->addAction("Underground Pockets…", this, &Editor::manageUndergroundPockets)->setObjectName("UndergroundPocketsAction");
     edit->addAction("Combined Layers…", this, &Editor::manageCombinedLayers)->setObjectName("CombinedLayersAction");
     edit->addAction("Place text…", QKeySequence(QStringLiteral("X")), this, &Editor::placeText)->setObjectName("PlaceTextAction");
@@ -916,6 +924,150 @@ void Editor::manageGroundCover() {
     if (const auto edited = editGroundCover(this, std::move(settings))) {
         if (id.isEmpty()) { id = QUuid::createUuid().toString(QUuid::WithoutBraces); }
         try { document_.setGroundCover(id, edited); }
+        catch (const std::exception &error) { showError(QString::fromUtf8(error.what())); return; }
+        layers_->setCurrentIndex(layers_->findData(id));
+        selectTool(Tool::Layer);
+    }
+}
+
+namespace {
+
+// The Plants layer editor: name, colour, block rules and the occurrence and growth range of each plant.
+std::optional<PlantLayer> editPlantLayer(QWidget *parent, PlantLayer layer) {
+    QDialog dialog(parent);
+    dialog.setObjectName("PlantLayerSettings");
+    dialog.setWindowTitle("Plants layer");
+    dialog.resize(560, 620);
+    auto *layout = new QVBoxLayout(&dialog);
+    auto *fields = new QFormLayout;
+    auto *name = new QLineEdit(layer.name, &dialog);
+    name->setObjectName("PlantLayerName");
+    fields->addRow("Name", name);
+    QColor color = QColor::fromRgb(layer.color);
+    auto *colorButton = new QPushButton(&dialog);
+    const auto showColor = [&] { colorButton->setIcon(swatch(color)); colorButton->setText(color.name()); };
+    showColor();
+    QObject::connect(colorButton, &QPushButton::clicked, &dialog, [&] {
+        const auto chosen = QColorDialog::getColor(color, &dialog, "Layer colour");
+        if (chosen.isValid()) { color = chosen; showColor(); }
+    });
+    fields->addRow("Colour", colorButton);
+    auto *validOnly = new QCheckBox("Only place plants on blocks that can support them", &dialog);
+    validOnly->setChecked(layer.onlyOnValidBlocks);
+    fields->addRow(validOnly);
+    auto *farmland = new QCheckBox("Turn the ground under crops into farmland", &dialog);
+    farmland->setChecked(layer.generateFarmland);
+    fields->addRow(farmland);
+    layout->addLayout(fields);
+    auto *filter = new QLineEdit(&dialog);
+    filter->setPlaceholderText("Filter plants");
+    layout->addWidget(filter);
+    const auto &catalog = plantCatalog();
+    auto *table = new QTableWidget(int(catalog.size()), 4, &dialog);
+    table->setObjectName("PlantTable");
+    table->setHorizontalHeaderLabels({"Plant", "Occurrence", "Growth from", "Growth to"});
+    table->verticalHeader()->hide();
+    table->horizontalHeader()->setSectionResizeMode(0, QHeaderView::Stretch);
+    layer.plants.resize(std::max<qsizetype>(layer.plants.size(), qsizetype(catalog.size())));
+    for (int i = 0; i < int(catalog.size()); ++i) {
+        const auto &spec = catalog[i];
+        const auto setting = layer.plants[i].value_or(PlantSetting{0, spec.defaultGrowth, spec.defaultGrowth});
+        auto *label = new QTableWidgetItem(QString::fromUtf8(spec.name));
+        label->setFlags(label->flags() & ~Qt::ItemIsEditable);
+        table->setItem(i, 0, label);
+        auto *occurrence = new QSpinBox;
+        occurrence->setRange(0, 32767);
+        occurrence->setValue(setting.occurrence);
+        table->setCellWidget(i, 1, occurrence);
+        auto *from = new QSpinBox, *to = new QSpinBox;
+        for (auto *growth : {from, to}) { growth->setRange(1, spec.maxGrowth); growth->setEnabled(spec.maxGrowth > 1); }
+        from->setValue(std::clamp(setting.growthFrom, 1, spec.maxGrowth));
+        to->setValue(std::clamp(setting.growthTo, 1, spec.maxGrowth));
+        QObject::connect(from, &QSpinBox::valueChanged, to, [to](int value) { if (to->value() < value) { to->setValue(value); } });
+        QObject::connect(to, &QSpinBox::valueChanged, from, [from](int value) { if (from->value() > value) { from->setValue(value); } });
+        table->setCellWidget(i, 2, from);
+        table->setCellWidget(i, 3, to);
+    }
+    QObject::connect(filter, &QLineEdit::textChanged, table, [table](const QString &text) {
+        for (int i = 0; i < table->rowCount(); ++i) { table->setRowHidden(i, !table->item(i, 0)->text().contains(text, Qt::CaseInsensitive)); }
+    });
+    layout->addWidget(table, 1);
+    auto *buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog);
+    QObject::connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
+    QObject::connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+    layout->addWidget(buttons);
+    if (dialog.exec() != QDialog::Accepted) { return std::nullopt; }
+    layer.name = name->text().trimmed();
+    layer.color = color.rgba();
+    layer.onlyOnValidBlocks = validOnly->isChecked();
+    layer.generateFarmland = farmland->isChecked();
+    for (int i = 0; i < int(catalog.size()); ++i) {
+        const int occurrence = static_cast<QSpinBox *>(table->cellWidget(i, 1))->value();
+        const int from = static_cast<QSpinBox *>(table->cellWidget(i, 2))->value();
+        const int to = static_cast<QSpinBox *>(table->cellWidget(i, 3))->value();
+        // Java keeps a settings entry for plants that were configured once; keep untouched ones as they were.
+        if (occurrence == 0 && !layer.plants[i]) { continue; }
+        layer.plants[i] = PlantSetting{occurrence, from, to};
+    }
+    return layer;
+}
+
+} // namespace
+
+void Editor::managePlants() {
+    const auto &layers = document_.world().plantLayers;
+    QDialog picker(this);
+    picker.setObjectName("PlantsPicker");
+    auto *layout = form(picker, "Plants");
+    auto *choices = new QComboBox(&picker);
+    choices->addItem("New Plants layer", QString());
+    for (auto it = layers.cbegin(); it != layers.cend(); ++it) {
+        choices->addItem(swatch(QColor::fromRgb(it->color)), it->name, it.key());
+    }
+    choices->setCurrentIndex(std::max(0, choices->findData(canvas_->brush().groundCover)));
+    layout->addRow("Layer", choices);
+    auto *buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &picker);
+    auto *edit = buttons->button(QDialogButtonBox::Ok);
+    auto *remove = buttons->addButton("Remove", QDialogButtonBox::ActionRole);
+    auto *import = buttons->addButton("Import…", QDialogButtonBox::ActionRole);
+    auto *exportPreset = buttons->addButton("Export…", QDialogButtonBox::ActionRole);
+    enum { Remove = 2, Import, Export };
+    const auto refresh = [&] {
+        const bool existing = choices->currentIndex() > 0;
+        edit->setText(existing ? "Edit" : "Create");
+        remove->setEnabled(existing);
+        exportPreset->setEnabled(existing);
+    };
+    connect(choices, &QComboBox::currentIndexChanged, &picker, refresh);
+    connect(buttons, &QDialogButtonBox::accepted, &picker, &QDialog::accept);
+    connect(buttons, &QDialogButtonBox::rejected, &picker, &QDialog::reject);
+    connect(remove, &QPushButton::clicked, &picker, [&] { picker.done(Remove); });
+    connect(import, &QPushButton::clicked, &picker, [&] { picker.done(Import); });
+    connect(exportPreset, &QPushButton::clicked, &picker, [&] { picker.done(Export); });
+    layout->addRow(buttons);
+    refresh();
+    const int result = picker.exec();
+    if (result == QDialog::Rejected) { return; }
+    auto id = choices->currentData().toString();
+    if (result == Import) { importLayerPresets(); return; }
+    if (result == Export) { exportLayerPreset(id, PresetKind::Plants); return; }
+    if (result == Remove) {
+        try { document_.setPlantLayer(id, std::nullopt); }
+        catch (const std::exception &error) { showError(QString::fromUtf8(error.what())); }
+        return;
+    }
+    PlantLayer settings;
+    if (id.isEmpty()) {
+        settings.name = "Plants";
+        settings.description = "A custom collection of plants";
+        settings.plants.resize(qsizetype(plantCatalog().size()));
+        settings.plants[0] = PlantSetting{1, 1, 1};
+    } else {
+        settings = layers.value(id);
+    }
+    if (auto edited = editPlantLayer(this, std::move(settings))) {
+        if (id.isEmpty()) { id = edited->name + "." + QUuid::createUuid().toString(QUuid::Id128).left(16); }
+        try { document_.setPlantLayer(id, std::move(edited)); }
         catch (const std::exception &error) { showError(QString::fromUtf8(error.what())); return; }
         layers_->setCurrentIndex(layers_->findData(id));
         selectTool(Tool::Layer);
@@ -1294,8 +1446,7 @@ bool Editor::importLayerPresets(QStringList paths) {
     for (const auto &path : paths) {
         try {
             auto [id, settings] = readJavaLayerPreset(path);
-            if (document_.world().groundCover.contains(id) || document_.world().undergroundPockets.contains(id) ||
-                document_.world().combinedLayers.contains(id) || presets.contains(id)) {
+            if (document_.world().hasCustomLayer(id) || presets.contains(id)) {
                 throw std::runtime_error("A layer with this identity is already present.");
             }
             presets.insert(id, std::move(settings));
@@ -1321,10 +1472,12 @@ bool Editor::importLayerPresets(QStringList paths) {
 void Editor::exportLayerPreset(const QString &id, PresetKind kind) {
     const auto &world = document_.world();
     const bool pockets = kind == PresetKind::UndergroundPockets;
-    const bool exists = kind == PresetKind::Combined ? world.combinedLayers.contains(id)
+    const bool exists = kind == PresetKind::Plants ? world.plantLayers.contains(id)
+                      : kind == PresetKind::Combined ? world.combinedLayers.contains(id)
                       : pockets ? world.undergroundPockets.contains(id) : world.groundCover.contains(id);
     if (!exists) { return; }
-    const auto layerName = kind == PresetKind::Combined ? world.combinedLayers.value(id).name
+    const auto layerName = kind == PresetKind::Plants ? world.plantLayers.value(id).name
+                         : kind == PresetKind::Combined ? world.combinedLayers.value(id).name
                          : pockets ? world.undergroundPockets.value(id).name : world.groundCover.value(id).settings.name;
     const auto folder = layerPresetDirectory_.isEmpty()
         ? QStandardPaths::writableLocation(QStandardPaths::DocumentsLocation) : layerPresetDirectory_;
@@ -1346,7 +1499,9 @@ void Editor::exportLayerPreset(const QString &id, PresetKind kind) {
         return material;
     };
     try {
-        if (kind == PresetKind::Combined) {
+        if (kind == PresetKind::Plants) {
+            writeJavaPlantLayerPreset(id, world.plantLayers.value(id), path);
+        } else if (kind == PresetKind::Combined) {
             writeJavaCombinedLayerPreset(id, world, path);
         } else if (pockets) {
             auto settings = world.undergroundPockets.value(id);

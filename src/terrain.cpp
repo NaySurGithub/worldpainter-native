@@ -324,6 +324,18 @@ bool World::hasGroundCover(const GroundCoverLayer &layer, QPoint point) const {
     return !layer.painted.isEmpty() && bounds.contains(point) && layer.painted.testBit(index(point));
 }
 
+bool validPlantLayer(const PlantLayer &layer) {
+    if (layer.name.trimmed().isEmpty() || layer.name.size() > 4096 || !std::isfinite(layer.opacity) || layer.opacity < 0 ||
+        layer.opacity > 1 || layer.plants.size() > 1024) { return false; }
+    qint64 total = 0;
+    for (const auto &plant : layer.plants) {
+        if (!plant) { continue; }
+        if (plant->occurrence < 0 || plant->occurrence > 32767 || plant->growthFrom < 1 || plant->growthTo < plant->growthFrom) { return false; }
+        total += plant->occurrence;
+    }
+    return total <= std::numeric_limits<int>::max();
+}
+
 QBitArray *World::bitLayerPaint(const QString &id) {
     if (auto cover = groundCover.find(id); cover != groundCover.end()) { return &cover->painted; }
     if (auto plants = plantLayers.find(id); plants != plantLayers.end()) { return &plants->painted; }
@@ -1032,6 +1044,25 @@ void Document::setGroundCover(QString id, std::optional<GroundCoverSettings> set
     }
 }
 
+void Document::setPlantLayer(QString id, std::optional<PlantLayer> settings) {
+    endStroke();
+    auto layers = world_.plantLayers;
+    require(!id.isEmpty() && id.size() <= 4096 && (layers.contains(id) || !world_.hasCustomLayer(id)), "Choose a valid Plants layer identity.");
+    if (settings) {
+        require(layers.contains(id) || layers.size() < 1024, "This dimension has reached the Plants layer limit.");
+        settings->name = settings->name.trimmed();
+        require(validPlantLayer(*settings), "Enter a name and valid plant settings.");
+        settings->painted = layers.value(id).painted;
+        layers.insert(id, std::move(*settings));
+    } else {
+        require(!usesCombinedComponent(world_, id), "This Plants layer is used by a Combined Layer.");
+        layers.remove(id);
+    }
+    if (layers != world_.plantLayers) {
+        history_.push(new CustomLayerCommand(*this, &World::plantLayers, std::move(layers), settings ? "Edit Plants layer" : "Remove Plants layer"));
+    }
+}
+
 void Document::setUndergroundPockets(QString id, std::optional<UndergroundPockets> settings) {
     endStroke();
     auto layers = world_.undergroundPockets;
@@ -1134,7 +1165,7 @@ void Document::importLayerPresets(QMap<QString, CustomLayerPreset> presets) {
     endStroke();
     auto next = world_;
     const auto taken = [&](const QString &id) {
-        return next.groundCover.contains(id) || next.undergroundPockets.contains(id) || next.combinedLayers.contains(id);
+        return next.hasCustomLayer(id);
     };
     for (auto it = presets.begin(); it != presets.end(); ++it) {
         require(!it.key().isEmpty() && it.key().size() <= 4096, "A layer preset has an invalid identity.");
@@ -1143,6 +1174,10 @@ void Document::importLayerPresets(QMap<QString, CustomLayerPreset> presets) {
             require(validGroundCover(*layer) && next.groundCover.size() < 1024, "The Ground Cover preset is invalid or the layer limit has been reached.");
             if (layer->material.identity.isNull()) { layer->material.identity = QUuid::createUuid(); }
             next.groundCover.insert(it.key(), GroundCoverLayer{.settings = std::move(*layer)});
+        } else if (auto *plants = std::get_if<PlantLayer>(&it.value())) {
+            require(validPlantLayer(*plants) && next.plantLayers.size() < 1024, "The Plants preset is invalid or the layer limit has been reached.");
+            plants->painted.clear();
+            next.plantLayers.insert(it.key(), std::move(*plants));
         } else if (auto *deposit = std::get_if<UndergroundPockets>(&it.value())) {
             require(validUndergroundPockets(*deposit) && next.undergroundPockets.size() < 1024,
                     "The Underground Pockets preset is invalid or the layer limit has been reached.");
@@ -1169,6 +1204,11 @@ void Document::importLayerPresets(QMap<QString, CustomLayerPreset> presets) {
                 layer->painted.clear();
                 next.groundCover.insert(layer.key(), std::move(*layer));
             }
+            for (auto layer = combined.plantLayers.begin(); layer != combined.plantLayers.end(); ++layer) {
+                if (taken(layer.key())) { continue; }
+                layer->painted.clear();
+                next.plantLayers.insert(layer.key(), std::move(*layer));
+            }
             for (auto layer = combined.undergroundPockets.begin(); layer != combined.undergroundPockets.end(); ++layer) {
                 if (taken(layer.key())) { continue; }
                 layer->painted.clear();
@@ -1184,7 +1224,7 @@ void Document::importLayerPresets(QMap<QString, CustomLayerPreset> presets) {
         }
     }
     if (next.groundCover == world_.groundCover && next.undergroundPockets == world_.undergroundPockets &&
-        next.combinedLayers == world_.combinedLayers) { return; }
+        next.combinedLayers == world_.combinedLayers && next.plantLayers == world_.plantLayers) { return; }
     history_.push(new ResizeCommand(*this, std::move(next), "Import layer presets"));
 }
 

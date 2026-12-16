@@ -318,6 +318,10 @@ java -Djava.awt.headless=true -Duser.home="$ref" -cp '/path/to/worldpainter/lib/
   reference/ProjectReference.java check-plants-edit "$ref/plants-edited.world"
 ```
 
+`plants_export_native_edit` exports `tests/fixtures/plants-native-edit.world`, which the native editor wrote after painting, changing a plant's occurrence and creating a new Plants layer (`--plants-edit`). Java WorldPainter exports the same project to identical bytes with `reference/ExportReference.java plants-copy <project> <folder>`.
+
+**Edit → Plants** creates, edits and removes Plants layers: plants with their occurrence and growth range, whether to keep to blocks that support them, and farmland under crops. The same dialog imports and exports `.layer` presets. The `plants_preset_meadow` and `plants_preset_anywhere` tests compare the native presets byte for byte with the files Java writes, read them back, import them with undo, and author, edit and remove a layer. Java reads native presets with `reference/ProjectReference.java check-plants-preset <preset>`.
+
 Java's Grass terrain adds random tall grass and flowers on export, which the native exporter does not do yet, so the fixture uses dirt.
 
 The `combined_layer_preset` test exports the outer Combined Layer as a `.layer` preset and compares it byte for byte with the file Java WorldPainter writes. The preset carries its nested Combined Layer, Ground Cover, Underground Pockets and custom terrain. The test then imports it into a new project and checks undo. Java reads the native preset with `reference/ProjectReference.java check-combined-preset <preset> <fixture>`.

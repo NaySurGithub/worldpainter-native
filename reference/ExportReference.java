@@ -155,6 +155,23 @@ public final class ExportReference {
             normalizeClock(folder.toPath().resolve(world.getName()));
             return;
         }
+        if (args[0].equals("plants-copy")) {
+            final var io = new WorldIO();
+            try (var source = new FileInputStream(args[1])) { io.load(source); }
+            final var world = io.getWorld();
+            final var plantRandom = org.pepsoft.worldpainter.layers.plants.Plants.class.getDeclaredField("RANDOM");
+            plantRandom.setAccessible(true);
+            ((java.util.Random) plantRandom.get(null)).setSeed(world.getDimension(Dimension.Anchor.NORMAL_DETAIL).getSeed());
+            final var fluidRandom = MC118AnvilChunk.class.getDeclaredField("RANDOM");
+            fluidRandom.setAccessible(true);
+            ((java.util.Random) fluidRandom.get(null)).setSeed(FIXED_TIME);
+            final var folder = Files.createDirectories(Path.of(args[2])).toFile();
+            new JavaWorldExporter(world, new WorldExportSettings(null, null, Set.of(WorldExportSettings.Step.CAVES,
+                    WorldExportSettings.Step.LIGHTING, WorldExportSettings.Step.LEAVES, WorldExportSettings.Step.RESOURCES)))
+                    .export(folder, world.getName(), null, null);
+            normalizeClock(folder.toPath().resolve(world.getName()));
+            return;
+        }
         if (args[0].equals("pockets-copy")) {
             final var io = new WorldIO();
             io.load(new FileInputStream(args[1]));

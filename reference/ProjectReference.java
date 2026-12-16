@@ -655,6 +655,21 @@ public final class ProjectReference {
             case "authored-underground-pockets" -> authorUndergroundPockets(args[1], args[2]);
             case "paint-combined-layers" -> paintCombinedLayers(args[1], args[2]);
             case "check-combined-layer-paint" -> checkCombinedLayerPaint(args[1], args[2]);
+            case "layer-preset" -> {
+                final var surface = load(args[1]).getDimension(Dimension.Anchor.NORMAL_DETAIL);
+                final var layer = surface.getCustomLayers().stream().filter(entry -> entry.getId().equals(args[2])).findFirst().orElseThrow();
+                try (var out = new ObjectOutputStream(new GZIPOutputStream(Files.newOutputStream(Path.of(args[3]))))) {
+                    out.writeObject(layer);
+                }
+            }
+            case "check-plants-preset" -> {
+                final org.pepsoft.worldpainter.layers.plants.PlantLayer layer;
+                try (var in = new java.io.ObjectInputStream(new java.util.zip.GZIPInputStream(Files.newInputStream(Path.of(args[1]))))) {
+                    layer = (org.pepsoft.worldpainter.layers.plants.PlantLayer) in.readObject();
+                }
+                System.out.println("Java read " + layer.getName() + " with " + layer.getConfiguredPlants().size() + " plants, farmland "
+                        + layer.isGenerateFarmland() + ", valid blocks only " + layer.isOnlyOnValidBlocks());
+            }
             case "check-plants-edit" -> {
                 final var surface = load(args[1]).getDimension(Dimension.Anchor.NORMAL_DETAIL);
                 final var meadow = (org.pepsoft.worldpainter.layers.plants.PlantLayer) surface.getCustomLayers().stream()
@@ -665,6 +680,12 @@ public final class ProjectReference {
                 if (!surface.getBitLayerValueAt(meadow, 100, 20) || !surface.getBitLayerValueAt(meadow, 99, 19)
                         || occurrence.getShort(fern) != 7 || meadow.getConfiguredPlants().size() != 10) {
                     throw new IllegalStateException("Java did not read the native Plants edits");
+                }
+                final var authored = (org.pepsoft.worldpainter.layers.plants.PlantLayer) surface.getCustomLayers().stream()
+                        .filter(layer -> layer.getId().equals("Authored crops.1")).findFirst().orElseThrow();
+                if (!surface.getBitLayerValueAt(authored, 20, 100) || authored.getConfiguredPlants().size() != 1
+                        || !authored.getName().equals("Authored crops")) {
+                    throw new IllegalStateException("Java did not read the native-authored Plants layer");
                 }
                 System.out.println("Java read the native Plants edits");
             }

@@ -1,4 +1,5 @@
 #include "anvil.h"
+#include "plants.h"
 #include "custom_terrain.h"
 #include "java_project.h"
 #include "java_serialization.h"
@@ -811,6 +812,50 @@ int main(int argc, char **argv) {
             paintCombinedLayers(arguments[2], arguments[3], arguments[4], arguments.value(5));
             return 0;
         }
+        if ((arguments.size() == 5 || arguments.size() == 6) && arguments[1] == "--plants-preset") {
+            // --plants-preset <project.world> <layer id> <output.layer> [Java preset]
+            const auto imported = readLegacyWorld(arguments[2]);
+            const auto &id = arguments[3];
+            require(imported.world.plantLayers.contains(id), "The fixture has the Plants layer");
+            writeJavaPlantLayerPreset(id, imported.world.plantLayers.value(id), arguments[4]);
+            if (arguments.size() == 6) {
+                QFile created(arguments[4]), expected(arguments[5]);
+                require(created.open(QIODevice::ReadOnly) && expected.open(QIODevice::ReadOnly) && created.readAll() == expected.readAll(),
+                        "Plants preset bytes differ from the Java reference");
+            }
+            auto [presetId, preset] = readJavaLayerPreset(arguments[4]);
+            auto expectedLayer = imported.world.plantLayers.value(id);
+            expectedLayer.painted.clear();
+            require(presetId == id && std::get_if<PlantLayer>(&preset) && *std::get_if<PlantLayer>(&preset) == expectedLayer,
+                    "The Plants preset reads back unchanged");
+            Document document;
+            document.replace(flatJavaProject());
+            document.importLayerPresets({{presetId, preset}});
+            require(document.world().plantLayers.value(id) == expectedLayer, "Importing the Plants preset adds the layer");
+            document.history().undo();
+            require(document.world().plantLayers.isEmpty(), "Undo removes the imported Plants preset");
+            PlantLayer authored{.name = "Authored", .plants = QVector<std::optional<PlantSetting>>(qsizetype(plantCatalog().size()))};
+            authored.plants[27] = PlantSetting{3, 2, 6};
+            document.setPlantLayer("Authored.1", authored);
+            document.applyBrush(Brush{.tool = Tool::Layer, .shape = BrushShape::Square, .radius = 1, .strength = 100, .groundCover = "Authored.1"}, {10, 10});
+            authored.generateFarmland = false;
+            document.setPlantLayer("Authored.1", authored);
+            require(!document.world().plantLayers.value("Authored.1").generateFarmland && document.world().hasBitLayer("Authored.1", {10, 10}),
+                    "Editing a Plants layer keeps its paint");
+            bool rejected = false;
+            authored.plants[27]->growthTo = 1;
+            try { document.setPlantLayer("Authored.1", authored); } catch (const std::runtime_error &) { rejected = true; }
+            require(rejected, "Invalid growth ranges are rejected");
+            document.setPlantLayer("Authored.1", std::nullopt);
+            require(!document.world().plantLayers.contains("Authored.1"), "A Plants layer can be removed");
+            document.history().undo();
+            require(document.world().hasBitLayer("Authored.1", {10, 10}), "Undo restores the removed Plants layer with its paint");
+            const auto workspace = QDir::temp().filePath("wp-plants-authored.wpnative");
+            writeWorkspace(document.project(), workspace);
+            require(readWorkspace(workspace).dimensions.constFind(Overworld)->plantLayers == document.world().plantLayers, "Authored Plants layers save natively");
+            QFile::remove(workspace);
+            return 0;
+        }
         if (arguments.size() == 4 && arguments[1] == "--plants-edit") {
             // Paints a Plants layer, changes its settings and saves a Java copy for Java WorldPainter to check.
             const auto imported = readLegacyWorld(arguments[2]);
@@ -818,6 +863,12 @@ int main(int argc, char **argv) {
             document.replace(imported.project());
             const QString meadow = "Reference plants meadow";
             document.applyBrush(Brush{.tool = Tool::Layer, .shape = BrushShape::Square, .radius = 1, .strength = 100, .groundCover = meadow}, {100, 20});
+            PlantLayer authored{.name = "Authored crops", .description = "Made in the native editor", .color = 0xffaa5500,
+                                .plants = QVector<std::optional<PlantSetting>>(qsizetype(plantCatalog().size()))};
+            authored.plants[27] = PlantSetting{3, 2, 6};
+            document.setPlantLayer("Authored crops.1", authored);
+            document.applyBrush(Brush{.tool = Tool::Layer, .shape = BrushShape::Square, .radius = 1, .strength = 100,
+                                      .groundCover = "Authored crops.1"}, {20, 100});
             auto edited = document.project();
             edited.dimensions[Overworld].plantLayers[meadow].plants[2] = PlantSetting{7, 1, 1};
             writeLegacyCopy(imported.sourceBytes, edited, arguments[3]);
@@ -826,8 +877,8 @@ int main(int argc, char **argv) {
         if ((arguments.size() == 5 || arguments.size() == 6) && arguments[1] == "--plants-export") {
             // --plants-export <project.world> <12111|112> <output> [Java region or SHA-256 digest]
             const auto imported = readLegacyWorld(arguments[2]);
-            require(imported.world.plantLayers.size() == 4, "The Plants fixture has four Plants layers");
-            {
+            require(imported.world.plantLayers.size() >= 4, "The Plants fixture has its Plants layers");
+            if (imported.world.plantLayers.size() == 4) {
                 QTemporaryDir directory;
                 require(directory.isValid(), "Could not create a Plants test directory");
                 const QString meadow = "Reference plants meadow";

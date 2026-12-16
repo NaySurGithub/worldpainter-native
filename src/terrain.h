@@ -301,11 +301,13 @@ struct CombinedLayerPreset {
     QMap<QString, GroundCoverLayer> groundCover;
     QMap<QString, UndergroundPockets> undergroundPockets;
     QMap<Terrain, CustomTerrain> customTerrain;
+    QMap<QString, PlantLayer> plantLayers;
     bool operator==(const CombinedLayerPreset &) const = default;
 };
 
-using CustomLayerPreset = std::variant<GroundCoverSettings, UndergroundPockets, CombinedLayerPreset>;
+using CustomLayerPreset = std::variant<GroundCoverSettings, UndergroundPockets, CombinedLayerPreset, PlantLayer>;
 
+bool validPlantLayer(const PlantLayer &layer);
 bool groundCoverOrder(const GroundCoverSettings &a, const GroundCoverSettings &b);
 QString groundCoverDescription(const GroundCoverSettings &settings);
 QString undergroundPocketsDescription(const UndergroundPockets &settings);
@@ -491,6 +493,8 @@ public:
     void setTerrainLayers(std::optional<Terrain> subsurface, bool topFollowsTerrain, bool subsurfaceFollowsTerrain);
     void setCustomTerrain(Terrain slot, std::optional<CustomTerrain> definition);
     void setGroundCover(QString id, std::optional<GroundCoverSettings> settings);
+    // Creates, edits (keeping the painted area) or removes a Plants layer as one undoable step.
+    void setPlantLayer(QString id, std::optional<PlantLayer> settings);
     void setUndergroundPockets(QString id, std::optional<UndergroundPockets> settings);
     void setCombinedLayer(QString id, std::optional<CombinedLayer> settings);
     QRect applyCombinedLayer(const QString &id, std::optional<qint64> seed = {});

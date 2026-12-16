@@ -900,15 +900,18 @@ std::pair<QString, CustomLayerPreset> readJavaLayerPreset(const QString &path) {
         if (auto settings = readGroundCover(layer)) { return {std::move(id), std::move(*settings)}; }
     } else if (isUndergroundPockets(layer)) {
         if (auto settings = readUndergroundPockets(layer)) { return {std::move(id), std::move(*settings)}; }
+    } else if (isPlantLayer(layer)) {
+        if (auto settings = readPlantLayer(layer)) { return {std::move(id), std::move(*settings)}; }
     } else if (isCombinedLayer(layer)) {
         World scratch;
         bool converted = false;
         CustomLayerReader(scratch, converted).addLayer(layer);
         require(!converted && scratch.combinedLayers.contains(id), "This Combined Layer preset references layers this editor cannot read.");
         return {std::move(id), CombinedLayerPreset{std::move(scratch.combinedLayers), std::move(scratch.groundCover),
-                                                   std::move(scratch.undergroundPockets), std::move(scratch.customTerrain)}};
+                                                   std::move(scratch.undergroundPockets), std::move(scratch.customTerrain),
+                                                   std::move(scratch.plantLayers)}};
     }
-    throw std::runtime_error("Choose a supported WorldPainter Ground Cover, Underground Pockets or Combined Layer preset.");
+    throw std::runtime_error("Choose a supported WorldPainter Ground Cover, Underground Pockets, Plants or Combined Layer preset.");
 }
 
 QMap<Terrain, CustomTerrain> readLegacyTerrainPresets(const QString &path) {

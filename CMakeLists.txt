@@ -105,5 +105,14 @@ if(BUILD_TESTING)
     add_test(NAME plants_export_1_12 COMMAND worldpainter_checks --plants-export
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/plants-1.12.world" 112 "${CMAKE_CURRENT_BINARY_DIR}/plants-1.12"
         251ad817813853c6f2f8a07a9fb58cce7e74fcd703d2dae6a125513f0e4fc974)
+    add_test(NAME plants_export_native_edit COMMAND worldpainter_checks --plants-export
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/plants-native-edit.world" 12111 "${CMAKE_CURRENT_BINARY_DIR}/plants-native-edit"
+        3732079a9c4c879b38b02be9f4dbcd03c72c24caac40ce820da01459d6791ed5)
+    add_test(NAME plants_preset_meadow COMMAND worldpainter_checks --plants-preset
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/plants-1.21.11.world" "Reference plants meadow"
+        "${CMAKE_CURRENT_BINARY_DIR}/plants-meadow.layer" "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/plants-meadow.layer")
+    add_test(NAME plants_preset_anywhere COMMAND worldpainter_checks --plants-preset
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/plants-1.21.11.world" "Reference plants anywhere"
+        "${CMAKE_CURRENT_BINARY_DIR}/plants-anywhere.layer" "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/plants-anywhere.layer")
     add_test(NAME worldpainter_core COMMAND worldpainter_checks "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/upstream")
 endif()
