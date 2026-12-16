@@ -15,6 +15,7 @@
 #include <array>
 #include <bit>
 #include <cmath>
+#include <deque>
 #include <limits>
 #include <stdexcept>
 #include <set>
@@ -482,19 +483,204 @@ void carveCaveColumn(const World &world, QPoint point, int column, int ground, c
     }
 }
 
-QByteArray chunkData(const World &world, int chunkX, int chunkZ, qint64 now, const ExportSettings &settings, DimensionKey key,
-                     const SurfacePattern &pattern) {
+struct RenderedChunk {
+    std::array<Cell, ChunkColumns> columns;
+    std::array<int, ChunkColumns> ground{};
+    std::vector<SectionBlocks> blocks;
+    Tag::List blockEntities;
+    Tag::List fluidTicks;
+    int firstSection = 0;
+};
+
+struct SectionLight {
+    QByteArray sky;
+    QByteArray block;
+};
+
+int opacity(Block block) {
+    switch (block) {
+        case Block::Ice: return 3;
+        case Block::OakLeaves:
+        case Block::Water: return 1;
+        case Block::Air:
+        case Block::Chest:
+        case Block::Lava:
+        case Block::Snow:
+        case Block::Glass: return 0;
+        default: return 15;
+    }
+}
+
+class LightVolume {
+public:
+    explicit LightVolume(const std::array<const RenderedChunk *, 9> &neighbors) {
+        const auto &target = *neighbors[4];
+        sections_ = int(target.blocks.size());
+        const int size = Plane * sections_ * ChunkSize;
+        opacity_.resize(size, 15);
+        sky_.resize(size);
+        block_.resize(size);
+        for (int i = 0; i < int(neighbors.size()); ++i) {
+            const auto *chunk = neighbors[i];
+            if (!chunk || chunk->blocks.empty()) { continue; }
+            const int startX = i % 3 * ChunkSize, startZ = i / 3 * ChunkSize;
+            for (int z = 0; z < ChunkSize; ++z) {
+                for (int x = 0; x < ChunkSize; ++x) {
+                    int pos = location(startX + x, sections_ * ChunkSize - 1, startZ + z);
+                    bool daylight = true;
+                    Block above = Block::Air;
+                    for (int section = sections_ - 1; section >= 0; --section) {
+                        for (int y = ChunkSize - 1; y >= 0; --y, pos -= Plane) {
+                            const auto material = chunk->blocks[section][y * ChunkColumns + z * ChunkSize + x];
+                            const int loss = opacity(material);
+                            opacity_[pos] = loss;
+                            sky_[pos] = daylight && (loss == 0 || (material == Block::Water && above == Block::Air)) ? 15 : 0;
+                            daylight = daylight && loss == 0;
+                            block_[pos] = material == Block::Lava ? 15 : 0;
+                            above = material;
+                        }
+                    }
+                }
+            }
+        }
+        spread(sky_);
+        spread(block_);
+    }
+
+    std::vector<SectionLight> center() const {
+        std::vector<SectionLight> output(sections_);
+        const auto full = QByteArray(2048, '\xff'), dark = QByteArray(2048, '\0');
+        bool shadowsAbove = false;
+        for (int section = sections_ - 1; section >= 0; --section) {
+            QByteArray sky(2048, '\0'), block(2048, '\0');
+            for (int y = 0; y < ChunkSize; ++y) {
+                for (int z = 0; z < ChunkSize; ++z) {
+                    for (int x = 0; x < ChunkSize; ++x) {
+                        const int pos = location(x + ChunkSize, y + section * ChunkSize, z + ChunkSize);
+                        const int index = (y * ChunkSize + z) * ChunkSize + x;
+                        setNibble(sky, index, sky_[pos]);
+                        setNibble(block, index, block_[pos]);
+                    }
+                }
+            }
+            if (sky != (shadowsAbove ? dark : full)) {
+                output[section].sky = std::move(sky);
+                shadowsAbove = true;
+            }
+            if (block != dark) { output[section].block = std::move(block); }
+        }
+        return output;
+    }
+
+private:
+    static constexpr int Extent = ChunkSize * 3;
+    static constexpr int Plane = Extent * Extent;
+
+    static int location(int x, int y, int z) { return y * Plane + z * Extent + x; }
+
+    template <class Visit> void eachNeighbor(int pos, Visit &&visit) const {
+        const int x = pos % Extent, z = (pos % Plane) / Extent;
+        if (x != 0) { visit(pos - 1); }
+        if (x < Extent - 1) { visit(pos + 1); }
+        if (z != 0) { visit(pos - Extent); }
+        if (z < Extent - 1) { visit(pos + Extent); }
+        if (pos >= Plane) { visit(pos - Plane); }
+        if (std::size_t(pos + Plane) < opacity_.size()) { visit(pos + Plane); }
+    }
+
+    void spread(std::vector<quint8> &light) const {
+        std::deque<int> pending;
+        const auto propagate = [&](int pos) {
+            eachNeighbor(pos, [&](int next) {
+                const int incoming = light[pos] - std::max<int>(opacity_[next], 1);
+                if (incoming > light[next]) {
+                    light[next] = incoming;
+                    pending.push_back(next);
+                }
+            });
+        };
+        for (int pos = 0; pos < int(light.size()); ++pos) {
+            if (light[pos] > 1) { propagate(pos); }
+        }
+        while (!pending.empty()) {
+            const int pos = pending.front();
+            pending.pop_front();
+            if (light[pos] > 1) { propagate(pos); }
+        }
+    }
+
+    int sections_ = 0;
+    std::vector<quint8> opacity_, sky_, block_;
+};
+
+using RenderCache = std::map<std::pair<int, int>, RenderedChunk>;
+
+struct FluidUpdate {
+    int x, z, y;
+    Block material;
+    auto operator<=>(const FluidUpdate &) const = default;
+};
+
+Block blockAt(const RenderCache &chunks, int x, int z, int y) {
+    const auto found = chunks.find({floorDiv(x, ChunkSize), floorDiv(z, ChunkSize)});
+    if (found == chunks.end()) { return Block::Air; }
+    const auto &chunk = found->second;
+    const int section = floorDiv(y, ChunkSize) - chunk.firstSection;
+    if (section < 0 || section >= int(chunk.blocks.size())) { return Block::Air; }
+    return chunk.blocks[section][(y & 15) * ChunkColumns + (z & 15) * ChunkSize + (x & 15)];
+}
+
+bool solidForFluids(Block block) {
+    return block != Block::Air && block != Block::Water && block != Block::Lava && block != Block::Snow && block != Block::OakLeaves;
+}
+
+void scheduleFluidUpdates(RenderCache &chunks, const QRect &target, JavaRandom &random) {
+    std::vector<FluidUpdate> updates;
+    for (const auto &[coordinate, chunk] : chunks) {
+        const auto [cx, cz] = coordinate;
+        if (!target.contains(cx, cz)) { continue; }
+        for (int section = 0; section < int(chunk.blocks.size()); ++section) {
+            const auto &states = chunk.blocks[section];
+            for (int i = section == 0 ? ChunkColumns : 0; i < int(states.size()); ++i) {
+                const auto fluid = states[i];
+                if (fluid != Block::Lava && fluid != Block::Water) { continue; }
+                const int x = cx * ChunkSize + i % ChunkSize, z = cz * ChunkSize + i / ChunkSize % ChunkSize;
+                const int y = (chunk.firstSection + section) * ChunkSize + i / ChunkColumns;
+                const auto below = blockAt(chunks, x, z, y - 1);
+                if (below == fluid) { continue; }
+                const auto contains = [&](int neighborX, int neighborZ) {
+                    const auto neighbor = blockAt(chunks, neighborX, neighborZ, y);
+                    return neighbor == fluid || solidForFluids(neighbor);
+                };
+                if (!solidForFluids(below) || !contains(x, z - 1) || !contains(x + 1, z) || !contains(x, z + 1) || !contains(x - 1, z)) {
+                    updates.push_back({x, z, y, fluid});
+                }
+            }
+        }
+    }
+    std::sort(updates.begin(), updates.end());
+    for (const auto update : updates) {
+        auto &chunk = chunks.at({floorDiv(update.x, ChunkSize), floorDiv(update.z, ChunkSize)});
+        chunk.fluidTicks.push_back(ordered({{"p", integer(0)}, {"t", integer(random.nextInt(30) + 1)},
+            {"x", integer(update.x)}, {"y", integer(update.y)}, {"i", string(id(update.material == Block::Lava ? "lava" : "water"))},
+            {"z", integer(update.z)}}));
+    }
+}
+
+RenderedChunk renderChunk(const World &world, int chunkX, int chunkZ, const ExportSettings &settings, DimensionKey key,
+                          const SurfacePattern &pattern) {
     const bool oldHeight = usesOldBuildHeight(settings.edition);
     const int minimumY = key == Overworld && !oldHeight ? MinY : 0;
-    const int firstSection = minimumY / ChunkSize;
+    RenderedChunk chunk{.firstSection = minimumY / ChunkSize};
+    const int firstSection = chunk.firstSection;
     const int lastSection = oldHeight ? lastBuildHeight(settings.edition) / ChunkSize : key == Overworld ? HighestSection : 15;
     const int maximumY = (lastSection + 1) * ChunkSize - 1;
     const bool referenceFormat = usesWorldPainterCodec(settings);
     const QPoint origin(chunkX * ChunkSize, chunkZ * ChunkSize);
     const QRect chunkBounds(origin, QSize(ChunkSize, ChunkSize));
     constexpr int ColumnCount = ChunkColumns;
-    std::array<Cell, ColumnCount> columns;
-    std::array<int, ColumnCount> ground{};
+    auto &columns = chunk.columns;
+    auto &ground = chunk.ground;
     std::array<int, ColumnCount> topDepth{};
     bool hasTerrain = false;
     for (int z = 0; z < ChunkSize; ++z) {
@@ -513,7 +699,8 @@ QByteArray chunkData(const World &world, int chunkX, int chunkZ, qint64 now, con
     }
     if (!hasTerrain) { return {}; }
 
-    std::vector<SectionBlocks> terrainSections(lastSection - firstSection + 1);
+    chunk.blocks.resize(lastSection - firstSection + 1);
+    auto &terrainSections = chunk.blocks;
     for (int section = firstSection; section <= lastSection; ++section) {
         auto &states = terrainSections[section - firstSection];
         for (int y = 0; y < ChunkSize; ++y) {
@@ -554,20 +741,12 @@ QByteArray chunkData(const World &world, int chunkX, int chunkZ, qint64 now, con
         }
     }
 
-    std::array<int, ColumnCount> surfaceHeight{};
-    std::array<int, ColumnCount> motionHeight{};
-    std::array<int, ColumnCount> motionNoLeaves{};
-    std::array<int, ColumnCount> floorHeight{};
-    Tag::List sections;
-    Tag::List postProcessing;
-    Tag::List blockEntities;
     const QPoint chest = world.spawn + QPoint(3, 3);
     const int chestY = key == Overworld && settings.starterChest && chunkBounds.contains(chest) && world.contains(chest)
         ? int(std::floor(double(world.at(chest).height) + 0.5)) + 1 : MinY - 1;
-    if (chestY >= minimumY && chestY <= maximumY) { blockEntities.push_back(starterChest(chest, chestY, referenceFormat, settings.edition)); }
+    if (chestY >= minimumY && chestY <= maximumY) { chunk.blockEntities.push_back(starterChest(chest, chestY, referenceFormat, settings.edition)); }
     for (int section = firstSection; section <= lastSection; ++section) {
         auto &states = terrainSections[section - firstSection];
-        std::array<Biome, 64> climates;
         if (chestY >= minimumY && floorDiv(chestY, ChunkSize) == section) {
             const auto local = chest - origin;
             states[(chestY - section * ChunkSize) * ColumnCount + local.y() * ChunkSize + local.x()] = Block::Chest;
@@ -596,9 +775,30 @@ QByteArray chunkData(const World &world, int chunkX, int chunkZ, qint64 now, con
                 }
             }
         }
-        if (oldHeight) { continue; }
+    }
+    return chunk;
+}
+
+QByteArray chunkData(RenderedChunk &chunk, int chunkX, int chunkZ, qint64 now, const ExportSettings &settings,
+                     const std::vector<SectionLight> &lighting = {}) {
+    if (chunk.blocks.empty()) { return {}; }
+    auto &blockEntities = chunk.blockEntities;
+    if (usesOldBuildHeight(settings.edition)) {
+        return legacyChunkData(chunkX, chunkZ, settings.edition, now, chunk.columns, chunk.ground, chunk.blocks, std::move(blockEntities));
+    }
+    const int firstSection = chunk.firstSection;
+    const bool referenceFormat = usesWorldPainterCodec(settings);
+    constexpr int ColumnCount = ChunkColumns;
+    std::array<int, ColumnCount> surfaceHeight{};
+    std::array<int, ColumnCount> motionHeight{};
+    std::array<int, ColumnCount> motionNoLeaves{};
+    std::array<int, ColumnCount> floorHeight{};
+    Tag::List sections;
+    Tag::List postProcessing;
+    for (int section = firstSection; section < firstSection + int(chunk.blocks.size()); ++section) {
+        const auto &states = chunk.blocks[section - firstSection];
         for (int y = 0; y < ChunkSize; ++y) {
-            const int height = section * ChunkSize + y + 1 - minimumY;
+            const int height = (section - firstSection) * ChunkSize + y + 1;
             for (int column = 0; column < ColumnCount; ++column) {
                 const auto block = states[y * ColumnCount + column];
                 if (block == Block::Air) { continue; }
@@ -609,11 +809,14 @@ QByteArray chunkData(const World &world, int chunkX, int chunkZ, qint64 now, con
                 if (block != Block::Water && block != Block::Lava) { floorHeight[column] = height; }
             }
         }
+        std::array<Biome, 64> climates;
         for (int i = 0; i < 64; ++i) {
-            climates[i] = columns[(i / 4 % 4 * 4 + 2) * ChunkSize + i % 4 * 4 + 2].biome;
+            climates[i] = chunk.columns[(i / 4 % 4 * 4 + 2) * ChunkSize + i % 4 * 4 + 2].biome;
         }
-        if (!referenceFormat || std::any_of(states.begin(), states.end(), [](Block block) { return block != Block::Air; })) {
-            auto blocksTag = palette<Block, int(Block::Count)>(states, 4, Type::Compound, referenceFormat,
+        const auto *light = lighting.empty() ? nullptr : &lighting[section - firstSection];
+        const bool hasBlocks = std::any_of(states.begin(), states.end(), [](Block block) { return block != Block::Air; });
+        if (!referenceFormat || hasBlocks || (light && (!light->sky.isEmpty() || !light->block.isEmpty()))) {
+            auto blocksTag = palette<Block, int(Block::Count)>(states, 4, Type::Compound, referenceFormat && hasBlocks,
                 [referenceFormat](Block block) { return blockState(block, referenceFormat); });
             auto biomeTag = palette<Biome, int(Biome::Count)>(climates, 1, Type::String, referenceFormat,
                                                              [](Biome biome) { return string(id(biomes[int(biome)])); });
@@ -624,31 +827,36 @@ QByteArray chunkData(const World &world, int chunkX, int chunkZ, qint64 now, con
                 sections.push_back(compound({{"Y", byte(section)}, {"block_states", std::move(blocksTag)},
                                              {"biomes", std::move(biomeTag)}}));
             }
+            if (light && !light->sky.isEmpty()) {
+                sections.back().fields["SkyLight"] = byteArray(light->sky);
+                if (referenceFormat) { sections.back().keyOrder.insert(1, "SkyLight"); }
+            }
+            if (light && !light->block.isEmpty()) {
+                sections.back().fields["BlockLight"] = byteArray(light->block);
+                if (referenceFormat) { sections.back().keyOrder.push_back("BlockLight"); }
+            }
         }
         postProcessing.push_back(list(Type::Short));
-    }
-    if (oldHeight) {
-        return legacyChunkData(chunkX, chunkZ, settings.edition, now, columns, ground, terrainSections, std::move(blockEntities));
     }
     if (referenceFormat) {
         return zip(write(ordered({
             {"Status", string("full")}, {"isLightOn", byte(1)}, {"block_entities", list(Type::Compound, std::move(blockEntities))},
             {"zPos", integer(chunkZ)}, {"yPos", integer(firstSection)}, {"LastUpdate", longInt(0)},
             {"InhabitedTime", longInt(0)}, {"xPos", integer(chunkX)}, {"DataVersion", integer(DataVersion118)},
-            {"Heightmaps", compound({})}, {"fluid_ticks", list(Type::Compound)},
+            {"Heightmaps", compound({})}, {"fluid_ticks", list(Type::Compound, std::move(chunk.fluidTicks))},
             {"sections", list(Type::Compound, std::move(sections))}
         })));
     }
     return zip(write(compound({
         {"DataVersion", integer(settings.edition == ExportSettings::Edition::Java261 ? DataVersion261 : DataVersion12111)}, {"xPos", integer(chunkX)}, {"zPos", integer(chunkZ)},
         {"yPos", integer(firstSection)}, {"Status", string(id("full"))}, {"InhabitedTime", longInt(0)},
-        {"LastUpdate", longInt(0)}, {"isLightOn", byte(0)}, {"sections", list(Type::Compound, std::move(sections))},
+        {"LastUpdate", longInt(0)}, {"isLightOn", byte(!lighting.empty())}, {"sections", list(Type::Compound, std::move(sections))},
         {"Heightmaps", compound({{"WORLD_SURFACE", longArray(pack(surfaceHeight, 9))},
                                  {"MOTION_BLOCKING", longArray(pack(motionHeight, 9))},
                                  {"MOTION_BLOCKING_NO_LEAVES", longArray(pack(motionNoLeaves, 9))},
                                  {"OCEAN_FLOOR", longArray(pack(floorHeight, 9))}})},
         {"PostProcessing", list(Type::List, std::move(postProcessing))}, {"block_ticks", list(Type::Compound)},
-        {"fluid_ticks", list(Type::Compound)}, {"block_entities", list(Type::Compound, std::move(blockEntities))},
+        {"fluid_ticks", list(Type::Compound, std::move(chunk.fluidTicks))}, {"block_entities", list(Type::Compound, std::move(blockEntities))},
         {"structures", compound({{"starts", compound({})}, {"References", compound({})}})}
     })));
 }
@@ -1226,6 +1434,7 @@ static void exportDimension(const World &world, const QDir &output, DimensionKey
     const int count = (right - left + 1) * (bottom - top + 1);
     int done = 0;
     const SurfacePattern pattern(world, settings, key);
+    JavaRandom fluidRandom(now);
     for (int rz = floorDiv(top, RegionSize); rz <= floorDiv(bottom, RegionSize); ++rz) {
         for (int rx = floorDiv(left, RegionSize); rx <= floorDiv(right, RegionSize); ++rx) {
             const auto extension = settings.edition == Edition::McRegion ? "mcr" : "mca";
@@ -1233,13 +1442,41 @@ static void exportDimension(const World &world, const QDir &output, DimensionKey
             const int minX = std::max(left, rx * RegionSize), maxX = std::min(right, rx * RegionSize + RegionSize - 1);
             const int minZ = std::max(top, rz * RegionSize), maxZ = std::min(bottom, rz * RegionSize + RegionSize - 1);
             const bool xMajor = usesWorldPainterCodec(settings);
+            const bool light = settings.includeLighting && !usesOldBuildHeight(settings.edition);
+            const bool fluids = settings.scheduleFluids && !usesOldBuildHeight(settings.edition);
+            RenderCache cache;
+            const auto render = [&](int x, int z) -> RenderedChunk & {
+                auto [it, added] = cache.try_emplace({x, z});
+                if (added) { it->second = renderChunk(world, x, z, settings, key, pattern); }
+                return it->second;
+            };
+            if (fluids) {
+                for (int z = minZ - 1; z <= maxZ + 1; ++z) {
+                    for (int x = minX - 1; x <= maxX + 1; ++x) { render(x, z); }
+                }
+                scheduleFluidUpdates(cache, QRect(QPoint(minX, minZ), QPoint(maxX, maxZ)), fluidRandom);
+            }
             const int inner = xMajor ? maxZ - minZ + 1 : maxX - minX + 1;
             const int outer = xMajor ? maxX - minX + 1 : maxZ - minZ + 1;
             for (int i = 0; i < outer; ++i) {
                 for (int j = 0; j < inner; ++j) {
                     const int x = minX + (xMajor ? i : j), z = minZ + (xMajor ? j : i);
                     report(progress, 99 * done / count);
-                    region.add(x, z, chunkData(world, x, z, now, settings, key, pattern));
+                    if (light) {
+                        auto &center = render(x, z);
+                        if (!center.blocks.empty()) {
+                            std::array<const RenderedChunk *, 9> neighbors;
+                            for (int index = 0; index < int(neighbors.size()); ++index) {
+                                neighbors[index] = &render(x + index % 3 - 1, z + index / 3 - 1);
+                            }
+                            region.add(x, z, chunkData(center, x, z, now, settings, LightVolume(neighbors).center()));
+                        }
+                    } else if (fluids) {
+                        region.add(x, z, chunkData(render(x, z), x, z, now, settings));
+                    } else {
+                        auto chunk = renderChunk(world, x, z, settings, key, pattern);
+                        region.add(x, z, chunkData(chunk, x, z, now, settings));
+                    }
                     ++done;
                 }
             }

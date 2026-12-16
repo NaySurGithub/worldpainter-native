@@ -11,6 +11,7 @@ import java.util.zip.GZIPOutputStream;
 import java.nio.ByteBuffer;
 import java.io.RandomAccessFile;
 import org.pepsoft.minecraft.JavaLevel;
+import org.pepsoft.minecraft.MC118AnvilChunk;
 import org.pepsoft.minecraft.RegionFile;
 import org.pepsoft.worldpainter.Configuration;
 import org.pepsoft.worldpainter.DefaultPlugin;
@@ -133,6 +134,8 @@ public final class ExportReference {
         final boolean mineral = args[0].equals("controlledOre");
         final boolean cavern = args[0].equals("controlledCaverns");
         final boolean chasm = args[0].equals("controlledChasms");
+        final boolean lighting = args[0].equals("controlledLights") || args[0].equals("controlledLightsCave");
+        final boolean lightCave = args[0].equals("controlledLightsCave");
         final File folder = Files.createDirectories(Path.of(args[1])).toFile();
         final boolean legacy = platform == DefaultPlugin.JAVA_MCREGION || platform == DefaultPlugin.JAVA_ANVIL
                 || platform == DefaultPlugin.JAVA_ANVIL_1_15 || platform == DefaultPlugin.JAVA_ANVIL_1_17;
@@ -174,11 +177,16 @@ public final class ExportReference {
                 for (int z = 29; z < 44; z++) { tile.setLayerValue(Resources.INSTANCE, x, z, 15); }
             }
         }
-        if (cavern) {
+        if (cavern || lightCave) {
             final var settings = new CavernsSettings();
             settings.setMinimumLevel(-58);
             settings.setMaximumLevel(49);
             settings.setCavernsEverywhereLevel(6);
+            if (lightCave) {
+                settings.setFloodWithLava(true);
+                settings.setWaterLevel(-30);
+                settings.setSurfaceBreaking(true);
+            }
             settings.setCaveDecorationSettings(new CaveDecorationSettings(false, false, false, false));
             surface.setLayerSettings(Caverns.INSTANCE, settings);
             for (int x = 26; x < 42; x++) {
@@ -208,7 +216,13 @@ public final class ExportReference {
         final var skip = new java.util.HashSet<>(Set.of(WorldExportSettings.Step.CAVES,
                 WorldExportSettings.Step.LIGHTING, WorldExportSettings.Step.LEAVES));
         if (!mineral) { skip.add(WorldExportSettings.Step.RESOURCES); }
-        if (cavern || chasm) { skip.remove(WorldExportSettings.Step.CAVES); }
+        if (cavern || chasm || lightCave) { skip.remove(WorldExportSettings.Step.CAVES); }
+        if (lighting) { skip.remove(WorldExportSettings.Step.LIGHTING); }
+        if (lightCave) {
+            final var fluidRandom = MC118AnvilChunk.class.getDeclaredField("RANDOM");
+            fluidRandom.setAccessible(true);
+            ((java.util.Random) fluidRandom.get(null)).setSeed(FIXED_TIME);
+        }
         final var flags = controlled ? new WorldExportSettings(null, null, skip) : WorldExportSettings.EXPORT_EVERYTHING;
         new JavaWorldExporter(world, flags).export(folder, world.getName(), null, null);
         if (controlled) { normalizeClock(folder.toPath().resolve(world.getName())); }

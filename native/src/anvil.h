@@ -20,6 +20,8 @@ struct ExportSettings {
     bool starterChest = false;
     bool includeResources = false;
     bool includeCaverns = false;
+    bool includeLighting = false;
+    bool scheduleFluids = false;
     std::optional<qint64> clockMillis;
 };
 
