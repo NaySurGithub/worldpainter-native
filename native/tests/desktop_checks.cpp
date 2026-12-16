@@ -4,6 +4,7 @@
 #include "theme.h"
 #include "custom_terrain.h"
 #include "java_project.h"
+#include "legacy_world.h"
 
 #include <QApplication>
 #include <QAction>
@@ -14,6 +15,7 @@
 #include <QDropEvent>
 #include <QMimeData>
 #include <QLineEdit>
+#include <QPlainTextEdit>
 #include <QPushButton>
 #include <QTest>
 #include <QTemporaryDir>
@@ -33,6 +35,7 @@ private slots:
     void paintGroundCover();
     void paintUndergroundPockets();
     void paintAnnotations();
+    void placeText();
 };
 
 void DesktopChecks::paintUndoAndOpenMcp() {
@@ -350,6 +353,77 @@ void DesktopChecks::paintAnnotations() {
     QVERIFY(std::any_of(document->world().cells.cbegin(), document->world().cells.cend(), [](const auto &cell) { return cell.annotation == 11; }));
     document->history().undo();
     QVERIFY(std::none_of(document->world().cells.cbegin(), document->world().cells.cend(), [](const auto &cell) { return cell.annotation != 0; }));
+}
+
+void DesktopChecks::placeText() {
+    using namespace wp;
+    Editor editor;
+    editor.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&editor));
+    auto *canvas = editor.findChild<Canvas *>();
+    auto *document = editor.findChild<Document *>();
+    auto *action = editor.findChild<QAction *>("PlaceTextAction");
+    QVERIFY(canvas && document && action);
+    document->replace(generate("Text notes", {0, 0, 128, 128}, 9, 62, Landscape::Flat));
+    canvas->fitWorld();
+    QTimer watchdog;
+    watchdog.setSingleShot(true);
+    connect(&watchdog, &QTimer::timeout, &editor, [] {
+        while (auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget())) { dialog->reject(); }
+    });
+    const auto prepare = [&](int rotation) {
+        watchdog.start(3000);
+        QTimer::singleShot(0, &editor, [&, rotation] {
+            auto *dialog = editor.findChild<QDialog *>("PlaceTextDialog");
+            QVERIFY(dialog);
+            dialog->findChild<QPlainTextEdit *>("MapText")->setPlainText("Bay\n3");
+            dialog->findChild<QComboBox *>("TextRotation")->setCurrentIndex(rotation);
+            dialog->findChild<QDialogButtonBox *>()->button(QDialogButtonBox::Ok)->click();
+        });
+        action->trigger();
+        watchdog.stop();
+    };
+    const auto mask = [&](bool rotate) {
+        QSet<QPoint> points;
+        QRect bounds;
+        const auto &world = document->world();
+        for (int z = world.bounds.top(); z <= world.bounds.bottom(); ++z) {
+            for (int x = world.bounds.left(); x <= world.bounds.right(); ++x) {
+                if (!world.at({x, z}).annotation) { continue; }
+                const QPoint point = rotate ? QPoint(z, -x) : QPoint(x, z);
+                points.insert(point);
+                bounds |= QRect(point, QSize(1, 1));
+            }
+        }
+        QSet<QPoint> normalized;
+        for (const auto point : points) { normalized.insert(point - bounds.topLeft()); }
+        return normalized;
+    };
+    const auto point = canvas->rect().center();
+    prepare(0);
+    QTest::keyClick(canvas, Qt::Key_Escape);
+    QVERIFY(mask(false).isEmpty());
+    QCOMPARE(document->history().count(), 0);
+    prepare(0);
+    QTest::mouseClick(canvas, Qt::LeftButton, Qt::NoModifier, point);
+    QCOMPARE(document->history().count(), 1);
+    const auto expected = mask(true);
+    QVERIFY(!expected.isEmpty());
+    document->history().undo();
+    QVERIFY(mask(false).isEmpty());
+    QVERIFY(!document->world().annotationSettings);
+    prepare(1);
+    QTest::mouseClick(canvas, Qt::LeftButton, Qt::NoModifier, point);
+    QCOMPARE(mask(false), expected);
+
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    const auto path = directory.filePath("text.world");
+    writeJavaProject(document->project(), path, 1700000000000LL);
+    const auto reopened = readLegacyWorld(path).world;
+    QCOMPARE(reopened.annotationSettings, document->world().annotationSettings);
+    QVERIFY(std::equal(reopened.cells.cbegin(), reopened.cells.cend(), document->world().cells.cbegin(), document->world().cells.cend(),
+                       [](const auto &a, const auto &b) { return a.annotation == b.annotation; }));
 }
 } // namespace
 

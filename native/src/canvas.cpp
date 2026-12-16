@@ -42,6 +42,7 @@ Canvas::Canvas(Document &document, QWidget *parent) : QWidget(parent), document_
     connect(&brushTimer_, &QTimer::timeout, &document_, &Document::tickStroke);
     connect(&document_, &Document::reset, this, [this] {
         endSelectionCopy();
+        endTextPlacement();
         raster_ = QImage(document_.world().bounds.size(), QImage::Format_RGB32);
         loadOverlays();
         loadGroundCoverPatterns();
@@ -53,6 +54,7 @@ Canvas::Canvas(Document &document, QWidget *parent) : QWidget(parent), document_
     connect(&document_, &Document::overlaysChanged, this, &Canvas::loadOverlays);
     connect(&document_, &Document::customLayersChanged, this, &Canvas::loadGroundCoverPatterns);
     connect(&document_.history(), &QUndoStack::indexChanged, this, &Canvas::endSelectionCopy);
+    connect(&document_.history(), &QUndoStack::indexChanged, this, &Canvas::endTextPlacement);
 }
 
 QPointF Canvas::toWorld(QPointF point) const { return (point - origin_) / zoom_ + document_.world().bounds.topLeft(); }
@@ -78,9 +80,26 @@ void Canvas::setLayersVisible(bool visible) { layersVisible_ = visible; rebuild(
 void Canvas::setTool(Tool tool) { brush_.tool = tool; updateCursorShape(); update(); }
 
 void Canvas::beginSelectionCopy(QSize extent, SelectionCopy options) {
+    endTextPlacement();
     copyExtent_ = extent;
     copyOptions_ = options;
     setFocus(Qt::OtherFocusReason);
+    updateCursorShape();
+    update();
+}
+
+void Canvas::beginTextPlacement(QImage image, QPoint anchor, Brush paint, AnnotationSettings settings) {
+    endSelectionCopy();
+    textPlacement_ = TextPlacement{std::move(image), anchor, std::move(paint), std::move(settings)};
+    setFocus(Qt::OtherFocusReason);
+    updateCursorShape();
+    update();
+}
+
+void Canvas::endTextPlacement() {
+    if (!textPlacement_) { return; }
+    textPlacement_.reset();
+    emit textPlacementFinished();
     updateCursorShape();
     update();
 }
@@ -331,6 +350,16 @@ void Canvas::drawCursor(QPainter &painter) {
     if (!cursorInside_ || !mapRect().contains(pointer_) || panning_ || navigating_ || spaceHeld_ ||
         navigatorRect().contains(pointer_)) { return; }
     const auto world = toWorld(pointer_);
+    if (textPlacement_) {
+        const auto corner = toScreen(QPointF(std::floor(world.x()), std::floor(world.y())) - textPlacement_->anchor);
+        painter.save();
+        painter.setClipRect(mapRect(), Qt::IntersectClip);
+        painter.setOpacity(0.75);
+        painter.setRenderHint(QPainter::SmoothPixmapTransform, false);
+        painter.drawImage(QRectF(corner, QSizeF(textPlacement_->image.size()) * zoom_), textPlacement_->image);
+        painter.restore();
+        return;
+    }
     if (!copyExtent_.isEmpty()) {
         const auto corner = toScreen({std::floor(world.x()), std::floor(world.y())});
         const QRectF target(corner, QSizeF(copyExtent_) * zoom_);
@@ -374,7 +403,7 @@ void Canvas::updatePointer(QPointF point) {
 
 void Canvas::updateCursorShape() {
     if (panning_) { setCursor(Qt::ClosedHandCursor); }
-    else if (spaceHeld_ || (brush_.tool == Tool::Pan && copyExtent_.isEmpty())) { setCursor(Qt::OpenHandCursor); }
+    else if (spaceHeld_ || (brush_.tool == Tool::Pan && copyExtent_.isEmpty() && !textPlacement_)) { setCursor(Qt::OpenHandCursor); }
     else { setCursor(Qt::CrossCursor); }
 }
 
@@ -395,7 +424,7 @@ void Canvas::mousePressEvent(QMouseEvent *event) {
         repositionFromNavigator(event->position());
         return;
     }
-    if (event->button() == Qt::MiddleButton || spaceHeld_ || (brush_.tool == Tool::Pan && copyExtent_.isEmpty())) {
+    if (event->button() == Qt::MiddleButton || spaceHeld_ || (brush_.tool == Tool::Pan && copyExtent_.isEmpty() && !textPlacement_)) {
         panning_ = true;
         fit_ = false;
         dragStart_ = event->position();
@@ -405,6 +434,15 @@ void Canvas::mousePressEvent(QMouseEvent *event) {
     if (event->button() != Qt::LeftButton && event->button() != Qt::RightButton) { return; }
     const auto position = toWorld(event->position());
     const QPoint column(int(std::floor(position.x())), int(std::floor(position.y())));
+    if (textPlacement_) {
+        if (event->button() == Qt::RightButton) { endTextPlacement(); }
+        else if (mapRect().contains(event->position())) {
+            auto text = std::move(*textPlacement_);
+            endTextPlacement();
+            document_.paintText(column - text.anchor, text.image, text.paint, std::move(text.settings));
+        }
+        return;
+    }
     if (!copyExtent_.isEmpty()) {
         if (event->button() == Qt::RightButton || mapRect().contains(event->position())) {
             if (event->button() == Qt::LeftButton) { document_.copySelection(column, copyOptions_); }
@@ -464,7 +502,7 @@ void Canvas::wheelEvent(QWheelEvent *event) {
 }
 
 void Canvas::tabletEvent(QTabletEvent *event) {
-    if (!usesTimedBrush(brush_.tool) || !copyExtent_.isEmpty()) { event->ignore(); return; }
+    if (!usesTimedBrush(brush_.tool) || !copyExtent_.isEmpty() || textPlacement_) { event->ignore(); return; }
     event->accept();
     const auto location = toWorld(event->position()) - QPointF(0.5, 0.5);
     updatePointer(event->position());
@@ -488,6 +526,7 @@ void Canvas::leaveEvent(QEvent *) { cursorInside_ = false; emit cursorLeft(); up
 
 void Canvas::keyPressEvent(QKeyEvent *event) {
     if (event->key() == Qt::Key_Escape && !copyExtent_.isEmpty()) { endSelectionCopy(); return; }
+    if (event->key() == Qt::Key_Escape && textPlacement_) { endTextPlacement(); return; }
     if (event->key() == Qt::Key_Space && !event->isAutoRepeat()) {
         spaceHeld_ = true;
         updateCursorShape();

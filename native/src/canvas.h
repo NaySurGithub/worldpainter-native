@@ -22,6 +22,8 @@ public:
     void setTool(Tool tool);
     void beginSelectionCopy(QSize extent, SelectionCopy options);
     void endSelectionCopy();
+    void beginTextPlacement(QImage image, QPoint anchor, Brush paint, AnnotationSettings settings);
+    void endTextPlacement();
 
 signals:
     void cursorMoved(QPoint point);
@@ -29,6 +31,7 @@ signals:
     void zoomChanged(double scale);
     void sampled(Cell cell);
     void selectionCopyFinished();
+    void textPlacementFinished();
 
 protected:
     void paintEvent(QPaintEvent *event) override;
@@ -64,6 +67,13 @@ private:
     Brush brush_;
     View view_ = View::Relief;
     QImage raster_;
+    struct TextPlacement {
+        QImage image;
+        QPoint anchor;
+        Brush paint;
+        AnnotationSettings settings;
+    };
+    std::optional<TextPlacement> textPlacement_;
     struct OverlayImage { QSize pixels; QImage image; };
     QHash<QString, OverlayImage> overlays_;
     QHash<QString, QImage> groundCoverPatterns_;

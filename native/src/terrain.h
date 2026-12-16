@@ -387,6 +387,7 @@ public:
     void setSelection(bool selected);
     QRect selectionBounds() const;
     void copySelection(QPoint destination, const SelectionCopy &options = {});
+    void paintText(QPoint topLeft, const QImage &image, const Brush &paint, AnnotationSettings settings);
 
 signals:
     void reset();

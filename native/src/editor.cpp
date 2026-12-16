@@ -22,6 +22,8 @@
 #include <QDir>
 #include <QFileDialog>
 #include <QFileInfo>
+#include <QFontComboBox>
+#include <QFontMetricsF>
 #include <QFormLayout>
 #include <QFrame>
 #include <QFutureWatcher>
@@ -36,6 +38,7 @@
 #include <QMimeData>
 #include <QPainter>
 #include <QPainterPath>
+#include <QPlainTextEdit>
 #include <QProgressDialog>
 #include <QPushButton>
 #include <QRandomGenerator>
@@ -183,6 +186,32 @@ QStringList droppedPresets(const QMimeData &data, const QString &suffix) {
     return paths;
 }
 
+QImage textImage(const QString &text, const QFont &font, QColor color) {
+    auto lines = text.split('\n');
+    while (!lines.isEmpty() && lines.last().isEmpty()) { lines.removeLast(); }
+    const QFontMetricsF metrics(font);
+    const int lineHeight = int(std::ceil(metrics.lineSpacing()));
+    if (lineHeight <= 0) { return {}; }
+    const int rows = std::min<qsizetype>(lines.size(), MaxExtent / lineHeight + 1);
+    QVector<int> widths;
+    for (int i = 0; i < rows; ++i) { widths.append(int(std::min(std::ceil(metrics.horizontalAdvance(lines[i])), double(MaxExtent)))); }
+    const int width = widths.isEmpty() ? 0 : *std::max_element(widths.cbegin(), widths.cend());
+    if (width <= 0) { return {}; }
+    QImage image(width, std::min(MaxExtent, lineHeight * rows), QImage::Format_ARGB32);
+    image.fill(Qt::transparent);
+    QPainter painter(&image);
+    painter.setRenderHint(QPainter::TextAntialiasing, false);
+    painter.setFont(font);
+    painter.setPen(color);
+    const int ascent = int(metrics.ascent());
+    for (int i = 0; i < rows; ++i) {
+        painter.setClipRect(0, i * lineHeight, widths[i], lineHeight);
+        painter.drawText(0, i * lineHeight + ascent, lines[i]);
+    }
+    painter.end();
+    return image;
+}
+
 } // namespace
 
 Editor::Result::Result(World world, QString title, bool notice)
@@ -238,6 +267,7 @@ void Editor::buildWorkspace() {
         selectTool(Tool::Paint);
     });
     connect(canvas_, &Canvas::selectionCopyFinished, this, [this] { selectTool(canvas_->brush().tool); });
+    connect(canvas_, &Canvas::textPlacementFinished, this, [this] { selectTool(canvas_->brush().tool); });
 }
 
 QWidget *Editor::buildHeader() {
@@ -581,6 +611,7 @@ void Editor::buildMenus() {
     edit->addAction("Terrain layers…", this, &Editor::editTerrainLayers);
     edit->addAction("Ground Cover…", this, &Editor::manageGroundCover)->setObjectName("GroundCoverAction");
     edit->addAction("Underground Pockets…", this, &Editor::manageUndergroundPockets)->setObjectName("UndergroundPocketsAction");
+    edit->addAction("Place text…", QKeySequence(QStringLiteral("X")), this, &Editor::placeText)->setObjectName("PlaceTextAction");
     auto *exportAnnotations = edit->addAction("Export annotations as wool");
     exportAnnotations->setCheckable(true);
     connect(edit, &QMenu::aboutToShow, this, [this, exportAnnotations] {
@@ -620,6 +651,7 @@ void Editor::selectTool(Tool tool) {
         "Grow a four-sided sandstone pyramid.", "Grow a sandstone pyramid rotated 45 degrees.",
         "Paint the selection. Secondary click removes columns from it."};
     canvas_->endSelectionCopy();
+    canvas_->endTextPlacement();
     canvas_->setTool(tool);
     tools_->button(int(tool))->setChecked(true);
     toolLabel_->setText(QString::fromLatin1(name(tool)));
@@ -897,6 +929,87 @@ void Editor::manageUndergroundPockets() {
         }
         selectTool(Tool::Layer);
     }
+}
+
+void Editor::placeText() {
+    if (busy_) { return; }
+    auto paint = canvas_->brush();
+    if (paint.tool != Tool::Paint && paint.tool != Tool::Biome && paint.tool != Tool::Layer) {
+        paint.tool = Tool::Layer;
+        paint.layer = Layer::Annotations;
+        paint.groundCover.clear();
+        paint.undergroundPockets.clear();
+    }
+    const auto &world = document_.world();
+    auto settings = world.annotationSettings.value_or(AnnotationSettings{});
+    QDialog dialog(this);
+    dialog.setObjectName("PlaceTextDialog");
+    auto *layout = form(dialog, "Place text");
+    auto *text = new QPlainTextEdit(&dialog);
+    text->setObjectName("MapText");
+    text->setMinimumSize(320, 105);
+    layout->addRow("Text", text);
+    auto *family = new QFontComboBox(&dialog);
+    family->setCurrentFont(QFont(settings.font == u"SansSerif" || settings.font.isEmpty() ? QStringLiteral("Sans Serif") : settings.font));
+    layout->addRow("Font", family);
+    auto *size = new QSpinBox(&dialog);
+    size->setRange(1, MaxExtent / 2);
+    size->setValue(settings.size);
+    size->setSuffix(" blocks");
+    layout->addRow("Font size", size);
+    auto *style = new QHBoxLayout;
+    auto *bold = new QCheckBox("Bold", &dialog);
+    auto *italic = new QCheckBox("Italic", &dialog);
+    style->addWidget(bold);
+    style->addWidget(italic);
+    style->addStretch();
+    layout->addRow(style);
+    auto *rotation = new QComboBox(&dialog);
+    rotation->setObjectName("TextRotation");
+    rotation->addItems({"East", "North", "West", "South"});
+    layout->addRow("Text direction", rotation);
+    auto *annotation = new QComboBox(&dialog);
+    const bool notes = paint.tool == Tool::Layer && paint.layer == Layer::Annotations && paint.groundCover.isEmpty() && paint.undergroundPockets.isEmpty();
+    if (notes) {
+        for (int i = 1; i <= 15; ++i) { annotation->addItem(swatch(annotationColor(i)), QString::fromLatin1(annotationColorName(i)), i); }
+        annotation->setCurrentIndex(annotation->findData(paint.annotation));
+        layout->addRow("Colour", annotation);
+    } else {
+        QString target;
+        if (paint.tool == Tool::Paint) { target = world.terrainName(paint.terrain); }
+        else if (paint.tool == Tool::Biome) { target = QString::fromLatin1(wp::name(paint.biome)); }
+        else if (!paint.groundCover.isEmpty()) { target = world.groundCover.value(paint.groundCover).settings.name; }
+        else if (!paint.undergroundPockets.isEmpty()) { target = world.undergroundPockets.value(paint.undergroundPockets).name; }
+        else { target = QString::fromLatin1(wp::name(paint.layer)); }
+        layout->addRow("Paint", new QLabel(target, &dialog));
+    }
+    text->setFocus();
+    if (!accept(dialog, layout, "Place on map") || text->toPlainText().trimmed().isEmpty()) { return; }
+    auto font = family->currentFont();
+    font.setPixelSize(size->value());
+    font.setBold(bold->isChecked());
+    font.setItalic(italic->isChecked());
+    font.setStyleStrategy(QFont::NoAntialias);
+    settings.font = font.family();
+    settings.size = size->value();
+    QColor preview;
+    if (notes) {
+        paint.annotation = annotation->currentData().toInt();
+        preview = annotationColor(paint.annotation);
+    } else if (paint.tool == Tool::Paint) { preview = world.terrainColor(paint.terrain); }
+    else if (paint.tool == Tool::Biome) { preview = color(paint.biome); }
+    else if (!paint.groundCover.isEmpty()) { preview = QColor::fromRgb(world.groundCover.value(paint.groundCover).settings.color); }
+    else if (!paint.undergroundPockets.isEmpty()) { preview = QColor::fromRgb(world.undergroundPockets.value(paint.undergroundPockets).color); }
+    else { preview = color(paint.layer); }
+    auto image = textImage(text->toPlainText(), font, preview);
+    if (image.isNull()) { return; }
+    const int angle = rotation->currentIndex();
+    const std::array<QPoint, 4> anchors{QPoint{}, QPoint(0, image.width() - 1), QPoint(image.width() - 1, image.height() - 1),
+                                       QPoint(image.height() - 1, 0)};
+    if (angle) { image = image.transformed(QTransform().rotate(-90 * angle), Qt::FastTransformation); }
+    canvas_->beginTextPlacement(std::move(image), anchors[angle], paint, std::move(settings));
+    toolLabel_->setText("Place text");
+    toolHint_->setText("Click the map to place the text. Press Escape to cancel.");
 }
 
 bool Editor::importGroundCoverPresets(QStringList paths) {

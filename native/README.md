@@ -45,6 +45,7 @@ On Linux or Windows, use the same CMake configure and build steps with `CMAKE_PR
 - **File → Merge terrain into a Minecraft copy** edits existing chunks in a separate Java 1.18 or later save. It transfers elevation, terrain, fluids, and biomes where they differ. Unedited region files are copied byte for byte. The original save stays available.
 - The **Read-only** layer marks whole 16-block chunks. New exports skip those chunks and merges preserve their existing Minecraft data.
 - The **Annotations** layer paints map notes in 15 colours. **Edit → Export annotations as wool** includes them in Minecraft saves. Native workspaces and Java projects retain the annotation paint.
+- **Edit → Place text** previews multiline text before painting it on the map. Choose a font, style, and compass direction. The active material, biome, or layer supplies the paint. The editor uses the annotation colour when a sculpting or navigation tool is active. Each placement is one undo operation.
 
 ## MCP connections
 
@@ -188,6 +189,8 @@ The `underground_pockets_authoring_parity` test compares Java project bytes for 
 The `custom_layer_export_order` test compares a Java Minecraft 1.21.11 save where indexed Ground Cover and Underground Pockets run before Resources and a second deposit runs afterward.
 
 The `annotations_parity` test compares wool exports for all 15 colours in Minecraft 1.21.11 and 1.12. It also compares Java project bytes for newly painted annotations and for a project with paint, erasing, and font setting edits.
+
+The desktop test covers text placement, cancellation, rotation, undo, and annotation persistence after a Java project is reopened. Newly placed text uses Qt's installed fonts and glyph rasterizer. Imported Java projects already contain the painted pixels.
 
 ```sh
 java -Djava.awt.headless=true -Duser.home="$ref" -cp '/path/to/worldpainter/lib/*' \
