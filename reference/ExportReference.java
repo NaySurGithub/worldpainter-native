@@ -137,7 +137,7 @@ public final class ExportReference {
             case "controlledEndlessWater15" -> DefaultPlugin.JAVA_ANVIL_1_15;
             case "controlledEndlessVoid12" -> DefaultPlugin.JAVA_ANVIL;
             case "controlledEndlessVoidRegion" -> DefaultPlugin.JAVA_MCREGION;
-            case "controlledStoneMix12", "controlledCustom12", "controlledGroundCover12", "controlledPockets12", "controlledAnnotations12", "controlledPlants12" -> DefaultPlugin.JAVA_ANVIL;
+            case "controlledStoneMix12", "controlledCustom12", "controlledGroundCover12", "controlledPockets12", "controlledAnnotations12", "controlledPlants12", "controlledSurface12" -> DefaultPlugin.JAVA_ANVIL;
             default -> DefaultPlugin.JAVA_ANVIL_1_21_11;
         };
         Configuration.setInstance(new Configuration());
@@ -714,6 +714,51 @@ public final class ExportReference {
             plantRandom.setAccessible(true);
             ((java.util.Random) plantRandom.get(null)).setSeed(surface.getSeed());
         }
+        if (args[0].startsWith("controlledSurface")) {
+            // Terrain surface objects: flowers, grass and ferns on Grass, sugar cane at the water's edge, seagrass and
+            // kelp under water on Grass and Beaches, nothing under lava.
+            surface.setLayerSettings(Resources.INSTANCE, null);
+            world.setCreateGoodiesChest(false);
+            for (int z = 0; z < 128; z++) {
+                for (int x = 0; x < 128; x++) {
+                    if (z < 64 && x < 64) {
+                        final boolean pond = x >= 18 && x < 42 && z >= 18 && z < 44;
+                        tile.setTerrain(x, z, Terrain.GRASS);
+                        tile.setHeight(x, z, pond ? 50 + (x + z) % 11 : 62 + ((x * 3 + z) % 4) * 0.125f);
+                        tile.setWaterLevel(x, z, pond ? 62 : minHeight);
+                    } else if (z < 64) {
+                        tile.setTerrain(x, z, Terrain.GRASS);
+                        tile.setHeight(x, z, 28 + (x * 5 + z * 3) % 33);
+                        tile.setWaterLevel(x, z, 62);
+                    } else if (x < 64) {
+                        final boolean wet = x >= 24;
+                        tile.setTerrain(x, z, Terrain.BEACHES);
+                        tile.setHeight(x, z, wet ? 40 + (x * 3 + z) % 21 : 63);
+                        tile.setWaterLevel(x, z, wet ? 62 : minHeight);
+                    } else {
+                        final boolean lava = x >= 96;
+                        tile.setTerrain(x, z, Terrain.GRASS);
+                        tile.setHeight(x, z, lava ? 50 : 61 - (x + z) % 2);
+                        tile.setWaterLevel(x, z, 62);
+                        if (lava) { tile.setBitLayerValue(FloodWithLava.INSTANCE, x, z, true); }
+                    }
+                }
+            }
+            // A second tile of meadow crossed by canals, for flowers and sugar cane.
+            final var meadow = factory.createTile(1, 0);
+            surface.addTile(meadow);
+            for (int z = 0; z < 128; z++) {
+                for (int x = 0; x < 128; x++) {
+                    final boolean canal = x % 9 == 4 || z % 11 == 5;
+                    meadow.setTerrain(x, z, Terrain.GRASS);
+                    meadow.setHeight(x, z, canal ? 59 : 62);
+                    meadow.setWaterLevel(x, z, canal ? 62 : minHeight);
+                }
+            }
+            final var plantRandom = org.pepsoft.worldpainter.layers.plants.Plants.class.getDeclaredField("RANDOM");
+            plantRandom.setAccessible(true);
+            ((java.util.Random) plantRandom.get(null)).setSeed(surface.getSeed());
+        }
         if (args[0].equals("controlledFrost")) {
             for (int z = 22; z < 104; z++) {
                 for (int x = 20; x < 97; x++) {
@@ -777,7 +822,7 @@ public final class ExportReference {
         if (!mineral && !combined && !args[0].startsWith("controlledPockets")) { skip.add(WorldExportSettings.Step.RESOURCES); }
         if (cavern || chasm || tunnels || lightCave) { skip.remove(WorldExportSettings.Step.CAVES); }
         if (lighting) { skip.remove(WorldExportSettings.Step.LIGHTING); }
-        if (lightCave || args[0].startsWith("controlledPlants")) {
+        if (lightCave || args[0].startsWith("controlledPlants") || args[0].startsWith("controlledSurface")) {
             final var fluidRandom = MC118AnvilChunk.class.getDeclaredField("RANDOM");
             fluidRandom.setAccessible(true);
             ((java.util.Random) fluidRandom.get(null)).setSeed(FIXED_TIME);

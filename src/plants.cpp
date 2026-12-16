@@ -460,6 +460,33 @@ void removeUnsupportedPlants(ObjectWorld &world, int x1, int x2, int y1, int y2)
             for (int z = worldMin; z <= top; ++z) {
                 ObjectBlock material = above;
                 above = z < worldMax ? world.blockAt(x, y, z + 1) : air();
+                // Covered grass, mycelium and farmland become dirt.
+                if (modern) {
+                    if (namedOneOf(below, {u"minecraft:grass_block", u"minecraft:mycelium", u"minecraft:farmland", u"minecraft:dirt_path",
+                                           u"minecraft:grass_path"}) &&
+                        (material.containsWater || (material.named(u"minecraft:ice") && material.material.properties.isEmpty()) ||
+                         material.opaque())) {
+                        const TerrainMaterial dirt{"minecraft:dirt", {}, 3, 0};
+                        world.setBlock(x, y, z - 1, dirt);
+                        below = describeBlock(dirt);
+                    }
+                    if (below.material.properties.contains("snowy")) {
+                        const bool snowy = namedOneOf(material, {u"minecraft:snow", u"minecraft:snow_block", u"minecraft:powder_snow"});
+                        if ((below.material.properties.value("snowy") == "true") != snowy) {
+                            const auto changed = withProperty(below.material, "snowy", snowy ? "true" : "false");
+                            world.setBlock(x, y, z - 1, changed);
+                            below = describeBlock(changed);
+                        }
+                    }
+                } else {
+                    const int under = below.material.blockType, type = material.material.blockType;
+                    if ((under == 2 || under == 110 || under == 60) &&
+                        (type == 8 || type == 9 || type == 79 || (type >= 0 && type <= 255 && material.opaque()))) {
+                        const TerrainMaterial dirt{"minecraft:dirt", {}, 3, 0};
+                        world.setBlock(x, y, z - 1, dirt);
+                        below = describeBlock(dirt);
+                    }
+                }
                 if (!below.modded()) {
                     if (modern ? !modernSupported(material, below) : !legacySupported(material, below)) {
                         material = clearPlant(world, x, y, z, modern);

@@ -322,7 +322,22 @@ java -Djava.awt.headless=true -Duser.home="$ref" -cp '/path/to/worldpainter/lib/
 
 **Edit → Plants** creates, edits and removes Plants layers: plants with their occurrence and growth range, whether to keep to blocks that support them, and farmland under crops. The same dialog imports and exports `.layer` presets. The `plants_preset_meadow` and `plants_preset_anywhere` tests compare the native presets byte for byte with the files Java writes, read them back, import them with undo, and author, edit and remove a layer. Java reads native presets with `reference/ProjectReference.java check-plants-preset <preset>`.
 
-Java's Grass terrain adds random tall grass and flowers on export, which the native exporter does not do yet, so the fixture uses dirt.
+The Plants fixture uses dirt so that its plants are not mixed with the Grass terrain's own surface plants.
+
+### Terrain surface plants
+
+Like WorldPainter's chunk factory, the exporter places the Grass terrain's flowers, grass, ferns, tall grass and large ferns on land, its seagrass, tall seagrass and kelp under water (Minecraft 1.13 and later), the Beaches terrain's seagrass and kelp under water, and sugar cane on Grass and Beaches columns at the water's edge. It uses the same noise seeds, per-column random numbers and plant growth as Java. `src/surface_objects.cpp` holds these rules. The Beaches terrain now uses Java's mix of clay, sand, gravel and grass and its beach biome. Java's post processor rules for covered grass and the `snowy` property run with the plant rules, and Minecraft 1.12 and McRegion exports turn uncontained still water and lava into flowing blocks like Java's fluids pass.
+
+The `surface_objects_1_21_11` and `surface_objects_1_12` tests export `tests/fixtures/surface-objects-*.world` (Grass land with ponds and canals, deep and shallow water, Beaches, and lava-flooded Grass) and compare the region file with the digest of Java's output. Kelp draws its top age from Java's shared plant random generator, so it only matches when both exporters seed it the same way. Generate the Java side with Java 17, whose `HashMap` copies give the key order of the existing fixtures' fluid ticks:
+
+```sh
+java -Djava.awt.headless=true -Duser.home="$ref" -cp '/path/to/worldpainter/lib/*' \
+  reference/ExportReference.java controlledSurface "$ref/surface"
+build/worldpainter_checks --export-region "$ref/surface/Controlled Flat.world" 12111 "$ref/surface-native" \
+  "$ref/surface/Controlled Flat/region/r.0.0.mca"
+```
+
+Use `controlledSurface12` and `112` for Minecraft 1.12. Java's Desert, Red Desert, Mesa, Netherlike and Snow on Rock terrains also place surface objects (cacti, dead shrubs, fire and snow), but the native terrain palette converts those terrains on import, so it does not place them. Ceiling dimensions do not get surface plants yet.
 
 The `combined_layer_preset` test exports the outer Combined Layer as a `.layer` preset and compares it byte for byte with the file Java WorldPainter writes. The preset carries its nested Combined Layer, Ground Cover, Underground Pockets and custom terrain. The test then imports it into a new project and checks undo. Java reads the native preset with `reference/ProjectReference.java check-combined-preset <preset> <fixture>`.
 

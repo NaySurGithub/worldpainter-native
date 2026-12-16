@@ -117,6 +117,7 @@ Biome convertBiome(int value, bool &converted) {
         case 127: return Biome::TheVoid;
         case 174: return Biome::DripstoneCaves;
         case 175: return Biome::LushCaves;
+        case 16: return Biome::Beach;
         default: converted = true; return Biome::Plains;
     }
 }
@@ -841,7 +842,7 @@ static LegacyImport decode(const Surface &surface) {
             }
             else if (surface.key.id == Nether.id) { cell.biome = Biome::NetherWastes; }
             else if (surface.key.id == End.id) { cell.biome = Biome::TheEnd; }
-            else { cell.biome = cell.height < cell.water ? Biome::Ocean : Biome::Plains; }
+            else { cell.biome = cell.height < cell.water && !hasLayer(cell, Layer::Lava) ? Biome::Ocean : Biome::Plains; }
         }
     }
     if (!world.combinedLayers.isEmpty()) {

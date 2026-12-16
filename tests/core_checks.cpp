@@ -106,6 +106,8 @@ void addJavaProjectLayers(const QString &source, const QString &path) {
     auto world = imported.world;
     world.at({22, 38}).layers |= quint8(Layer::Frost);
     world.at({9, 61}).layers |= quint8(Layer::Lava);
+    // Like Java's automatic biome, a lava-flooded column is not ocean.
+    if (!world.at({9, 61}).biomeExplicit) { world.at({9, 61}).biome = Biome::Plains; }
     world.at({119, 87}).resourceLevel = 11;
     world.at({19, 52}).layers |= quint8(Layer::Trees);
     world.at({64, 64}).biome = Biome::Badlands;
@@ -872,6 +874,30 @@ int main(int argc, char **argv) {
             auto edited = document.project();
             edited.dimensions[Overworld].plantLayers[meadow].plants[2] = PlantSetting{7, 1, 1};
             writeLegacyCopy(imported.sourceBytes, edited, arguments[3]);
+            return 0;
+        }
+        if ((arguments.size() == 5 || arguments.size() == 6) && arguments[1] == "--export-region") {
+            // --export-region <project.world> <12111|112> <output> [Java region or SHA-256 digest]
+            const auto imported = readLegacyWorld(arguments[2]);
+            const auto edition = arguments[3] == "112" ? ExportSettings::Edition::Java112 : ExportSettings::Edition::Java12111;
+            const ExportSettings options{.mode = ExportSettings::Mode::Survival, .allowCommands = false, .edition = edition,
+                .layout = ExportSettings::Layout::WorldPainter, .subsurface = ExportSettings::Subsurface::Project,
+                .scheduleFluids = true, .clockMillis = 1700000000000LL, .plantSeed = imported.world.seed};
+            QDir(arguments[4]).removeRecursively();
+            exportAnvil(imported.project(), arguments[4], options);
+            QFile region(QDir(arguments[4]).filePath("region/r.0.0.mca"));
+            require(region.open(QIODevice::ReadOnly), "The export wrote its region");
+            const auto bytes = region.readAll();
+            const auto digest = QCryptographicHash::hash(bytes, QCryptographicHash::Sha256).toHex();
+            if (arguments.size() == 6) {
+                QFile expected(arguments[5]);
+                if (expected.exists()) {
+                    require(expected.open(QIODevice::ReadOnly) && expected.readAll() == bytes, "The region differs from the Java reference");
+                } else {
+                    require(digest == arguments[5].toLatin1(), "The region digest differs from the Java reference");
+                }
+            }
+            std::cout << digest.constData() << '\n';
             return 0;
         }
         if ((arguments.size() == 5 || arguments.size() == 6) && arguments[1] == "--plants-export") {

@@ -214,7 +214,7 @@ const char *name(Terrain terrain) {
 const char *name(Biome biome) {
     static constexpr const char *labels[]{"Plains", "Forest", "Desert", "Ocean", "Snowy plains", "Taiga",
         "Badlands", "Jungle", "Swamp", "Nether wastes", "The End", "River", "Frozen ocean", "Frozen river", "Deep ocean", "Snowy taiga",
-        "The Void", "Dripstone caves", "Lush caves"};
+        "The Void", "Dripstone caves", "Lush caves", "Beach"};
     return label(biome, labels);
 }
 const char *name(Layer layer) {
@@ -242,7 +242,7 @@ QColor color(Terrain terrain) {
 QColor color(Biome biome) {
     static constexpr QRgb colors[]{0xa7be6d, 0x4d975d, 0xf0cd86, 0x5a87ca, 0xc3e6ee, 0x63968a,
                                   0xda8464, 0x54a955, 0x829748, 0x9e5e56, 0xb9ae8b, 0x5f9acb, 0xa2c8e5, 0x8db7d7, 0x32578e, 0x85a69f,
-                                  0x242229, 0x8e6d54, 0x326645};
+                                  0x242229, 0x8e6d54, 0x326645, 0xfade55};
     return QColor::fromRgb(colors[static_cast<int>(biome)]);
 }
 QColor color(Layer layer) {

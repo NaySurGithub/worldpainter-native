@@ -1,5 +1,6 @@
 #include "anvil.h"
 #include "plants.h"
+#include "surface_objects.h"
 #include "combined_layers.h"
 #include "custom_terrain.h"
 #include "java_project.h"
@@ -104,7 +105,7 @@ constexpr const char *blocks[]{"air", "grass_block", "sand", "stone", "dirt", "g
 static_assert(std::size(blocks) == int(Block::Count));
 constexpr const char *biomes[]{"plains", "forest", "desert", "ocean", "snowy_plains", "taiga", "badlands", "jungle",
     "swamp", "nether_wastes", "the_end", "river", "frozen_ocean", "frozen_river", "deep_ocean", "snowy_taiga", "the_void",
-    "dripstone_caves", "lush_caves"};
+    "dripstone_caves", "lush_caves", "beach"};
 
 using Border = DimensionEdges::Border;
 using Boundary = DimensionEdges::Boundary;
@@ -565,7 +566,8 @@ public:
         : settings_(world.surfaceSettings), key_(key), seed_(settings_ ? settings_->terrainSeed : world.seed), catalog_(catalog),
           depthNoise_(qint64(quint64(seed_) + 180728193)), caveNoise_(caveNoiseSources(seed_)),
           granite_(qint64(quint64(seed_) + 145827825)), diorite_(qint64(quint64(seed_) + 59606124)),
-          andesite_(qint64(quint64(seed_) + 87772192)), stoneRandom_(seed_) {
+          andesite_(qint64(quint64(seed_) + 87772192)), beachSand_(qint64(quint64(seed_) + 26796036)),
+          beachClay_(qint64(quint64(seed_) + 161603308)), stoneRandom_(seed_) {
         for (auto it = world.customTerrain.cbegin(); it != world.customTerrain.cend(); ++it) {
             require(validCustomTerrain(it.value()), "The world contains an invalid custom terrain definition.");
             customTerrain_.try_emplace(it.key(), it.value(), catalog, seed_);
@@ -671,7 +673,24 @@ public:
             return custom->second.sample(point, y == ground && custom->second.offset(ground, follow) == 0 ? cell.height : float(y),
                                          ground, follow);
         }
+        if (cell.terrain == Terrain::Beach && base == Block::Sand) { return beach(point, y); }
         return cell.terrain == Terrain::StoneMix && base != Block::Sand ? stoneMix(point, y) : base;
+    }
+
+    // WorldPainter's Beaches terrain: clay, sand and gravel patches in grass at every depth. Covered grass turns into
+    // dirt in the post processing pass.
+    Block beach(QPoint point, int y) const {
+        constexpr float SmallBlobs = 16.411f, HugeBlobs = 131.101f;
+        static const float ClayChance = std::bit_cast<float>(0x3e715708u);
+        static const float SandChance = std::bit_cast<float>(0x3d620890u);
+        static const float GravelChance = std::bit_cast<float>(0x3e3a6fa8u);
+        const double x = float(point.x()) / SmallBlobs, z = float(point.y()) / SmallBlobs, height = float(y) / SmallBlobs;
+        if (beachClay_.sample(x, z, height) >= ClayChance) { return Block::Clay; }
+        float noise = beachSand_.sample(double(float(point.x()) / HugeBlobs), double(float(point.y()) / HugeBlobs), height);
+        noise += beachSand_.sample(x, z, height) / 2;
+        if (noise >= SandChance) { return Block::Sand; }
+        if (-noise >= GravelChance) { return Block::Gravel; }
+        return Block::Grass;
     }
 
     Block pocketsMaterial(const UndergroundPocketsPattern &pockets, QPoint point, int y, int ground) const {
@@ -733,7 +752,7 @@ private:
     const BlockCatalog &catalog_;
     PerlinNoise depthNoise_;
     std::array<PerlinNoise, 6> caveNoise_;
-    PerlinNoise granite_, diorite_, andesite_;
+    PerlinNoise granite_, diorite_, andesite_, beachSand_, beachClay_;
     mutable JavaRandom stoneRandom_;
     std::map<Terrain, CustomTerrainPattern> customTerrain_;
     std::vector<GroundCoverPattern> groundCover_;
@@ -781,7 +800,7 @@ void setNibble(QByteArray &values, int index, quint8 value) {
 Tag byteArray(QByteArray values) { return Tag{.type = Type::Bytes, .bytes = std::move(values)}; }
 
 int legacyBiome(Biome biome) {
-    static constexpr int values[]{1, 4, 2, 0, 12, 5, 37, 21, 6, 8, 9, 7, 10, 11, 24, 30, 127, 174, 175};
+    static constexpr int values[]{1, 4, 2, 0, 12, 5, 37, 21, 6, 8, 9, 7, 10, 11, 24, 30, 127, 174, 175, 16};
     return values[int(biome)];
 }
 
@@ -802,6 +821,8 @@ Biome resolvedBiome(const World &world, const Cell &cell, int ground, DimensionK
         if (hasLayer(cell, Layer::Trees) && biome != Biome::Desert && biome != Biome::Badlands) { return Biome::Forest; }
         return biome;
     }
+    // WorldPainter's Beaches terrain defaults to the beach biome.
+    if (cell.terrain == Terrain::Beach && cell.biome == Biome::Plains) { return hasLayer(cell, Layer::Trees) ? Biome::Forest : Biome::Beach; }
     if (cell.biome == Biome::Plains && hasLayer(cell, Layer::Trees)) { return Biome::Forest; }
     return cell.biome;
 }
@@ -2081,7 +2102,14 @@ void carveTunnels(RenderCache &chunks, const World &world, const SurfacePattern 
     }
 }
 
-void scheduleFluidUpdates(RenderCache &chunks, const QRect &target, JavaRandom &random) {
+void scheduleFluidUpdates(RenderCache &chunks, const QRect &target, JavaRandom &random, const BlockCatalog &catalog) {
+    // Catalogue blocks follow Java's Material rules: plants that hold water count as water, and a block is solid unless
+    // it is very insubstantial.
+    const auto anyWater = [&](Block block) {
+        if (block < Block::Count) { return containsWater(block); }
+        return catalog.containsWater(block) || catalog.material(block).id == u"minecraft:water";
+    };
+    const auto solid = [&](Block block) { return block < Block::Count ? solidForFluids(block) : !catalog.info(block).veryInsubstantial; };
     std::vector<FluidUpdate> updates;
     for (const auto &[coordinate, chunk] : chunks) {
         const auto [cx, cz] = coordinate;
@@ -2089,18 +2117,19 @@ void scheduleFluidUpdates(RenderCache &chunks, const QRect &target, JavaRandom &
         for (int section = 0; section < int(chunk.blocks.size()); ++section) {
             const auto &states = chunk.blocks[section];
             for (int i = section == 0 ? ChunkColumns : 0; i < int(states.size()); ++i) {
-                const auto fluid = waterlogged(states[i]) ? Block::Water : states[i];
+                const auto fluid = states[i] >= Block::Count ? (catalog.containsWater(states[i]) ? Block::Water : states[i])
+                                 : waterlogged(states[i]) ? Block::Water : states[i];
                 if (fluid != Block::Lava && fluid != Block::Water) { continue; }
                 const int x = cx * ChunkSize + i % ChunkSize, z = cz * ChunkSize + i / ChunkSize % ChunkSize;
                 const int y = (chunk.firstSection + section) * ChunkSize + i / ChunkColumns;
                 const auto below = blockAt(chunks, x, z, y - 1);
-                const auto matchesFluid = [fluid](Block block) { return fluid == Block::Water ? containsWater(block) : block == fluid; };
+                const auto matchesFluid = [&](Block block) { return fluid == Block::Water ? anyWater(block) : block == fluid; };
                 if (matchesFluid(below)) { continue; }
                 const auto contains = [&](int neighborX, int neighborZ) {
                     const auto neighbor = blockAt(chunks, neighborX, neighborZ, y);
-                    return matchesFluid(neighbor) || solidForFluids(neighbor);
+                    return matchesFluid(neighbor) || solid(neighbor);
                 };
-                if (!solidForFluids(below) || !contains(x, z - 1) || !contains(x + 1, z) || !contains(x, z + 1) || !contains(x - 1, z)) {
+                if (!solid(below) || !contains(x, z - 1) || !contains(x + 1, z) || !contains(x, z + 1) || !contains(x - 1, z)) {
                     updates.push_back({x, z, y, fluid});
                 }
             }
@@ -2115,8 +2144,61 @@ void scheduleFluidUpdates(RenderCache &chunks, const QRect &target, JavaRandom &
     }
 }
 
+// The fluids pass of WorldPainter's Minecraft 1.12 and McRegion post processor: stationary water and lava that can flow
+// down or sideways become flowing blocks, column by column from the bottom up.
+void flowLegacyFluids(RenderCache &chunks, const QRect &target, BlockCatalog &catalog) {
+    const auto named = [&](Block block, QStringView a, QStringView b) {
+        if (block < Block::Count) { return false; }
+        const auto &id = catalog.material(block).id;
+        return id == a || id == b;
+    };
+    const auto anyWater = [&](Block block) {
+        if (block < Block::Count) { return containsWater(block); }
+        return catalog.containsWater(block) || named(block, u"minecraft:water", u"minecraft:flowing_water");
+    };
+    const auto lava = [&](Block block) { return block == Block::Lava || named(block, u"minecraft:lava", u"minecraft:flowing_lava"); };
+    const auto solid = [&](Block block) { return block < Block::Count ? solidForFluids(block) : !catalog.info(block).veryInsubstantial; };
+    // Flowing blocks keep the fluid's name (for its block properties) with a level that no stationary block uses.
+    const auto flowingWater = catalog.add(TerrainMaterial{"minecraft:water", {{"level", "8"}}, 8, 0});
+    const auto flowingLava = catalog.add(TerrainMaterial{"minecraft:lava", {{"level", "8"}}, 10, 0});
+    for (int cx = target.left(); cx <= target.right(); ++cx) {
+        for (int x = cx * ChunkSize; x < (cx + 1) * ChunkSize; ++x) {
+            for (int cz = target.top(); cz <= target.bottom(); ++cz) {
+                const auto found = chunks.find({cx, cz});
+                if (found == chunks.end() || found->second.blocks.empty()) { continue; }
+                const int minY = found->second.firstSection * ChunkSize;
+                const int maxY = minY + int(found->second.blocks.size()) * ChunkSize - 1;
+                for (int z = cz * ChunkSize; z < (cz + 1) * ChunkSize; ++z) {
+                    for (int y = minY + 1; y <= maxY; ++y) {
+                        auto *block = blockForEditing(chunks, x, z, y);
+                        if (!block || (*block != Block::Water && *block != Block::Lava)) { continue; }
+                        const bool water = *block == Block::Water;
+                        const auto matches = [&](Block other) { return water ? anyWater(other) : lava(other); };
+                        const auto below = blockAt(chunks, x, z, y - 1);
+                        bool contained;
+                        if (matches(below)) { contained = true; }
+                        else if (!(water && anyWater(below)) && !solid(below)) { contained = false; }
+                        else {
+                            const auto side = [&](int sx, int sz) { const auto other = blockAt(chunks, sx, sz, y); return matches(other) || solid(other); };
+                            contained = side(x, z - 1) && side(x + 1, z) && side(x, z + 1) && side(x - 1, z);
+                        }
+                        if (!contained) { *block = water ? flowingWater : flowingLava; }
+                    }
+                }
+            }
+        }
+    }
+}
+
+struct SurfaceObjectContext {
+    const SurfaceObjects &objects;
+    BlockCatalog &catalog;
+    JavaRandom &plantsRandom;
+    qint64 seed;
+};
+
 RenderedChunk renderChunk(const World &world, int chunkX, int chunkZ, const ExportSettings &settings, DimensionKey key,
-                          const SurfacePattern &pattern) {
+                          const SurfacePattern &pattern, const SurfaceObjectContext *surfaceObjects = nullptr) {
     const bool oldHeight = usesOldBuildHeight(settings.edition);
     const int minimumY = key == Overworld && !oldHeight ? MinY : 0;
     RenderedChunk chunk{.firstSection = minimumY / ChunkSize};
@@ -2183,6 +2265,62 @@ RenderedChunk renderChunk(const World &world, int chunkX, int chunkZ, const Expo
                 const int index = y - minimumY;
                 terrainSections[index / ChunkSize][(index % ChunkSize) * ColumnCount + column] = separateResources
                     ? base : pattern.resources(cell, base, point, y, subsurface);
+            }
+        }
+    }
+    if (surfaceObjects) {
+        // WorldPainterChunkFactory: sugar cane at the water's edge, then the terrain's surface object, one column at a time.
+        const int maxHeight = maximumY + 1;
+        const int tileOffsetX = (chunkX & 7) << 4, tileOffsetZ = (chunkZ & 7) << 4;
+        JavaRandom random(qint64(quint64(surfaceObjects->seed) + quint64(tileOffsetX * 3 + tileOffsetZ * 5)));
+        auto &catalog = surfaceObjects->catalog;
+        const auto blockIndex = [&](int column, int y) -> Block & {
+            const int index = y - minimumY;
+            return terrainSections[index / ChunkSize][(index % ChunkSize) * ColumnCount + column];
+        };
+        const auto adjacentWater = [&](QPoint point, QPoint step, int height) {
+            const QPoint local((point.x() & 127) + step.x(), (point.y() & 127) + step.y());
+            const auto neighbour = point + step;
+            if (local.x() < 0 || local.x() > 127 || local.y() < 0 || local.y() > 127 || !world.contains(neighbour)) { return false; }
+            const auto &cell = world.at(neighbour);
+            return cell.water == height && !hasLayer(cell, Layer::Lava) && !hasLayer(cell, Layer::Frost) &&
+                   int(std::floor(double(cell.height) + 0.5)) < height;
+        };
+        for (int x = 0; x < ChunkSize; ++x) {
+            for (int z = 0; z < ChunkSize; ++z) {
+                const int column = z * ChunkSize + x;
+                const auto &cell = columns[column];
+                if (!cell.present || hasLayer(cell, Layer::Void)) { continue; }
+                const auto point = origin + QPoint(x, z);
+                const int height = ground[column];
+                const int water = cell.water;
+                std::optional<RealisedPlant> object;
+                if (water <= height) {
+                    if (SurfaceObjects::growsSugarCane(cell.terrain) && surfaceObjects->objects.sugarCaneNoise(point.x(), point.y(), z) &&
+                        (adjacentWater(point, {-1, 0}, height) || adjacentWater(point, {1, 0}, height) ||
+                         adjacentWater(point, {0, -1}, height) || adjacentWater(point, {0, 1}, height))) {
+                        const int below = height >= minimumY && height <= maximumY ? numericBlock(blockIndex(column, height), false, catalog).id : 0;
+                        if (random.nextInt(5) > 0 && (below == 2 || below == 3 || below == 12 || below == 83)) {
+                            object = surfaceObjects->objects.sugarCane(random.nextInt(3) + 1, surfaceObjects->plantsRandom);
+                        }
+                    }
+                    if (!object) { object = surfaceObjects->objects.object(cell.terrain, point.x(), point.y(), 0, surfaceObjects->plantsRandom); }
+                } else if (!hasLayer(cell, Layer::Lava)) {
+                    object = surfaceObjects->objects.object(cell.terrain, point.x(), point.y(), water - height, surfaceObjects->plantsRandom);
+                }
+                if (!object) { continue; }
+                const int y = height + 1;
+                if (y < minimumY || y + object->height >= maxHeight) { continue; }
+                for (int dy = 0; dy < object->height; ++dy) {
+                    const auto material = object->material(dy);
+                    auto &existing = blockIndex(column, y + dy);
+                    if (existing == Block::Water) {
+                        if (describeBlock(material).containsWater) { existing = catalog.add(material); }
+                        else if (material.properties.contains("waterlogged")) { existing = catalog.add(withProperty(material, "waterlogged", "true")); }
+                    } else {
+                        existing = catalog.add(material);
+                    }
+                }
             }
         }
     }
@@ -2385,7 +2523,8 @@ QByteArray chunkData(RenderedChunk &chunk, int chunkX, int chunkZ, qint64 now, c
             const bool nextSection = aboveIndex >= int(chunk.blocks[section].size());
             if (nextSection && section + 1 == int(chunk.blocks.size())) { continue; }
             const Block above = chunk.blocks[section + int(nextSection)][aboveIndex % (ChunkSize * ChunkColumns)];
-            if (containsWater(above) || above == Block::Ice || opacity(above, catalog) == 15) {
+            if (containsWater(above) || (above >= Block::Count && catalog.containsWater(above)) || above == Block::Ice ||
+                opacity(above, catalog) == 15) {
                 block = Block::Dirt;
             } else if (snowThickness(above)) {
                 block = Block::SnowyGrass;
@@ -2855,6 +2994,7 @@ Biome oldBiome(const Tag &values, QPoint local, int elevation, Biome fallback) {
         case 127: return Biome::TheVoid;
         case 174: return Biome::DripstoneCaves;
         case 175: return Biome::LushCaves;
+        case 16: return Biome::Beach;
         default: return fallback;
     }
 }
@@ -3228,9 +3368,19 @@ static void exportDimension(const World &world, const World *ceiling, const QDir
     ceilingOptions.starterChest = false;
     std::optional<SurfacePattern> ceilingPattern;
     if (ceiling) { ceilingPattern.emplace(*ceiling, ceilingOptions, key, catalog); }
+    JavaRandom plantsRandom(settings.plantSeed.value_or(now ^ 0x5deece66dLL));
+    const bool nameBasedFormat = settings.edition != Edition::Java112 && settings.edition != Edition::McRegion;
+    const qint64 dimensionSeed = world.surfaceSettings ? world.surfaceSettings->terrainSeed : world.seed;
+    const bool surfacePlants = std::any_of(world.cells.cbegin(), world.cells.cend(), [](const Cell &cell) {
+        return cell.present && SurfaceObjects::places(cell.terrain);
+    });
+    std::optional<SurfaceObjects> surfaceObjects;
+    if (surfacePlants) { surfaceObjects.emplace(dimensionSeed, nameBasedFormat); }
+    std::optional<SurfaceObjectContext> surfaceContext;
+    if (surfaceObjects) { surfaceContext.emplace(SurfaceObjectContext{*surfaceObjects, catalog, plantsRandom, dimensionSeed}); }
     const auto renderTerrain = [&](int x, int z) {
         if (selection && !selection->contains(x * ChunkSize, z * ChunkSize)) { return RenderedChunk{}; }
-        auto surface = renderChunk(world, x, z, settings, key, pattern);
+        auto surface = renderChunk(world, x, z, settings, key, pattern, surfaceContext ? &*surfaceContext : nullptr);
         if (surface.blocks.empty() && extension) {
             const QPoint position(x * ChunkSize, z * ChunkSize);
             const bool inside = worldTile(x, z);
@@ -3286,8 +3436,8 @@ static void exportDimension(const World &world, const World *ceiling, const QDir
     std::stable_sort(plantLayers.begin(), plantLayers.end(), [](const auto &a, const auto &b) {
         return plantLayerOrder(*a.second, a.first, *b.second, b.first);
     });
-    JavaRandom plantsRandom(settings.plantSeed.value_or(now ^ 0x5deece66dLL));
-    const bool cacheRegion = fluids || tunnels || decorateCaverns || decorateChasms || !plantLayers.empty();
+    const bool legacyFlow = settings.scheduleFluids && (settings.edition == Edition::Java112 || settings.edition == Edition::McRegion);
+    const bool cacheRegion = fluids || legacyFlow || tunnels || decorateCaverns || decorateChasms || !plantLayers.empty() || surfacePlants;
     for (const auto [rz, rx] : regions) {
         const auto extension = settings.edition == Edition::McRegion ? "mcr" : "mca";
         RegionWriter region(output.filePath(QStringLiteral("%1/r.%2.%3.%4").arg(regionDirectory).arg(rx).arg(rz).arg(extension)), now / 1000);
@@ -3310,8 +3460,9 @@ static void exportDimension(const World &world, const World *ceiling, const QDir
             return it->second;
         };
         if (cacheRegion) {
-            for (int z = minZ - 1; z <= maxZ + 1; ++z) {
-                for (int x = minX - 1; x <= maxX + 1; ++x) { render(x, z); }
+            // Java's first pass creates chunks column by column (X outer); surface kelp draws from the shared plant random.
+            for (int x = minX - 1; x <= maxX + 1; ++x) {
+                for (int z = minZ - 1; z <= maxZ + 1; ++z) { render(x, z); }
             }
             const bool oldHeight = usesOldBuildHeight(settings.edition);
             const int minY = key == Overworld && !oldHeight ? MinY : 0;
@@ -3336,13 +3487,14 @@ static void exportDimension(const World &world, const World *ceiling, const QDir
                 for (const auto &[id, layer] : plantLayers) { exportPlants(world, *layer, target, tiles, seed, plantsRandom, pattern.bottomless()); }
             }
             for (auto &[position, chunk] : cache) { addFeatures(chunk, position.first, position.second); }
-            if (!plantLayers.empty()) {
+            if (!plantLayers.empty() || surfacePlants) {
                 const int maxHeight = (key == Overworld || oldHeight ? lastBuildHeight(settings.edition) : 255) + 1;
                 CacheObjectWorld target(cache, catalog, minY, maxHeight, settings.edition != Edition::Java112 && settings.edition != Edition::McRegion);
                 removeUnsupportedPlants(target, minX * ChunkSize, maxX * ChunkSize + 15, minZ * ChunkSize, maxZ * ChunkSize + 15);
             }
             if (lush) { validateCavePlants(cache, core, *lush, catalog); }
-            if (fluids) { scheduleFluidUpdates(cache, QRect(QPoint(minX, minZ), QPoint(maxX, maxZ)), fluidRandom); }
+            if (legacyFlow) { flowLegacyFluids(cache, QRect(QPoint(minX, minZ), QPoint(maxX, maxZ)), catalog); }
+            if (fluids) { scheduleFluidUpdates(cache, QRect(QPoint(minX, minZ), QPoint(maxX, maxZ)), fluidRandom, catalog); }
         }
         std::optional<LightVolume> regionLighting;
         if (light && settings.edition == Edition::McRegion) {
