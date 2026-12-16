@@ -1,8 +1,10 @@
 #pragma once
 
 #include "java_random.h"
+#include <algorithm>
 #include <array>
 #include <cmath>
+#include <limits>
 #include <numeric>
 #include <utility>
 
@@ -18,7 +20,7 @@ public:
 
     float sample(double x, double y) const {
         const double floorX = std::floor(x), floorY = std::floor(y);
-        const int ix = int(floorX), iy = int(floorY);
+        const int ix = coordinateIndex(floorX), iy = coordinateIndex(floorY);
         const float fx = float(x - floorX), fy = float(y - floorY);
         auto alongY = [&](int cx, float dx) {
             const int column = perm(cx) + iy;
@@ -31,7 +33,7 @@ public:
 
     float sample(double x, double y, double z) const {
         const double floorX = std::floor(x), floorY = std::floor(y), floorZ = std::floor(z);
-        const int ix = int(floorX), iy = int(floorY), iz = int(floorZ);
+        const int ix = coordinateIndex(floorX), iy = coordinateIndex(floorY), iz = coordinateIndex(floorZ);
         const float fx = float(x - floorX), fy = float(y - floorY), fz = float(z - floorZ);
         auto alongZ = [&](int cx, int cy, float dx, float dy) {
             const int column = perm(perm(cx) + cy) + iz;
@@ -45,6 +47,11 @@ public:
         return float(interpolate(fade(fx), low, high) * 0.4824607142760952);
     }
 private:
+    static int coordinateIndex(double floor) {
+        if (std::isnan(floor)) { return 0; }
+        return int(std::clamp(floor, double(std::numeric_limits<qint32>::min()),
+                            double(std::numeric_limits<qint32>::max()))) & 255;
+    }
     static float fade(float t) { return (t * t * t) * std::fma(t, std::fma(t, 6.0f, -15.0f), 10.0f); }
     static float interpolate(float t, float a, float b) { return std::fma(b - a, t, a); }
     int perm(int index) const { return permutation_[index & 255]; }

@@ -15,7 +15,7 @@ struct LegacyImport {
 };
 
 LegacyImport readLegacyWorld(const QString &path);
-std::optional<Cell> legacyFlatFactoryCell(QByteArrayView source, DimensionKey key, float height, int water);
+bool fillLegacyFactoryTerrain(QByteArrayView source, DimensionKey key, World &world, QRect retained);
 void writeLegacyCopy(QByteArrayView source, const World &world, const QString &path);
 void writeLegacyCopy(QByteArrayView source, const Project &project, const QString &path);
 

@@ -3,6 +3,7 @@
 #include "java_serialization.h"
 #include "legacy_world.h"
 #include "nbt.h"
+#include "upstream_terrain.h"
 
 #include <QCoreApplication>
 #include <QCryptographicHash>
@@ -117,7 +118,7 @@ void checkJavaTileEdit(const QString &source, const QString &path, const QString
     const auto imported = readLegacyWorld(source);
     Document document;
     document.replace(imported.project());
-    if (edit == "expand") {
+    if (edit == "expand" || edit == "expand-noise") {
         document.resizeWorld({-128, 0, 256, 128});
     } else if (edit == "replace") {
         document.resizeWorld({-128, 0, 128, 128});
@@ -138,7 +139,11 @@ void checkJavaTileEdit(const QString &source, const QString &path, const QString
     writeLegacyCopy(imported.sourceBytes, project, path);
     const auto edited = readLegacyWorld(path);
     require(edited.world.spawn == surface.spawn, "Structural edits retain spawn");
-    if (edit == "expand" || edit == "replace") {
+    if (edit == "expand-noise") {
+        require(edited.world.bounds == surface.bounds && edited.world.cells == surface.cells &&
+                edited.world.at({-1, 0}).rawHeight() != edited.world.at({-128, 127}).rawHeight(),
+                "The saved noise extension retains the generated terrain");
+    } else if (edit == "expand" || edit == "replace") {
         require(edited.world.bounds == surface.bounds && edited.world.at({-1, 0}).height == 58 &&
                 edited.world.at({-128, 127}).terrain == Terrain::Stone && edited.world.at({-64, 64}).water == 62,
                 "Added Java tiles use the original flat factory");
@@ -456,6 +461,23 @@ int main(int argc, char **argv) {
         checkJavaTileEdit(exactProject.fileName(), cropped, "crop");
         checkJavaTileEdit(cropped, dir.filePath("reopened.world"), "reopen");
         checkJavaTileEdit(exactProject.fileName(), dir.filePath("added-nether.world"), "nether");
+
+        const auto noiseSource = dir.filePath("noise-source.world");
+        const auto noiseResized = dir.filePath("noise-resized.world");
+        const auto initialNoise = generateUpstreamTerrain("Noise factory", QRect(0, 0, 1, 1), 123, {});
+        writeJavaProject(Project{{{Overworld, initialNoise}}}, noiseSource, 1700000000000LL);
+        checkJavaTileEdit(noiseSource, noiseResized, "expand-noise");
+        const auto actualNoise = readLegacyWorld(noiseResized).world;
+        const auto expectedNoise = generateUpstreamTerrain("Noise factory", QRect(-1, 0, 1, 1), 123, {});
+        for (int z = 0; z < 128; ++z) {
+            for (int x = -128; x < 0; ++x) {
+                const auto &actual = actualNoise.at({x, z});
+                const auto &expected = expectedNoise.at({x, z});
+                require(actual.rawHeight() == expected.rawHeight() && actual.water == expected.water &&
+                        actual.terrain == expected.terrain && actual.layers == expected.layers,
+                        "The imported factory recreates every column of the newly generated tile");
+            }
+        }
         require(paintedProject.open(QIODevice::ReadOnly) &&
                 QCryptographicHash::hash(paintedProject.readAll(), QCryptographicHash::Sha256).toHex() ==
                     "29fa51b2b4c3b1d8df5b7987400882c434d518c798d9a50c6d78036bc636a3d3",

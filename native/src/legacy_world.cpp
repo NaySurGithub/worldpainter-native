@@ -183,12 +183,10 @@ static SurfaceSettings surfaceSettings(const Object &dimension) {
         if (!converted) { settings.undergroundBiome = value; }
     }
     if (const auto *terrain = dimension.get("subsurfaceMaterial")) {
-        static constexpr const char *names[]{"GRASS", "SAND", "STONE", "DIRT", "GRAVEL", "SNOW",
-            "HARDENED_CLAY", "DEEPSLATE", "MUD", "BEACHES", "COARSE_DIRT", "STONE_MIX", "NETHERRACK", "END_STONE", "SANDSTONE"};
-        static_assert(std::size(names) == int(Terrain::Count));
-        for (int i = 0; i < int(std::size(names)); ++i) {
-            if (*names[i] && terrain->text == QLatin1String(names[i])) { settings.subsurface = Terrain(i); break; }
+        for (int i = 0; i < int(std::size(JavaTerrainNames)); ++i) {
+            if (terrain->text == QLatin1String(JavaTerrainNames[i])) { settings.subsurface = Terrain(i); break; }
         }
+        if (terrain->text == "SNOW") { settings.subsurface = Terrain::Snow; }
     }
     const auto *layers = dimension.get("layerSettings");
     if (!layers) { return settings; }
@@ -411,39 +409,11 @@ static LegacyImport decode(const Surface &surface) {
     return result;
 }
 
-std::optional<Cell> legacyFlatFactoryCell(QByteArrayView source, DimensionKey key, float height, int water) {
+bool fillLegacyFactoryTerrain(QByteArrayView source, DimensionKey key, World &world, QRect retained) {
     const auto stream = java::read(nbt::unzip(source, 512 * 1024 * 1024));
     const auto *dimension = findDimensions(*findWorld(stream)).value(key);
     const auto *factory = dimension ? dimension->get("tileFactory") : nullptr;
-    const auto *theme = factory ? factory->get("theme") : nullptr;
-    if (!theme || !theme->is("org.pepsoft.worldpainter.themes.SimpleTheme") || theme->number("randomise")) {
-        return std::nullopt;
-    }
-    if (const auto *layers = theme->get("layerMap"); layers && !layers->children.empty()) { return std::nullopt; }
-    const auto *table = theme->get("terrainRangesTable");
-    const int minimum = theme->number("minHeight", dimension->number("minHeight"));
-    const int maximum = theme->number("maxHeight", dimension->number("maxHeight"));
-    if (!table || maximum <= minimum) { return std::nullopt; }
-    height = std::clamp(height, float(minimum), float(maximum - 1));
-    Cell cell{.water = qint16(water)};
-    cell.setRawHeight(int((height - minimum) * 256) + (minimum - MinY) * 256);
-    const int rounded = int(std::floor(cell.height + 0.5f));
-    const auto index = std::size_t(std::clamp(rounded, minimum, maximum - 1) - minimum);
-    if (theme->number("beaches") && rounded >= water - 2 && rounded <= water + 1) {
-        cell.terrain = Terrain::Beach;
-    } else {
-        if (index >= table->children.size() || !table->children[index]) { return std::nullopt; }
-        const auto terrain = std::find_if(std::begin(JavaTerrainNames), std::end(JavaTerrainNames), [&](const char *name) {
-            return table->children[index]->text == QLatin1String(name);
-        });
-        if (terrain == std::end(JavaTerrainNames)) { return std::nullopt; }
-        cell.terrain = Terrain(terrain - std::begin(JavaTerrainNames));
-    }
-    if (factory->number("floodWithLava")) { cell.layers |= quint8(Layer::Lava); }
-    if (key.id == Nether.id) { cell.biome = Biome::NetherWastes; }
-    else if (key.id == End.id) { cell.biome = Biome::TheEnd; }
-    else if (cell.height < water) { cell.biome = Biome::Ocean; }
-    return cell;
+    return factory && factory->is("org.pepsoft.worldpainter.HeightMapTileFactory") && fillJavaTileFactory(*factory, key, world, retained);
 }
 
 

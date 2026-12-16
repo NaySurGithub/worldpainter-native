@@ -7,7 +7,7 @@ find_package(TIFF 4.5 REQUIRED)
 qt_standard_project_setup()
 
 add_library(worldpainter_core STATIC src/terrain.cpp src/upstream_terrain.cpp src/nbt.cpp src/anvil.cpp src/java_serialization.cpp
-    src/java_project.cpp src/legacy_world.cpp src/height_map.cpp)
+    src/java_project.cpp src/java_terrain.cpp src/legacy_world.cpp src/height_map.cpp)
 qt_add_resources(worldpainter_core "java_project" PREFIX "/worldpainter" BASE resources FILES resources/java-project-schema.gz)
 target_compile_features(worldpainter_core PUBLIC cxx_std_20)
 target_compile_options(worldpainter_core PRIVATE

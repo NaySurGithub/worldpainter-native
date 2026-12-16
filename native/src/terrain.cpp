@@ -613,12 +613,14 @@ void Document::resizeWorld(QRect bounds) {
     if (bounds == world_.bounds) { return; }
     auto next = world_;
     next.bounds = bounds;
-    const auto flat = !legacySource_.isEmpty() && world_.flatFactoryHeight && !world_.bounds.contains(bounds) ?
-        legacyFlatFactoryCell(legacySource_, active_, *world_.flatFactoryHeight, world_.seaLevel) : std::nullopt;
-    if (flat || world_.bounds.contains(bounds)) {
-        next.cells.fill(flat.value_or(Cell{}), qsizetype(bounds.width()) * bounds.height());
-        next.spawn = bounds.center();
-    } else {
+    next.cells.clear();
+    next.spawn = bounds.center();
+    const bool expands = !world_.bounds.contains(bounds);
+    if (!expands || !legacySource_.isEmpty()) {
+        next.cells.resize(qsizetype(bounds.width()) * bounds.height());
+    }
+    if (expands && (legacySource_.isEmpty() || !fillLegacyFactoryTerrain(legacySource_, active_, next, world_.bounds))) {
+        next.cells.clear();
         auto generated = generate(world_.name, bounds, world_.seed, world_.seaLevel, Landscape::Hills);
         next.cells = std::move(generated.cells);
         next.spawn = generated.spawn;

@@ -18,11 +18,17 @@ import org.pepsoft.worldpainter.Configuration;
 import org.pepsoft.worldpainter.DefaultPlugin;
 import org.pepsoft.worldpainter.Dimension;
 import org.pepsoft.worldpainter.Generator;
+import org.pepsoft.worldpainter.HeightMapTileFactory;
 import org.pepsoft.worldpainter.Overlay;
 import org.pepsoft.worldpainter.Terrain;
 import org.pepsoft.worldpainter.TileFactoryFactory;
 import org.pepsoft.worldpainter.World2;
 import org.pepsoft.worldpainter.WorldIO;
+import org.pepsoft.worldpainter.heightMaps.ConstantHeightMap;
+import org.pepsoft.worldpainter.heightMaps.MaximisingHeightMap;
+import org.pepsoft.worldpainter.heightMaps.NoiseHeightMap;
+import org.pepsoft.worldpainter.heightMaps.ProductHeightMap;
+import org.pepsoft.worldpainter.heightMaps.SumHeightMap;
 import org.pepsoft.worldpainter.layers.Annotations;
 import org.pepsoft.worldpainter.layers.Biome;
 import org.pepsoft.worldpainter.layers.Caverns;
@@ -52,6 +58,10 @@ public final class ProjectReference {
     private static World2 flatWorld(String name) throws Exception {
         final var factory = TileFactoryFactory.createFlatTileFactory(SEED, Terrain.STONE, -64, 320, 58, 62, false, false);
         factory.setTheme(SimpleTheme.createSingleTerrain(Terrain.STONE, -64, 320, 62));
+        return factoryWorld(name, factory);
+    }
+
+    private static World2 factoryWorld(String name, HeightMapTileFactory factory) throws Exception {
         final var world = new World2(DefaultPlugin.JAVA_ANVIL_1_21_11, SEED, factory);
         world.setName(name);
         world.setSpawnPoint(new Point(64, 64));
@@ -66,6 +76,51 @@ public final class ProjectReference {
         id.set(surface, new UUID((identity.nextLong() & 0xffffffffffff0fffL) | 0x4000L,
                 (identity.nextLong() & 0x3fffffffffffffffL) | 0x8000000000000000L));
         return world;
+    }
+
+    private static void writeFactoryResize(String kind, String source, String resized) throws Exception {
+        final int min = -64, max = 320;
+        final HeightMapTileFactory factory;
+        if (kind.equals("noise")) {
+            factory = TileFactoryFactory.createNoiseTileFactory(-193476234L, Terrain.GRASS,
+                    min, max, 51, 60, true, true, 46.25f, 0.875);
+        } else if (kind.equals("alpine")) {
+            final var ridges = new SumHeightMap(new ConstantHeightMap(233.375),
+                    new NoiseHeightMap(43.125, 0.72, 3, 818153L));
+            final var hills = new SumHeightMap(new ConstantHeightMap(197.375),
+                    new ProductHeightMap(new ConstantHeightMap(1.75), new NoiseHeightMap(30.25, 0.625, 2, -93265L)));
+            factory = new HeightMapTileFactory(-5246732L, new MaximisingHeightMap(ridges, hills),
+                    min, max, false, SimpleTheme.createDefault(Terrain.GRASS, min, max, 86, true, false));
+        } else {
+            throw new IllegalArgumentException(kind);
+        }
+        final var randomField = SimpleTheme.class.getDeclaredField("random");
+        randomField.setAccessible(true);
+        final var random = (Random) randomField.get(null);
+        random.setSeed(0);
+        final var world = factoryWorld("Original Java factory " + kind, factory);
+        final var dimension = world.getDimension(Dimension.Anchor.NORMAL_DETAIL);
+        dimension.setLayerSettings(Resources.INSTANCE, null);
+        write(source, world, null);
+        random.setSeed(0);
+        final var added = dimension.getTileFactory().createTile(-1, 0);
+        if (kind.equals("alpine")) {
+            int featheredSnow = 0, featheredBare = 0;
+            for (int x = 0; x < 128; x++) {
+                for (int z = 0; z < 128; z++) {
+                    final int height = added.getIntHeight(x, z);
+                    if (height >= 244 && height < 248) {
+                        if (added.getBitLayerValue(Frost.INSTANCE, x, z)) { featheredSnow++; }
+                        else { featheredBare++; }
+                    }
+                }
+            }
+            if (featheredSnow == 0 || featheredBare == 0) {
+                throw new IllegalStateException("The alpine tile did not exercise both outcomes in the Frost feather");
+            }
+        }
+        dimension.addTile(added);
+        write(resized, world, null);
     }
 
     @SuppressWarnings("unchecked")
@@ -129,6 +184,7 @@ public final class ProjectReference {
                 world.getDimension(Dimension.Anchor.NORMAL_DETAIL).setLayerSettings(Resources.INSTANCE, null);
                 write(args[1], world, null);
             }
+            case "factory-resize" -> writeFactoryResize(args[1], args[2], args[3]);
             case "layers" -> {
                 final var world = flatWorld("Created in C++ 🌍");
                 final var surface = world.getDimension(Dimension.Anchor.NORMAL_DETAIL);
