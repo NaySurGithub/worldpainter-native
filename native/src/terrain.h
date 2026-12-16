@@ -113,6 +113,7 @@ struct World {
     std::optional<CaveLayerSettings> chasmSettings;
     std::optional<CaveLayerSettings> caveSettings;
     std::optional<int> ceilingHeight;
+    std::optional<float> flatFactoryHeight;
 
     qsizetype index(QPoint point) const;
     const Cell &at(QPoint point) const;

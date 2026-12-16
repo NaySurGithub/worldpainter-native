@@ -176,6 +176,16 @@ int main(int argc, char **argv) {
                 minecraftDimensions.dimensions.value(Nether).at({0, 0}).terrain == Terrain::Netherrack &&
                 minecraftDimensions.dimensions.value(Nether).at({0, 0}).biome == Biome::NetherWastes,
                 "Minecraft Nether terrain and biome round trip");
+        auto master = generate(world.name, QRect(0, 0, 16, 16), world.seed, 62, Landscape::Flat);
+        master.flatFactoryHeight = 77;
+        for (auto &cell : master.cells) { cell.height = 77; cell.terrain = Terrain::Stone; }
+        const auto masterExport = dir.filePath("minecraft-master");
+        exportAnvil(Project{{{Overworld, world}, {DimensionKey{.role = DimensionKey::Role::Master}, master}}}, masterExport,
+            {.layout = ExportSettings::Layout::WorldPainter});
+        const auto fromMaster = importAnvil(masterExport);
+        require(fromMaster.at({64, 64}).height == 77 && fromMaster.at({64, 64}).terrain == Terrain::Stone &&
+                fromMaster.at({16, 16}).terrain == world.at({16, 16}).terrain,
+                "Minecraft export combines Master coverage with detail terrain");
         auto mergedTerrain = importAnvilProject(minecraft);
         auto &changedCell = mergedTerrain.dimensions[Overworld].at({18, 20});
         changedCell.height = 72;

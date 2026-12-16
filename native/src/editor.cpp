@@ -572,7 +572,7 @@ void Editor::updateDocumentLabels() {
 void Editor::newDimension() {
     const auto existing = document_.dimensions();
     QList<DimensionKey> choices;
-    for (auto key : {Nether, End, DimensionKey{.inverted = true}, DimensionKey{.id = Nether.id, .inverted = true},
+    for (auto key : {Nether, End, DimensionKey{.role = DimensionKey::Role::Master}, DimensionKey{.inverted = true}, DimensionKey{.id = Nether.id, .inverted = true},
                     DimensionKey{.id = End.id, .inverted = true}}) {
         if (!existing.contains(key) && (!key.inverted || existing.contains(DimensionKey{.id = key.id}))) { choices.push_back(key); }
     }
@@ -596,6 +596,15 @@ void Editor::newDimension() {
     const auto key = choices.at(select->currentIndex());
     const auto &current = document_.world();
     try {
+        if (key.role == DimensionKey::Role::Master) {
+            const auto project = document_.project();
+            const auto &detail = project.dimensions.constFind(Overworld).value();
+            const auto center = detail.spawn;
+            auto master = generateUpstreamTerrain(detail.name, QRect(center.x() >> 11, center.y() >> 11, 1, 1), detail.seed,
+                {.shape = TileFactorySettings::Shape::Flat, .baseHeight = int(std::lround(detail.at(center).height)), .waterLevel = detail.seaLevel});
+            document_.addDimension(key, std::move(master));
+            return;
+        }
         World world;
         if (key.id == Nether.id) {
             world = generate(current.name, current.bounds, current.seed, 31, Landscape::Hills);

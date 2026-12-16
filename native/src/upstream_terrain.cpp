@@ -72,6 +72,7 @@ World generateUpstreamTerrain(QString name, QRect tiles, qint64 seed, const Tile
     World world{std::move(name), seed, settings.waterLevel, bounds, bounds.center(), {}};
     world.cells.resize(qsizetype(bounds.width()) * bounds.height());
     world.surfaceSettings = defaultSurfaceSettings(seed);
+    if (settings.shape == TileFactorySettings::Shape::Flat) { world.flatFactoryHeight = float(std::clamp(settings.baseHeight, MinY, MaxY)); }
     const PerlinNoise noise(seed);
     JavaRandom random(settings.themeRandomSeed);
     for (int tx = tiles.left(); tx <= tiles.right(); ++tx) {
@@ -152,6 +153,112 @@ World generateFromHeightSamples(QString name, QSize imageSize, std::span<const d
         }
     }
     return world;
+}
+
+namespace {
+
+double interpolateCubic(double a, double b, double c, double d, float fraction) {
+    return b + 0.5 * fraction * (c - a + fraction * (2 * a - 5 * b + 4 * c - d + fraction * (3 * (b - c) + d - a)));
+}
+
+template <class Sample> double bicubic(float x, float z, Sample sample) {
+    x -= x == 0 ? 0 : std::copysign(0.5f, x);
+    z -= z == 0 ? 0 : std::copysign(0.5f, z);
+    const int baseX = int(std::floor(x)), baseZ = int(std::floor(z));
+    const float dx = x - baseX, dz = z - baseZ;
+    std::array<double, 4> padded{};
+    std::array<double, 4> corners{};
+    for (int col = 0; col < 4; ++col) {
+        std::array<double, 4> values;
+        for (int row = 0; row < 4; ++row) { values[row] = sample(QPoint(baseX + col - 1, baseZ + row - 1)); }
+        padded[col] = interpolateCubic(values[0], values[1], values[2], values[3], dz);
+        if (col == 1 || col == 2) { corners[(col - 1) * 2] = values[1]; corners[(col - 1) * 2 + 1] = values[2]; }
+    }
+    const auto [low, high] = std::minmax_element(corners.begin(), corners.end());
+    return std::clamp(interpolateCubic(padded[0], padded[1], padded[2], padded[3], dx), *low, *high);
+}
+
+class MasterTerrain {
+public:
+    explicit MasterTerrain(const World &world) : world_(world) {
+        for (const auto &cell : world_.cells) {
+            if (!cell.present && !cell.hasHiddenHeightSample) { continue; }
+            layers_ |= cell.layers;
+            for (std::size_t i = 0; i < fields_.size(); ++i) { usedFields_[i] |= (cell.*fields_[i] != 0); }
+        }
+    }
+
+    Cell sample(QPoint point) const {
+        constexpr float scale = 16;
+        const float x = point.x() / scale, z = point.y() / scale;
+        const auto *base = cellAt({int(x), int(z)});
+        if (!base) { return Cell{.present = false}; }
+        auto cell = *base;
+        const auto height = [&](QPoint column) {
+            if (const auto *value = cellAt(column)) { return value->height; }
+            if (world_.flatFactoryHeight) { return *world_.flatFactoryHeight; }
+            const auto corner = QPoint(std::clamp(column.x(), world_.bounds.left(), world_.bounds.right()),
+                                       std::clamp(column.y(), world_.bounds.top(), world_.bounds.bottom()));
+            const auto *edge = cellAt(corner);
+            return edge ? edge->height : float(std::clamp(world_.seaLevel - 4, MinY, MaxY));
+        };
+        const float elevation = std::clamp(float(bicubic(x, z, height)), float(MinY), float(MaxY));
+        cell.setRawHeight(int((elevation - MinY) * 256));
+        cell.layers = 0;
+        for (quint8 mask = 1; mask <= quint8(Layer::Lava); mask <<= 1) {
+            if (!(layers_ & mask)) { continue; }
+            const auto value = [&](QPoint column) { const auto *candidate = cellAt(column); return candidate && (candidate->layers & mask) ? 1 : 0; };
+            if (bicubic(x, z, value) >= 0.5) { cell.layers |= mask; }
+        }
+        for (std::size_t i = 0; i < fields_.size(); ++i) {
+            if (!usedFields_[i]) { continue; }
+            const auto field = fields_[i];
+            const auto value = [&](QPoint column) { const auto *candidate = cellAt(column); return candidate ? candidate->*field : 0; };
+            cell.*field = int(std::floor(bicubic(x, z, value) + 0.5));
+        }
+        return cell;
+    }
+
+private:
+    const Cell *cellAt(QPoint point) const {
+        if (!world_.bounds.contains(point)) { return nullptr; }
+        const auto &cell = world_.at(point);
+        return cell.present || cell.hasHiddenHeightSample ? &cell : nullptr;
+    }
+
+    const World &world_;
+    quint8 layers_ = 0;
+    static constexpr std::array fields_{&Cell::resourceLevel, &Cell::cavernLevel, &Cell::chasmLevel, &Cell::caveLevel};
+    std::array<bool, fields_.size()> usedFields_{};
+};
+
+} // namespace
+
+World flattenMasterTerrain(const World &detail, const World &master) {
+    constexpr int scale = 16;
+    constexpr int MinecraftLimit = 29995904;
+    if (master.bounds.isEmpty() || master.bounds.width() > MaxExtent / scale || master.bounds.height() > MaxExtent / scale ||
+        qint64(master.bounds.left()) * scale < -MinecraftLimit || qint64(master.bounds.top()) * scale < -MinecraftLimit ||
+        (qint64(master.bounds.right()) + 1) * scale > MinecraftLimit || (qint64(master.bounds.bottom()) + 1) * scale > MinecraftLimit) {
+        throw std::invalid_argument("The Master dimension exceeds the native export extent after scaling.");
+    }
+    const QRect masterArea(master.bounds.x() * scale, master.bounds.y() * scale,
+                           master.bounds.width() * scale, master.bounds.height() * scale);
+    auto flattened = detail;
+    flattened.bounds = detail.bounds.united(masterArea);
+    if (flattened.bounds.width() > MaxExtent || flattened.bounds.height() > MaxExtent) {
+        throw std::invalid_argument("The combined Master and detail dimensions exceed the 4096-block native export extent.");
+    }
+    flattened.cells = QVector<Cell>(qsizetype(flattened.bounds.width()) * flattened.bounds.height(), Cell{.present = false});
+    const MasterTerrain sampler(master);
+    for (int z = flattened.bounds.top(); z <= flattened.bounds.bottom(); ++z) {
+        for (int x = flattened.bounds.left(); x <= flattened.bounds.right(); ++x) {
+            const QPoint point(x, z);
+            if (detail.contains(point)) { flattened.at(point) = detail.at(point); }
+            else if (masterArea.contains(point)) { flattened.at(point) = sampler.sample(point); }
+        }
+    }
+    return flattened;
 }
 
 } // namespace wp

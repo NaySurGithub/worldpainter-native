@@ -26,5 +26,6 @@ struct TileFactorySettings {
 World generateUpstreamTerrain(QString name, QRect tiles, qint64 seed, const TileFactorySettings &settings);
 World generateFromHeightSamples(QString name, QSize imageSize, std::span<const double> samples,
                                 const HeightMapImportSettings &settings);
+World flattenMasterTerrain(const World &detail, const World &master);
 
 } // namespace wp

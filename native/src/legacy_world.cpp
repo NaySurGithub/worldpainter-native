@@ -7,6 +7,8 @@
 #include <QtEndian>
 #include <algorithm>
 #include <array>
+#include <bit>
+#include <cmath>
 #include <numeric>
 #include <set>
 #include <stdexcept>
@@ -265,6 +267,12 @@ static LegacyImport decode(const Surface &surface) {
     }
     world.heightMapBase = surface.dimension->number("minHeight", surface.tiles.front().tile->number("minHeight"));
     const auto *factory = surface.dimension->get("tileFactory");
+    const auto *heightMap = factory ? factory->get("heightMap") : nullptr;
+    if (heightMap && heightMap->is("org.pepsoft.worldpainter.heightMaps.ConstantHeightMap")) {
+        const auto fallback = heightMap->number("version") > 0 ?
+            std::bit_cast<double>(quint64(heightMap->number("dHeight"))) : double(std::bit_cast<float>(quint32(heightMap->number("height"))));
+        if (std::isfinite(fallback)) { world.flatFactoryHeight = float(std::clamp(fallback, double(MinY), double(MaxY))); }
+    }
     const auto *theme = factory ? factory->get("theme") : nullptr;
     world.seaLevel = std::clamp<qint64>(theme ? theme->number("waterHeight", 62) : 62, MinY, MaxY);
     world.cells.fill(Cell{.present = false}, qsizetype(world.bounds.width()) * world.bounds.height());
@@ -378,7 +386,7 @@ void writeLegacyCopy(QByteArrayView source, const Project &project, const QStrin
                 world.name == initial.name && world.surfaceSettings == initial.surfaceSettings &&
                 world.heightMapBase == initial.heightMapBase && world.cavernSettings == initial.cavernSettings &&
                 world.chasmSettings == initial.chasmSettings && world.caveSettings == initial.caveSettings &&
-                world.ceilingHeight == initial.ceilingHeight,
+                world.ceilingHeight == initial.ceilingHeight && world.flatFactoryHeight == initial.flatFactoryHeight,
                 "Changed bounds, generator settings or name cannot be written to this Java dimension yet.");
         if (world.cells == initial.cells && world.spawn == initial.spawn) { continue; }
         altered = true;

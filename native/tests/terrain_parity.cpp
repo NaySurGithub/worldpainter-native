@@ -1,10 +1,12 @@
 #include "upstream_terrain.h"
+#include "legacy_world.h"
 
 #include <QCoreApplication>
 #include <QCryptographicHash>
 #include <QDataStream>
 #include <QDir>
 #include <QFile>
+#include <QTemporaryDir>
 #include <iostream>
 
 namespace {
@@ -30,6 +32,50 @@ QByteArray snapshot(QPoint tile, qint64 seed, TileFactorySettings settings) {
     for (const auto &cell : world.cells) {
         out << qint32((cell.height - MinY) * 256) << cell.water << terrainOrdinal(cell.terrain)
             << quint8(hasLayer(cell, Layer::Lava)) << quint8(hasLayer(cell, Layer::Frost));
+    }
+    return bytes;
+}
+
+QByteArray masterSnapshot(const QString &source) {
+    constexpr DimensionKey masterKey{.role = DimensionKey::Role::Master};
+    Project input;
+    if (!source.isEmpty()) { input = readLegacyWorld(source).project(); }
+    else {
+        auto detail = generateUpstreamTerrain("Master Fixture", QRect(-16, 1, 1, 1), -567,
+            {.shape = Shape::Flat, .baseHeight = 88, .beaches = false});
+        detail.spawn = {-1984, 192};
+        auto master = generateUpstreamTerrain("Master Fixture", QRect(-1, 0, 1, 1), -567,
+            {.shape = Shape::Flat, .baseHeight = 63, .waterLevel = 60, .beaches = false});
+        for (int z = 0; z < 128; ++z) {
+            for (int x = 0; x < 128; ++x) {
+                auto &cell = master.at({x - 128, z});
+                cell.height = 63 + (x * 7 % 33 - z * 11 % 31) * 0.375f;
+                cell.terrain = (x + z) % 4 == 0 ? Terrain::Beach : Terrain::Grass;
+                cell.water = 60 + (x + z) % 3;
+                cell.resourceLevel = (x * z + z) % 16;
+                if (x < 16 && z < 16) { detail.at({x - 2048, z + 128}).present = false; }
+            }
+        }
+        input.dimensions.insert(Overworld, std::move(detail));
+        input.dimensions.insert(masterKey, std::move(master));
+    }
+    QTemporaryDir directory;
+    if (!directory.isValid()) { throw std::runtime_error("Could not create a workspace for the Master fixture."); }
+    const auto path = QDir(directory.path()).filePath("master.wpnative");
+    writeWorkspace(input, path);
+    const auto project = readWorkspace(path);
+    const auto detail = project.dimensions.constFind(Overworld), master = project.dimensions.constFind(masterKey);
+    if (master == project.dimensions.cend() || master->flatFactoryHeight != 63) {
+        throw std::runtime_error("The Master tile factory height did not survive the workspace round trip.");
+    }
+    const auto combined = flattenMasterTerrain(detail.value(), master.value());
+    QByteArray bytes;
+    QDataStream out(&bytes, QIODevice::WriteOnly);
+    for (int z = 128; z < 256; ++z) {
+        for (int x = -2048; x < -1792; ++x) {
+            const auto &cell = combined.at({x, z});
+            out << cell.rawHeight() << cell.water << terrainOrdinal(cell.terrain) << cell.resourceLevel;
+        }
     }
     return bytes;
 }
@@ -220,6 +266,8 @@ int main(int argc, char **argv) {
         }
     };
     for (const auto &test : tests) { check(test.name, test.sha256, snapshot(test.tile, test.seed, test.settings), 9); }
+    check("master-terrain.bin", "f0dd01bab69d89a0135a10f6c203a338d2bd5ada14e57a26d71bef398bebea4e",
+          masterSnapshot(argc > 1 ? QDir(QString::fromLocal8Bit(argv[1])).filePath("master-terrain.world") : QString()), 8);
     check("height-brush.bin", "0d7719d411aa2f508ae37c91a7a2cc76281209b24b5ffd12e2c400d94e7db136",
           heightBrushSnapshot(), 4);
     check("smooth-flatten.bin", "c1546a131f6bc98ceefa67e6148acb95b19f59d71435ea13fae2f9ce9b7c50db",
@@ -234,6 +282,6 @@ int main(int argc, char **argv) {
           sculptSnapshot(true), 5);
     check("painted-layers.bin", "3221d1642ae31ae5906c895ccafa460b62609fb4ccb9a4a4b047c1a209b749d9",
           paintedLayerSnapshot(), 3);
-    if (!failures) { std::cout << "Six terrain fixtures and seven brush fixtures match Java byte for byte.\n"; }
+    if (!failures) { std::cout << "Seven terrain fixtures and seven brush fixtures match Java byte for byte.\n"; }
     return failures ? 1 : 0;
 }

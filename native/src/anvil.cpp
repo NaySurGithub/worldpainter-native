@@ -1,6 +1,7 @@
 #include "anvil.h"
 #include "nbt.h"
 #include "perlin_noise.h"
+#include "upstream_terrain.h"
 
 #include <QDateTime>
 #include <QDir>
@@ -1710,8 +1711,11 @@ void exportAnvil(const Project &project, const QString &destination, const Expor
     for (const auto key : {Overworld, Nether, End}) {
         const auto terrain = project.dimensions.constFind(key);
         if (terrain == project.dimensions.cend()) { continue; }
+        const auto master = project.dimensions.constFind(DimensionKey{.id = key.id, .role = DimensionKey::Role::Master});
+        const auto flattened = master == project.dimensions.cend() ? std::optional<World>{}
+            : std::optional<World>(flattenMasterTerrain(terrain.value(), master.value()));
         const auto ceiling = project.dimensions.constFind(DimensionKey{.id = key.id, .inverted = true});
-        exportDimension(terrain.value(), ceiling == project.dimensions.cend() ? nullptr : &ceiling.value(), output, key, separated, now,
+        exportDimension(flattened ? *flattened : terrain.value(), ceiling == project.dimensions.cend() ? nullptr : &ceiling.value(), output, key, separated, now,
                         settings, [&](int percent) {
             return !progress || progress((completed * 99 + percent) / count);
         });
