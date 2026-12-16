@@ -448,6 +448,35 @@ bool legacySupported(const ObjectBlock &material, const ObjectBlock &below) {
 
 } // namespace
 
+namespace {
+
+// PostProcessor.dropFluid: the fluid falls through empty and insubstantial blocks below it.
+void dropFluid(ObjectWorld &world, int x, int y, int z, bool lava) {
+    const int minZ = world.minHeight();
+    const TerrainMaterial falling = lava ? TerrainMaterial{"minecraft:lava", {{"level", "8"}}, 11, 10}
+                                         : TerrainMaterial{"minecraft:water", {{"level", "8"}}, 9, 9};
+    int floor = z - 1;
+    for (; floor > minZ; --floor) {
+        const auto material = world.blockAt(x, y, floor);
+        if (material.empty || (material.info.insubstantial && !material.named(lava ? u"minecraft:lava" : u"minecraft:water"))) {
+            world.setBlock(x, y, floor, falling);
+        } else {
+            break;
+        }
+    }
+    if (floor >= minZ && floor < z - 1 &&
+        namedOneOf(world.blockAt(x, y, floor), {u"minecraft:grass_block", u"minecraft:mycelium", u"minecraft:farmland"})) {
+        world.setBlock(x, y, floor, TerrainMaterial{"minecraft:dirt", {}, 3, 0});
+    }
+}
+
+bool floatingFire(ObjectWorld &world, int x, int y, int z, const ObjectBlock &below, const ObjectBlock &above) {
+    return below.empty && above.empty && world.blockAt(x - 1, y, z).empty && world.blockAt(x + 1, y, z).empty &&
+           world.blockAt(x, y - 1, z).empty && world.blockAt(x, y + 1, z).empty;
+}
+
+} // namespace
+
 void removeUnsupportedPlants(ObjectWorld &world, int x1, int x2, int y1, int y2) {
     const bool modern = world.nameBased();
     const int worldMin = world.minHeight(), worldMax = world.maxHeight() - 1;
@@ -460,6 +489,62 @@ void removeUnsupportedPlants(ObjectWorld &world, int x1, int x2, int y1, int y2)
             for (int z = worldMin; z <= top; ++z) {
                 ObjectBlock material = above;
                 above = z < worldMax ? world.blockAt(x, y, z + 1) : air();
+                // Covered grass, mycelium and farmland become dirt.
+                if (modern) {
+                    if (namedOneOf(below, {u"minecraft:grass_block", u"minecraft:mycelium", u"minecraft:farmland", u"minecraft:dirt_path",
+                                           u"minecraft:grass_path"}) &&
+                        (material.containsWater || (material.named(u"minecraft:ice") && material.material.properties.isEmpty()) ||
+                         material.opaque())) {
+                        const TerrainMaterial dirt{"minecraft:dirt", {}, 3, 0};
+                        world.setBlock(x, y, z - 1, dirt);
+                        below = describeBlock(dirt);
+                    }
+                    if (below.material.properties.contains("snowy")) {
+                        const bool snowy = namedOneOf(material, {u"minecraft:snow", u"minecraft:snow_block", u"minecraft:powder_snow"});
+                        if ((below.material.properties.value("snowy") == "true") != snowy) {
+                            const auto changed = withProperty(below.material, "snowy", snowy ? "true" : "false");
+                            world.setBlock(x, y, z - 1, changed);
+                            below = describeBlock(changed);
+                        }
+                    }
+                } else {
+                    const int under = below.material.blockType, type = material.material.blockType;
+                    if ((under == 2 || under == 110 || under == 60) &&
+                        (type == 8 || type == 9 || type == 79 || (type >= 0 && type <= 255 && material.opaque()))) {
+                        const TerrainMaterial dirt{"minecraft:dirt", {}, 3, 0};
+                        world.setBlock(x, y, z - 1, dirt);
+                        below = describeBlock(dirt);
+                    }
+                }
+                if (modern) {
+                    if (namedOneOf(below, {u"minecraft:warped_nylium", u"minecraft:crimson_nylium"}) && material.opaque() &&
+                        !(namedOneOf(below, {u"minecraft:grass_block", u"minecraft:mycelium", u"minecraft:farmland", u"minecraft:dirt_path",
+                                             u"minecraft:grass_path"}))) {
+                        const TerrainMaterial netherrack{"minecraft:netherrack", {}, 87, 0};
+                        world.setBlock(x, y, z - 1, netherrack);
+                        below = describeBlock(netherrack);
+                    }
+                    if (material.named(u"minecraft:lava") && below.info.veryInsubstantial && !below.named(u"minecraft:lava")) {
+                        dropFluid(world, x, y, z, true);
+                    } else if (material.named(u"minecraft:snow") &&
+                               ((below.named(u"minecraft:ice") && below.material.properties.isEmpty()) || below.named(u"minecraft:snow") ||
+                                below.empty || below.named(u"minecraft:packed_ice"))) {
+                        material = clearPlant(world, x, y, z, true);
+                    } else if (material.named(u"minecraft:fire") && floatingFire(world, x, y, z, below, above)) {
+                        material = clearPlant(world, x, y, z, true);
+                    }
+                } else {
+                    const int type = material.material.blockType, under = below.material.blockType;
+                    if ((type == 8 || type == 9) && under != 8 && under != 9 && below.info.veryInsubstantial) {
+                        dropFluid(world, x, y, z, false);
+                    } else if ((type == 10 || type == 11) && under != 10 && under != 11 && below.info.veryInsubstantial) {
+                        dropFluid(world, x, y, z, true);
+                    } else if (type == 78 && (under == 79 || under == 78 || under == 0 || under == 174)) {
+                        material = clearPlant(world, x, y, z, false);
+                    } else if (type == 51 && floatingFire(world, x, y, z, below, above)) {
+                        material = clearPlant(world, x, y, z, false);
+                    }
+                }
                 if (!below.modded()) {
                     if (modern ? !modernSupported(material, below) : !legacySupported(material, below)) {
                         material = clearPlant(world, x, y, z, modern);
@@ -473,6 +558,9 @@ void removeUnsupportedPlants(ObjectWorld &world, int x1, int x2, int y1, int y2)
                     const bool youngPitcher = material.named(u"minecraft:pitcher_crop") &&
                         material.material.properties.value("age", "0").toInt() < 3;
                     if (!paired && (half == "upper" || !youngPitcher)) { material = clearPlant(world, x, y, z, true); }
+                }
+                if (modern && material.containsWater && below.info.veryInsubstantial && !below.containsWater) {
+                    dropFluid(world, x, y, z, false);
                 }
                 below = std::move(material);
             }

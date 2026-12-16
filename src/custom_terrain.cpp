@@ -192,7 +192,7 @@ QMap<Terrain, CustomTerrain> decodeCustomTerrain(QByteArrayView bytes) {
     for (const auto object : document.array()) {
         const auto entry = object.toObject();
         const int slot = entry["slot"].toInt(-1);
-        check(slot >= int(Terrain::CustomFirst) && slot < int(Terrain::Count) && !materials.contains(Terrain(slot)));
+        check(slot >= int(Terrain::CustomFirst) && slot < int(Terrain::CustomEnd) && !materials.contains(Terrain(slot)));
         materials.insert(Terrain(slot), terrainFromJson(entry));
     }
     return materials;

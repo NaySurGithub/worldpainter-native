@@ -127,7 +127,8 @@ public final class ExportReference {
             case "controlled26" -> DefaultPlugin.JAVA_ANVIL_26_1;
             case "controlledRegion", "controlledLegacyLightsRegion" -> DefaultPlugin.JAVA_MCREGION;
             case "controlled12", "controlledLegacyLights12" -> DefaultPlugin.JAVA_ANVIL;
-            case "controlled15", "controlledLegacyLights15" -> DefaultPlugin.JAVA_ANVIL_1_15;
+            case "controlled15", "controlledLegacyLights15", "controlledTerrains15" -> DefaultPlugin.JAVA_ANVIL_1_15;
+            case "controlledTerrains17" -> DefaultPlugin.JAVA_ANVIL_1_17;
             case "controlled17", "controlledLegacyLights17", "controlledDripstone17", "controlledLushMixed17" -> DefaultPlugin.JAVA_ANVIL_1_17;
             case "controlled18" -> DefaultPlugin.JAVA_ANVIL_1_18;
             case "controlled19" -> DefaultPlugin.JAVA_ANVIL_1_19;
@@ -137,7 +138,7 @@ public final class ExportReference {
             case "controlledEndlessWater15" -> DefaultPlugin.JAVA_ANVIL_1_15;
             case "controlledEndlessVoid12" -> DefaultPlugin.JAVA_ANVIL;
             case "controlledEndlessVoidRegion" -> DefaultPlugin.JAVA_MCREGION;
-            case "controlledStoneMix12", "controlledCustom12", "controlledGroundCover12", "controlledPockets12", "controlledAnnotations12", "controlledPlants12", "controlledObjects12", "controlledObjectFiles12" -> DefaultPlugin.JAVA_ANVIL;
+            case "controlledStoneMix12", "controlledCustom12", "controlledGroundCover12", "controlledPockets12", "controlledAnnotations12", "controlledPlants12", "controlledObjects12", "controlledObjectFiles12", "controlledSurface12", "controlledTerrains12" -> DefaultPlugin.JAVA_ANVIL;
             default -> DefaultPlugin.JAVA_ANVIL_1_21_11;
         };
         Configuration.setInstance(new Configuration());
@@ -821,6 +822,83 @@ public final class ExportReference {
                     if (x >= 20 && x < 108 && z >= 20 && z < 108) { tile.setLayerValue(layer, x, z, 8 + (x * 3 + z) % 8); }
                 }
             }
+        if (args[0].startsWith("controlledSurface")) {
+            // Terrain surface objects: flowers, grass and ferns on Grass, sugar cane at the water's edge, seagrass and
+            // kelp under water on Grass and Beaches, nothing under lava.
+            surface.setLayerSettings(Resources.INSTANCE, null);
+            world.setCreateGoodiesChest(false);
+            for (int z = 0; z < 128; z++) {
+                for (int x = 0; x < 128; x++) {
+                    if (z < 64 && x < 64) {
+                        final boolean pond = x >= 18 && x < 42 && z >= 18 && z < 44;
+                        tile.setTerrain(x, z, Terrain.GRASS);
+                        tile.setHeight(x, z, pond ? 50 + (x + z) % 11 : 62 + ((x * 3 + z) % 4) * 0.125f);
+                        tile.setWaterLevel(x, z, pond ? 62 : minHeight);
+                    } else if (z < 64) {
+                        tile.setTerrain(x, z, Terrain.GRASS);
+                        tile.setHeight(x, z, 28 + (x * 5 + z * 3) % 33);
+                        tile.setWaterLevel(x, z, 62);
+                    } else if (x < 64) {
+                        final boolean wet = x >= 24;
+                        tile.setTerrain(x, z, Terrain.BEACHES);
+                        tile.setHeight(x, z, wet ? 40 + (x * 3 + z) % 21 : 63);
+                        tile.setWaterLevel(x, z, wet ? 62 : minHeight);
+                    } else {
+                        final boolean lava = x >= 96;
+                        tile.setTerrain(x, z, Terrain.GRASS);
+                        tile.setHeight(x, z, lava ? 50 : 61 - (x + z) % 2);
+                        tile.setWaterLevel(x, z, 62);
+                        if (lava) { tile.setBitLayerValue(FloodWithLava.INSTANCE, x, z, true); }
+                    }
+                }
+            }
+            // A second tile of meadow crossed by canals, for flowers and sugar cane.
+            final var meadow = factory.createTile(1, 0);
+            surface.addTile(meadow);
+            for (int z = 0; z < 128; z++) {
+                for (int x = 0; x < 128; x++) {
+                    final boolean canal = x % 9 == 4 || z % 11 == 5;
+                    meadow.setTerrain(x, z, Terrain.GRASS);
+                    meadow.setHeight(x, z, canal ? 59 : 62);
+                    meadow.setWaterLevel(x, z, canal ? 62 : minHeight);
+                }
+            }
+            final var plantRandom = org.pepsoft.worldpainter.layers.plants.Plants.class.getDeclaredField("RANDOM");
+            plantRandom.setAccessible(true);
+            ((java.util.Random) plantRandom.get(null)).setSeed(surface.getSeed());
+        }
+        if (args[0].startsWith("controlledTerrains")) {
+            // Every built-in terrain in 16 by 16 patches over two tiles: dry land at varied heights with a submerged
+            // strip, frost on a few patches, and a Rock subsurface. Modern-only terrains are left out of the 1.12 map.
+            surface.setLayerSettings(Resources.INSTANCE, null);
+            world.setCreateGoodiesChest(false);
+            final boolean legacyTerrains = !args[0].equals("controlledTerrains");
+            final var terrains = new java.util.ArrayList<Terrain>();
+            for (Terrain terrain : Terrain.values()) {
+                if (terrain.isCustom()) { continue; }
+                if (legacyTerrains && terrain.ordinal() >= 150) { continue; }
+                terrains.add(terrain);
+            }
+            surface.setSubsurfaceMaterial(Terrain.ROCK);
+            final var second = factory.createTile(1, 0);
+            surface.addTile(second);
+            for (int i = 0; i < terrains.size(); i++) {
+                final var target = i < 64 ? tile : second;
+                final int patchX = (i % 64) % 8 * 16, patchZ = (i % 64) / 8 * 16;
+                for (int z = 0; z < 16; z++) {
+                    for (int x = 0; x < 16; x++) {
+                        final int tx = patchX + x, tz = patchZ + z;
+                        target.setTerrain(tx, tz, terrains.get(i));
+                        final boolean wet = z >= 12;
+                        target.setHeight(tx, tz, wet ? 56 + (x % 3) : 62 + ((x * 3 + z * 5) % 9) * 0.375f);
+                        target.setWaterLevel(tx, tz, wet ? 60 : minHeight);
+                        if (i % 7 == 3 && z < 4) { target.setBitLayerValue(Frost.INSTANCE, tx, tz, true); }
+                    }
+                }
+            }
+            final var plantRandom = org.pepsoft.worldpainter.layers.plants.Plants.class.getDeclaredField("RANDOM");
+            plantRandom.setAccessible(true);
+            ((java.util.Random) plantRandom.get(null)).setSeed(surface.getSeed());
         }
         if (args[0].equals("controlledFrost")) {
             for (int z = 22; z < 104; z++) {
@@ -885,10 +963,13 @@ public final class ExportReference {
         if (!mineral && !combined && !args[0].startsWith("controlledPockets")) { skip.add(WorldExportSettings.Step.RESOURCES); }
         if (cavern || chasm || tunnels || lightCave) { skip.remove(WorldExportSettings.Step.CAVES); }
         if (lighting) { skip.remove(WorldExportSettings.Step.LIGHTING); }
-        if (lightCave || args[0].startsWith("controlledPlants")) {
-            final var fluidRandom = MC118AnvilChunk.class.getDeclaredField("RANDOM");
-            fluidRandom.setAccessible(true);
-            ((java.util.Random) fluidRandom.get(null)).setSeed(FIXED_TIME);
+        if (lightCave || args[0].startsWith("controlledPlants") || args[0].startsWith("controlledSurface") ||
+                args[0].startsWith("controlledTerrains")) {
+            for (final Class<?> chunkClass : java.util.List.<Class<?>>of(MC118AnvilChunk.class, org.pepsoft.minecraft.MC115AnvilChunk.class)) {
+                final var fluidRandom = chunkClass.getDeclaredField("RANDOM");
+                fluidRandom.setAccessible(true);
+                ((java.util.Random) fluidRandom.get(null)).setSeed(FIXED_TIME);
+            }
         }
         if (combined) { seedCombinedRandom(surface.getSeed()); }
         final var flags = selected ? new WorldExportSettings(Set.of(0), Set.of(new Point(1, 0)), skip)

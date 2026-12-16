@@ -58,7 +58,6 @@ The host can then inspect the map, paint with brushes, use undo and redo, save t
 This is a work in progress. These features are not ported yet:
 
 - creating and editing Custom Objects layers is saved in `.wpnative`; Java `.world` copies keep only the paint of Custom Objects layers that came from Java
-- random flowers and tall grass on the Grass terrain at export
 - Java scripts and plugins
 
 [docs/REFERENCE.md](docs/REFERENCE.md) has every feature in detail and how the byte-for-byte checks against Java WorldPainter work.

@@ -9,12 +9,24 @@ struct Stream;
 
 namespace wp {
 
-inline constexpr quint8 JavaTerrainIds[]{0, 2, 4, 1, 10, 9, 52, 150, 158, 21, 49, 75, 14, 28, 3};
-inline constexpr const char *JavaTerrainNames[]{"GRASS", "SAND", "STONE", "DIRT", "GRAVEL", "DEEP_SNOW",
-    "HARDENED_CLAY", "DEEPSLATE", "MUD", "BEACHES", "PERMADIRT", "STONE_MIX", "NETHERRACK", "END_STONE", "SANDSTONE"};
-inline constexpr quint8 JavaBiomeIds[]{1, 4, 2, 0, 12, 5, 37, 21, 6, 8, 9, 7, 10, 11, 24, 30, 127, 174, 175};
-static_assert(std::size(JavaTerrainIds) == int(Terrain::CustomFirst));
-static_assert(std::size(JavaTerrainNames) == int(Terrain::CustomFirst));
+// Java ordinal and enum name of each built-in terrain, indexed by builtinTerrainIndex().
+inline constexpr quint8 JavaTerrainIds[]{
+    0, 2, 4, 1, 10, 9, 52, 150, 158, 21, 49, 75, 14, 28, 3, 5, 6, 7, 8, 11, 12, 13, 15, 16, 17, 18, 19, 20, 27, 29, 50,
+    51, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 100, 101, 151, 152,
+    153, 154, 155, 156, 157, 159, 160, 161};
+inline constexpr const char *JavaTerrainNames[]{
+    "GRASS", "SAND", "STONE", "DIRT", "GRAVEL", "DEEP_SNOW", "HARDENED_CLAY", "DEEPSLATE", "MUD", "BEACHES",
+    "PERMADIRT", "STONE_MIX", "NETHERRACK", "END_STONE", "SANDSTONE", "ROCK", "WATER", "LAVA", "SNOW", "CLAY",
+    "COBBLESTONE", "MOSSY_COBBLESTONE", "SOUL_SAND", "OBSIDIAN", "BEDROCK", "DESERT", "NETHERLIKE", "RESOURCES",
+    "MYCELIUM", "BARE_GRASS", "PODZOL", "RED_SAND", "WHITE_STAINED_CLAY", "ORANGE_STAINED_CLAY",
+    "MAGENTA_STAINED_CLAY", "LIGHT_BLUE_STAINED_CLAY", "YELLOW_STAINED_CLAY", "LIME_STAINED_CLAY", "PINK_STAINED_CLAY",
+    "GREY_STAINED_CLAY", "LIGHT_GREY_STAINED_CLAY", "CYAN_STAINED_CLAY", "PURPLE_STAINED_CLAY", "BLUE_STAINED_CLAY",
+    "BROWN_STAINED_CLAY", "GREEN_STAINED_CLAY", "RED_STAINED_CLAY", "BLACK_STAINED_CLAY", "MESA", "RED_DESERT",
+    "RED_SANDSTONE", "GRANITE", "DIORITE", "ANDESITE", "GRASS_PATH", "MAGMA", "TUFF", "BASALT", "BLACKSTONE",
+    "SOUL_SOIL", "WARPED_NYLIUM", "CRIMSON_NYLIUM", "CALCITE", "BARE_BEACHES", "MOSS", "PALE_MOSS"};
+inline constexpr quint8 JavaBiomeIds[]{1, 4, 2, 0, 12, 5, 37, 21, 6, 8, 9, 7, 10, 11, 24, 30, 127, 174, 175, 16, 14};
+static_assert(std::size(JavaTerrainIds) == BuiltinTerrainCount);
+static_assert(std::size(JavaTerrainNames) == BuiltinTerrainCount);
 static_assert(std::size(JavaBiomeIds) == int(Biome::Count));
 
 inline constexpr quint8 JavaCustomTerrainIds[]{22, 23, 24, 25, 26, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40,
@@ -25,12 +37,12 @@ inline constexpr quint8 JavaCustomTerrainIds[]{22, 23, 24, 25, 26, 30, 31, 32, 3
 static_assert(std::size(JavaCustomTerrainIds) == CustomTerrainCount);
 
 inline quint8 javaTerrainId(Terrain terrain) {
-    return isCustomTerrain(terrain) ? JavaCustomTerrainIds[int(terrain) - int(Terrain::CustomFirst)] : JavaTerrainIds[int(terrain)];
+    return isCustomTerrain(terrain) ? JavaCustomTerrainIds[int(terrain) - int(Terrain::CustomFirst)] : JavaTerrainIds[builtinTerrainIndex(terrain)];
 }
 
 inline QString javaTerrainName(Terrain terrain) {
     return isCustomTerrain(terrain) ? QStringLiteral("CUSTOM_%1").arg(int(terrain) - int(Terrain::CustomFirst) + 1)
-                                   : QString::fromLatin1(JavaTerrainNames[int(terrain)]);
+                                   : QString::fromLatin1(JavaTerrainNames[builtinTerrainIndex(terrain)]);
 }
 
 inline int javaHeightFilterLevel(int height, int start, int fullStart, int fullEnd, int end) {

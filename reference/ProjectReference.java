@@ -703,6 +703,22 @@ public final class ProjectReference {
                 }
                 System.out.println("Java read " + layer.getName() + " with " + layer.getObjectProvider().getAllObjects().size() + " objects");
             }
+            case "check-terrains" -> {
+                final var expected = load(args[1]).getDimension(Dimension.Anchor.NORMAL_DETAIL);
+                final var actual = load(args[2]).getDimension(Dimension.Anchor.NORMAL_DETAIL);
+                final var seen = new java.util.HashSet<Terrain>();
+                for (final var tile : expected.getTiles()) {
+                    final var other = actual.getTile(tile.getX(), tile.getY());
+                    for (int x = 0; x < 128; x++) {
+                        for (int z = 0; z < 128; z++) {
+                            if (other.getTerrain(x, z) != tile.getTerrain(x, z)) { throw new IllegalStateException("Terrain differs at " + x + "," + z); }
+                            seen.add(tile.getTerrain(x, z));
+                        }
+                    }
+                }
+                if (actual.getSubsurfaceMaterial() != expected.getSubsurfaceMaterial()) { throw new IllegalStateException("Subsurface differs"); }
+                System.out.println("Java read " + seen.size() + " terrains and subsurface " + actual.getSubsurfaceMaterial());
+            }
             case "combined-preset" -> {
                 final var surface = load(args[1]).getDimension(Dimension.Anchor.NORMAL_DETAIL);
                 try (var out = new ObjectOutputStream(new GZIPOutputStream(Files.newOutputStream(Path.of(args[3]))))) {

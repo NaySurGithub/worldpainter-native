@@ -67,34 +67,10 @@ Terrain convertTerrain(int ordinal, bool &converted) {
     if (custom != std::end(JavaCustomTerrainIds)) {
         return Terrain(int(Terrain::CustomFirst) + (custom - std::begin(JavaCustomTerrainIds)));
     }
-    switch (ordinal) {
-        case 0: return Terrain::Grass;
-        case 1: return Terrain::Dirt;
-        case 2: return Terrain::Sand;
-        case 3: return Terrain::Sandstone;
-        case 4: return Terrain::Stone;
-        case 9: return Terrain::Snow;
-        case 10: return Terrain::Gravel;
-        case 14: return Terrain::Netherrack;
-        case 28: return Terrain::EndStone;
-        case 21: return Terrain::Beach;
-        case 49: return Terrain::CoarseDirt;
-        case 52: return Terrain::Terracotta;
-        case 75: return Terrain::StoneMix;
-        case 150: return Terrain::Deepslate;
-        case 158: return Terrain::Mud;
-        default: break;
-    }
+    const auto builtin = std::find(std::begin(JavaTerrainIds), std::end(JavaTerrainIds), ordinal);
+    if (builtin != std::end(JavaTerrainIds)) { return builtinTerrain(int(builtin - std::begin(JavaTerrainIds))); }
     converted = true;
-    switch (ordinal) {
-        case 15: case 18: case 51: case 70: return Terrain::Sand;
-        case 5: case 12: case 13: case 16: case 17: case 19: case 20: return Terrain::Stone;
-        case 8: return Terrain::Snow;
-        case 48: case 50: return Terrain::Dirt;
-        default:
-            if (ordinal >= 53 && ordinal <= 69) { return Terrain::Terracotta; }
-            return Terrain::Grass;
-    }
+    return Terrain::Grass;
 }
 
 Biome convertBiome(int value, bool &converted) {
@@ -118,6 +94,8 @@ Biome convertBiome(int value, bool &converted) {
         case 127: return Biome::TheVoid;
         case 174: return Biome::DripstoneCaves;
         case 175: return Biome::LushCaves;
+        case 14: case 15: return Biome::MushroomFields;
+        case 16: return Biome::Beach;
         default: converted = true; return Biome::Plains;
     }
 }
@@ -471,10 +449,9 @@ static SurfaceSettings surfaceSettings(const Object &dimension) {
     }
     if (const auto *terrain = dimension.get("subsurfaceMaterial")) {
         for (int i = 0; i < int(std::size(JavaTerrainNames)); ++i) {
-            if (terrain->text == QLatin1String(JavaTerrainNames[i])) { settings.subsurface = Terrain(i); break; }
+            if (terrain->text == QLatin1String(JavaTerrainNames[i])) { settings.subsurface = builtinTerrain(i); break; }
         }
-        if (terrain->text == "SNOW") { settings.subsurface = Terrain::Snow; }
-        else if (terrain->text.startsWith("CUSTOM_")) {
+        if (terrain->text.startsWith("CUSTOM_")) {
             const int index = terrain->text.sliced(7).toInt() - 1;
             if (index >= 0 && index < CustomTerrainCount) { settings.subsurface = Terrain(int(Terrain::CustomFirst) + index); }
         }
@@ -697,7 +674,7 @@ public:
             if (definition.number("customTerrainPresent") && !definition.children.empty() && definition.children.back()) {
                 const auto &material = *definition.children.back();
                 const auto &terrainName = world_.combinedLayers.constFind(id)->terrain;
-                for (int i = int(Terrain::CustomFirst); i < int(Terrain::Count); ++i) {
+                for (int i = int(Terrain::CustomFirst); i < int(Terrain::CustomEnd); ++i) {
                     const auto slot = Terrain(i);
                     if (javaTerrainName(slot) == terrainName && !world_.customTerrain.contains(slot)) {
                         if (auto mixed = decodeMixedMaterial(material)) { world_.customTerrain.insert(slot, std::move(*mixed)); }
@@ -856,8 +833,7 @@ static LegacyImport decode(const Surface &surface) {
                 cell.terrain = Terrain::Grass;
                 result.convertedMaterials = true;
             }
-            if (material == 6 || material == 7) { cell.water = std::min(int(cell.height) + 1, MaxY); }
-            if (material == 7 || bit(masks.lava, i)) { cell.layers |= quint8(Layer::Lava); }
+            if (bit(masks.lava, i)) { cell.layers |= quint8(Layer::Lava); }
             if (bit(masks.frost, i)) { cell.layers |= quint8(Layer::Frost); }
             if (bit(masks.empty, i)) { cell.layers |= quint8(Layer::Void); }
             if (forest(masks, i)) { cell.layers |= quint8(Layer::Trees); }
@@ -871,7 +847,7 @@ static LegacyImport decode(const Surface &surface) {
             }
             else if (surface.key.id == Nether.id) { cell.biome = Biome::NetherWastes; }
             else if (surface.key.id == End.id) { cell.biome = Biome::TheEnd; }
-            else { cell.biome = cell.height < cell.water ? Biome::Ocean : Biome::Plains; }
+            else { cell.biome = cell.height < cell.water && !hasLayer(cell, Layer::Lava) ? Biome::Ocean : Biome::Plains; }
         }
     }
     if (!world.combinedLayers.isEmpty()) {
@@ -1057,7 +1033,7 @@ void writeLegacyCopy(QByteArrayView source, const Project &project, const QStrin
     bool converted = false;
     const auto initialMaterials = customTerrain(*root, converted);
     std::vector<JavaCustomTerrainEdit> materialEdits;
-    for (int i = int(Terrain::CustomFirst); i < int(Terrain::Count); ++i) {
+    for (int i = int(Terrain::CustomFirst); i < int(Terrain::CustomEnd); ++i) {
         const auto slot = Terrain(i);
         const auto before = initialMaterials.constFind(slot);
         const auto after = definitions.constFind(slot);
