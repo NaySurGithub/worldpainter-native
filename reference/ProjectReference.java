@@ -597,6 +597,22 @@ public final class ProjectReference {
                 org.pepsoft.worldpainter.platforms.JavaExportSettings.FloatMode.LEAVE_FLOATING, org.pepsoft.worldpainter.platforms.JavaExportSettings.FloatMode.DROP,
                 org.pepsoft.worldpainter.platforms.JavaExportSettings.FloatMode.DROP, true, true, true, true, true, false, false, true));
         types.put("floatModes", org.pepsoft.worldpainter.platforms.JavaExportSettings.FloatMode.values());
+        try {
+            // A Custom Objects layer with a bo2 object and one attribute of every value type the native writer uses.
+            final var bo2 = org.pepsoft.worldpainter.layers.bo2.Bo2Object.load(
+                    Path.of(System.getProperty("wp.objects", "tests/fixtures/objects")).resolve("candelabra.bo2").toFile());
+            bo2.setAttribute(org.pepsoft.worldpainter.objects.WPObject.ATTRIBUTE_FILE, new File("candelabra.bo2"));
+            bo2.setAttribute(org.pepsoft.worldpainter.objects.WPObject.ATTRIBUTE_FREQUENCY, 50);
+            bo2.setAttribute(org.pepsoft.worldpainter.objects.WPObject.ATTRIBUTE_RANDOM_ROTATION, false);
+            bo2.setAttribute(org.pepsoft.worldpainter.objects.WPObject.ATTRIBUTE_OFFSET, new javax.vecmath.Point3i(1, 2, 3));
+            bo2.setAttribute(org.pepsoft.worldpainter.objects.WPObject.ATTRIBUTE_REPLACE_WITH_AIR_MATERIAL, org.pepsoft.minecraft.Material.get(81, 0));
+            final var bo2Layer = new org.pepsoft.worldpainter.layers.Bo2Layer(
+                    new org.pepsoft.worldpainter.layers.bo2.Bo2ObjectTube("Schema objects", new java.util.ArrayList<>(List.of(bo2))),
+                    "Schema objects", java.awt.Color.GREEN);
+            types.put("bo2Layer", bo2Layer);
+        } catch (java.io.IOException e) {
+            throw new java.io.UncheckedIOException(e);
+        }
         types.put("decorationSettings", new CaveDecorationSettings());
         types.put("dripstoneSettings", new CaveDecorationSettings(false, false, false, true));
         types.put("lushCaveSettings", new CaveDecorationSettings(false, false, true, false));
@@ -869,6 +885,24 @@ public final class ProjectReference {
                     if (!layer.getFactors().get(component).equals(expected.getFactors().get(component))) { throw new IllegalStateException("Weight differs for " + component); }
                 }
                 System.out.println("Java read " + layer.getName() + " with " + layer.getLayers().size() + " components");
+            }
+            case "check-object-preset" -> {
+                // Prints what Java reads from a Custom Objects .layer preset.
+                final org.pepsoft.worldpainter.layers.Bo2Layer layer;
+                try (var in = new java.io.ObjectInputStream(new java.util.zip.GZIPInputStream(Files.newInputStream(Path.of(args[1]))))) {
+                    layer = (org.pepsoft.worldpainter.layers.Bo2Layer) in.readObject();
+                }
+                System.out.println(layer.getName() + " density " + layer.getDensity() + " grid " + layer.getGridX() + "x" + layer.getGridY()
+                        + " displacement " + layer.getRandomDisplacement());
+                final var provider = layer.getObjectProvider();
+                for (final var object : provider.getAllObjects()) {
+                    int blocks = 0;
+                    final var size = object.getDimensions();
+                    for (int x = 0; x < size.x; x++) { for (int y = 0; y < size.y; y++) { for (int z = 0; z < size.z; z++) {
+                        if (object.getMask(x, y, z)) { blocks++; }
+                    } } }
+                    System.out.println("  " + object.getName() + " " + size + " blocks " + blocks + " attributes " + new java.util.TreeMap<>(object.getAttributes()));
+                }
             }
             case "check-export-settings" -> {
                 // Prints the JavaExportSettings Java reads from a project, or null.

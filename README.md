@@ -88,7 +88,7 @@ layer. Caveats:
 
 This is a work in progress. These features are not ported yet:
 
-- creating and editing Custom Objects layers is saved in `.wpnative`; Java `.world` copies keep only the paint of Custom Objects layers that came from Java
+- Custom Objects layers made in the editor from bo3, schematic, schem or nbt files save only in `.wpnative`; bo2 layers also save to new Java projects and `.layer` presets, and edited Java copies still keep only the paint of layers that came from Java
 - floor and roof layers of Custom Cave/Tunnel layers other than Plants, Ground Cover and Custom Objects
 - removing floating leaves (a per-dimension export setting)
 - Java scripts and plugins
