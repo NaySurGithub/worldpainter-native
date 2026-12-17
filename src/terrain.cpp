@@ -1718,6 +1718,18 @@ void Document::setTreeLayerSettings(Layer layer, std::optional<TreeLayerSettings
     history_.push(new ResizeCommand(*this, std::move(next), "Edit tree layer settings"));
 }
 
+void Document::setDimensionExportSettings(std::optional<DimensionExportSettings> settings) {
+    endStroke();
+    // JavaExportSettings: removing floating leaves needs leaf distances, and fluids cannot be supported.
+    require(!settings || ((!settings->removeFloatingLeaves || settings->leafDistance) &&
+                          settings->water != DimensionExportSettings::FloatMode::Support &&
+                          settings->lava != DimensionExportSettings::FloatMode::Support), "The export settings are invalid.");
+    if (world_.exportSettings == settings) { return; }
+    auto next = world_;
+    next.exportSettings = settings;
+    history_.push(new ResizeCommand(*this, std::move(next), "Edit export settings"));
+}
+
 void Document::setAnnotationSettings(AnnotationSettings settings) {
     endStroke();
     require(settings.font.size() <= 4096 && settings.size > 0, "The annotation settings are invalid.");
@@ -3119,7 +3131,8 @@ static void writeWorld(const World &world, QIODevice &file) {
             return std::any_of(cell.forest.cbegin(), cell.forest.cend(), [](quint8 level) { return level != 0; });
         });
     // Version 29 adds Custom Cave/Tunnel layers; from 28 on, cells carry the tree layer intensities.
-    const bool forests = treeData || !world.tunnelLayers.isEmpty();
+    // Version 30 adds the dimension's export settings.
+    const bool forests = treeData || !world.tunnelLayers.isEmpty() || world.exportSettings.has_value();
     const bool annotations = forests || extended || !world.objectLayers.isEmpty() || !world.plantLayers.isEmpty() || !world.combinedLayers.isEmpty() || cavePatches || world.annotationSettings || std::any_of(world.cells.cbegin(), world.cells.cend(), [](const auto &cell) {
         return cell.annotation != 0;
     });
@@ -3150,7 +3163,7 @@ static void writeWorld(const World &world, QIODevice &file) {
     // Store bounded byte lengths so file input never allocates through QDataStream's container deserializers.
     const quint8 anchors = world.surfaceSettings ?
         quint8(world.surfaceSettings->topLayersFollowTerrain) | (quint8(world.surfaceSettings->subsurfaceLayersFollowTerrain) << 1) : 0;
-    const quint16 version = !world.tunnelLayers.isEmpty() ? 29 : forests ? 28 : !world.objectLayers.isEmpty() ? 27 : extended ? 26 : !world.plantLayers.isEmpty() ? 25 : !world.combinedLayers.isEmpty() ? 24 : lushPatches ? 23 : cavePatches ? 22 : annotations ? 21 : !world.undergroundPockets.isEmpty() ? 20 : !world.groundCover.isEmpty() ? 19
+    const quint16 version = world.exportSettings ? 30 : !world.tunnelLayers.isEmpty() ? 29 : forests ? 28 : !world.objectLayers.isEmpty() ? 27 : extended ? 26 : !world.plantLayers.isEmpty() ? 25 : !world.combinedLayers.isEmpty() ? 24 : lushPatches ? 23 : cavePatches ? 22 : annotations ? 21 : !world.undergroundPockets.isEmpty() ? 20 : !world.groundCover.isEmpty() ? 19
         : !world.customTerrain.isEmpty() || anchors ? 18 : world.tileFactory ? 17 : 16;
     stream << version << world.seed << qint16(world.seaLevel) << world.bounds << world.spawn << quint16(title.size());
     require(stream.writeRawData(title.constData(), title.size()) == title.size(), file.errorString());
@@ -3281,6 +3294,13 @@ static void writeWorld(const World &world, QIODevice &file) {
         stream << quint32(tunnels.size());
         require(stream.writeRawData(tunnels.constData(), tunnels.size()) == tunnels.size(), "Could not write the Custom Cave/Tunnel layers.");
     }
+    if (version >= 30) {
+        const auto &e = *world.exportSettings;
+        stream << quint8(e.water) << quint8(e.lava) << quint8(e.sand) << quint8(e.gravel) << quint8(e.cement)
+               << quint16((e.flowWater ? 1 : 0) | (e.flowLava ? 2 : 0) | (e.skyLight ? 4 : 0) | (e.blockLight ? 8 : 0) |
+                          (e.leafDistance ? 16 : 0) | (e.removeFloatingLeaves ? 32 : 0) | (e.persistentLeaves ? 64 : 0) |
+                          (e.removePlants ? 128 : 0));
+    }
     require(file.write(payload) == payload.size() && stream.status() == QDataStream::Ok, file.errorString());
 }
 
@@ -3293,7 +3313,7 @@ static World readWorld(QIODevice &file, qint64 length) {
     quint16 version, titleSize;
     qint16 sea;
     stream >> version >> world.seed >> sea >> world.bounds >> world.spawn >> titleSize;
-    require(stream.status() == QDataStream::Ok && version >= 1 && version <= 29, "Unsupported Native project format.");
+    require(stream.status() == QDataStream::Ok && version >= 1 && version <= 30, "Unsupported Native project format.");
     validateBounds(world.bounds);
     require(sea >= MinY && sea <= MaxY && titleSize <= 4096 && world.bounds.contains(world.spawn),
             "Invalid project metadata.");
@@ -3566,6 +3586,17 @@ static World readWorld(QIODevice &file, qint64 length) {
             require(!world.groundCover.contains(it.key()) && !world.plantLayers.contains(it.key()) && !world.objectLayers.contains(it.key()) &&
                     !world.undergroundPockets.contains(it.key()) && !world.combinedLayers.contains(it.key()), "Invalid Custom Cave/Tunnel layer identity.");
         }
+    }
+    if (version >= 30) {
+        quint8 water, lava, sand, gravel, cement;
+        quint16 flags;
+        stream >> water >> lava >> sand >> gravel >> cement >> flags;
+        require(stream.status() == QDataStream::Ok && water <= 2 && lava <= 2 && sand <= 2 && gravel <= 2 && cement <= 2 && flags < 256,
+                "Invalid export settings.");
+        using FloatMode = DimensionExportSettings::FloatMode;
+        world.exportSettings = DimensionExportSettings{FloatMode(water), FloatMode(lava), FloatMode(sand), FloatMode(gravel), FloatMode(cement),
+            bool(flags & 1), bool(flags & 2), bool(flags & 4), bool(flags & 8), bool(flags & 16), bool(flags & 32), bool(flags & 64),
+            bool(flags & 128)};
     }
     const int cellBytes = version == 1 ? FirstCellBytes : version == 2 ? SecondCellBytes : version < 5 ? ResourceCellBytes
         : version >= 28 ? ForestCellBytes : version >= 21 ? AnnotatedCellBytes : CellBytes;

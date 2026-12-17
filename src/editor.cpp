@@ -681,6 +681,7 @@ void Editor::buildMenus() {
     edit->addAction("Underground Pockets…", this, &Editor::manageUndergroundPockets)->setObjectName("UndergroundPocketsAction");
     edit->addAction("Combined Layers…", this, &Editor::manageCombinedLayers)->setObjectName("CombinedLayersAction");
     edit->addAction("Tree layers…", this, &Editor::manageTreeLayers)->setObjectName("TreeLayersAction");
+    edit->addAction("Dimension export settings…", this, &Editor::editDimensionExportSettings)->setObjectName("DimensionExportSettingsAction");
     edit->addAction("Custom annotations…", this, &Editor::manageAnnotationLayers)->setObjectName("CustomAnnotationsAction");
     edit->addAction("Rotate dimension…", this, [this] { transformDimension(true); })->setObjectName("RotateDimensionAction");
     edit->addAction("Shift dimension…", this, [this] { transformDimension(false); })->setObjectName("ShiftDimensionAction");
@@ -2555,6 +2556,53 @@ void Editor::exportMinecraftArea(std::optional<QRect> selectedTiles) {
         exportAnvil(project, path, options, progress);
         return Result{std::nullopt, QStringLiteral("Minecraft save exported to\n%1").arg(path), true};
     });
+}
+
+// WorldPainter's per-dimension export settings (the Export tab of the dimension properties).
+void Editor::editDimensionExportSettings() {
+    if (busy_) { return; }
+    using FloatMode = DimensionExportSettings::FloatMode;
+    const auto current = document_.world().exportSettings.value_or(DimensionExportSettings{});
+    QDialog dialog(this);
+    auto *layout = form(dialog, "Dimension export settings");
+    const auto floatChoice = [&](FloatMode value, bool support) {
+        auto *box = new QComboBox(&dialog);
+        box->addItem("Drop", int(FloatMode::Drop));
+        if (support) { box->addItem("Support", int(FloatMode::Support)); }
+        box->addItem("Leave floating", int(FloatMode::LeaveFloating));
+        box->setCurrentIndex(std::max(0, box->findData(int(value))));
+        return box;
+    };
+    auto *sand = floatChoice(current.sand, true), *gravel = floatChoice(current.gravel, true), *cement = floatChoice(current.cement, true);
+    auto *water = floatChoice(current.water, false), *lava = floatChoice(current.lava, false);
+    const auto check = [&](const char *label, bool value) {
+        auto *box = new QCheckBox(label, &dialog);
+        box->setChecked(value);
+        return box;
+    };
+    auto *flowWater = check("Let water flow", current.flowWater), *flowLava = check("Let lava flow", current.flowLava);
+    auto *sky = check("Calculate sky light", current.skyLight), *block = check("Calculate block light", current.blockLight);
+    auto *leaves = check("Calculate leaf distances", current.leafDistance);
+    auto *floating = check("Remove floating leaves", current.removeFloatingLeaves);
+    auto *persistent = check("Make all leaves persistent", current.persistentLeaves);
+    auto *plants = check("Remove plants on blocks that can't hold them", current.removePlants);
+    floating->setEnabled(leaves->isChecked());
+    connect(leaves, &QCheckBox::toggled, floating, [floating](bool on) { floating->setEnabled(on); if (!on) { floating->setChecked(false); } });
+    layout->addRow("Floating sand", sand);
+    layout->addRow("Floating gravel", gravel);
+    layout->addRow("Floating concrete powder", cement);
+    layout->addRow("Floating water", water);
+    layout->addRow("Floating lava", lava);
+    for (auto *box : {flowWater, flowLava, sky, block, leaves, floating, persistent, plants}) { layout->addRow(box); }
+    if (!accept(dialog, layout, "Apply")) { return; }
+    const auto mode = [](QComboBox *box) { return FloatMode(box->currentData().toInt()); };
+    const DimensionExportSettings chosen{mode(water), mode(lava), mode(sand), mode(gravel), mode(cement), flowWater->isChecked(),
+        flowLava->isChecked(), sky->isChecked(), block->isChecked(), leaves->isChecked(), floating->isChecked(), persistent->isChecked(),
+        plants->isChecked()};
+    try {
+        document_.setDimensionExportSettings(chosen == DimensionExportSettings{} && !document_.world().exportSettings
+                                                 ? std::nullopt : std::optional(chosen));
+    } catch (const std::exception &error) { showError(QString::fromUtf8(error.what())); }
 }
 
 void Editor::mergeMinecraft() {

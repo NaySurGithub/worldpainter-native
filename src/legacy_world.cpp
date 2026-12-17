@@ -891,6 +891,35 @@ static LegacyImport decode(const Surface &surface) {
     if (const auto *name = surface.root->get("name")) { world.name = name->text; }
     world.seed = surface.dimension->number("minecraftSeed", surface.dimension->number("seed"));
     world.surfaceSettings = surfaceSettings(*surface.dimension);
+    if (const auto *exportSettings = surface.dimension->get("exportSettings");
+        exportSettings && exportSettings->is("org.pepsoft.worldpainter.platforms.JavaExportSettings")) {
+        using FloatMode = DimensionExportSettings::FloatMode;
+        DimensionExportSettings settings;
+        const auto mode = [&](const char *name, FloatMode fallback) {
+            const auto *value = exportSettings->get(name);
+            if (!value) { return fallback; }
+            if (value->text == "DROP") { return FloatMode::Drop; }
+            if (value->text == "SUPPORT") { return FloatMode::Support; }
+            if (value->text == "LEAVE_FLOATING") { return FloatMode::LeaveFloating; }
+            return fallback;
+        };
+        settings.water = mode("waterMode", settings.water);
+        settings.lava = mode("lavaMode", settings.lava);
+        settings.sand = mode("sandMode", settings.sand);
+        settings.gravel = mode("gravelMode", settings.gravel);
+        settings.cement = mode("cementMode", settings.cement);
+        settings.flowWater = exportSettings->number("flowWater", 1);
+        settings.flowLava = exportSettings->number("flowLava", 1);
+        // JavaExportSettings.readObject: version 0 settings calculate light and leaf distances.
+        const bool current = exportSettings->number("version") >= 1;
+        settings.skyLight = !current || exportSettings->number("calculateSkyLight", 1);
+        settings.blockLight = !current || exportSettings->number("calculateBlockLight", 1);
+        settings.leafDistance = !current || exportSettings->number("calculateLeafDistance", 1);
+        settings.removeFloatingLeaves = exportSettings->number("removeFloatingLeaves");
+        settings.persistentLeaves = exportSettings->number("makeAllLeavesPersistent");
+        settings.removePlants = !exportSettings->number("leavePlants");
+        world.exportSettings = settings;
+    }
     world.customTerrain = customTerrain(*surface.root, result.convertedMaterials);
     world.cavernSettings = caveLayerSettings(*surface.dimension, Layer::Caverns);
     world.chasmSettings = caveLayerSettings(*surface.dimension, Layer::Chasms);
@@ -1492,6 +1521,7 @@ void writeLegacyCopy(QByteArrayView source, const Project &project, const QStrin
     std::vector<std::tuple<DimensionKey, const SurfaceSettings *, bool>> layerEdits;
     std::vector<std::pair<DimensionKey, const std::optional<AnnotationSettings> *>> annotationEdits;
     std::vector<std::pair<DimensionKey, const std::array<std::optional<TreeLayerSettings>, 4> *>> treeEdits;
+    std::vector<std::pair<DimensionKey, const std::optional<DimensionExportSettings> *>> exportSettingsEdits;
     std::vector<std::tuple<DimensionKey, Layer, const CaveLayerSettings *, std::array<bool, 2>>> caveEdits;
     std::vector<std::tuple<DimensionKey, const World *, QString, JavaLayerDefinition>> customLayerEdits;
     std::vector<std::tuple<DimensionKey, const World *, QMap<QString, std::optional<CombinedLayer>>>> combinedLayerEdits;
@@ -1544,6 +1574,10 @@ void writeLegacyCopy(QByteArrayView source, const Project &project, const QStrin
         }
         if (world.treeSettings != initial.treeSettings) {
             treeEdits.emplace_back(key, &world.treeSettings);
+            altered = true;
+        }
+        if (world.exportSettings != initial.exportSettings) {
+            exportSettingsEdits.emplace_back(key, &world.exportSettings);
             altered = true;
         }
         auto unchangedSettings = world.surfaceSettings;
@@ -1873,7 +1907,7 @@ void writeLegacyCopy(QByteArrayView source, const Project &project, const QStrin
         if (removedTiles || !addedTiles.empty()) { deferredMaps.push_back({key, &world, std::move(addedTiles)}); }
     }
     if (!deferred.empty() || !deferredMaps.empty() || !newDimensions.empty() || !materialEdits.empty() ||
-        !layerEdits.empty() || !customLayerEdits.empty() || !combinedLayerEdits.empty() || !annotationEdits.empty() || !caveEdits.empty() || !treeEdits.empty() ||
+        !layerEdits.empty() || !customLayerEdits.empty() || !combinedLayerEdits.empty() || !annotationEdits.empty() || !caveEdits.empty() || !treeEdits.empty() || !exportSettingsEdits.empty() ||
         optionsChanged) {
         auto graph = java::read(std::move(data));
         const auto *structuralRoot = findWorld(graph);
@@ -1910,13 +1944,15 @@ void writeLegacyCopy(QByteArrayView source, const Project &project, const QStrin
         for (const auto &[key, settings] : annotationEdits) { annotations.push_back({structuralDimensions.value(key), settings}); }
         std::vector<JavaTreeSettingsEdit> trees;
         for (const auto &[key, settings] : treeEdits) { trees.push_back({structuralDimensions.value(key), settings}); }
+        std::vector<JavaExportSettingsEdit> exportSettings;
+        for (const auto &[key, settings] : exportSettingsEdits) { exportSettings.push_back({structuralDimensions.value(key), settings}); }
         std::vector<JavaCavePatchEdit> cavePatches;
         for (const auto &[key, layer, settings, changes] : caveEdits) {
             cavePatches.push_back({structuralDimensions.value(key), layer, settings, changes});
         }
         patchJavaProject(graph, *structuralRoot, std::move(updates), tileMaps, newDimensions, materialEdits, terrainLayers, customLayers, combinedLayers,
                          annotations, cavePatches, trees,
-                         dataPacksChanged ? std::optional(project.options.dataPacks) : std::nullopt);
+                         dataPacksChanged ? std::optional(project.options.dataPacks) : std::nullopt, exportSettings);
         data = java::write(graph);
     }
     const auto compressed = altered ? nbt::zip(data, true) : QByteArray{};

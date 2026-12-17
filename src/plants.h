@@ -82,7 +82,10 @@ void applyIncidentalPlant(const PlantLayer &layer, qint32 layerHash, ObjectWorld
 
 // The plant rules of WorldPainter's post processors (Java1_15PostProcessor for name based formats, Java1_2PostProcessor
 // for Minecraft 1.12): remove plants left on blocks that cannot support them, over the columns x1..x2, y1..y2.
+// The dimension's export settings choose what happens to floating sand, gravel, concrete powder, water and lava, and
+// whether plants are checked at all (removePlants).
 void removeUnsupportedPlants(ObjectWorld &world, int x1, int x2, int y1, int y2,
-                             int minZ = std::numeric_limits<int>::min(), int maxZ = std::numeric_limits<int>::max());
+                             int minZ = std::numeric_limits<int>::min(), int maxZ = std::numeric_limits<int>::max(),
+                             const DimensionExportSettings &settings = {});
 
 } // namespace wp

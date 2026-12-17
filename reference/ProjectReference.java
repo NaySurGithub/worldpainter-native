@@ -592,6 +592,11 @@ public final class ProjectReference {
         types.put("customAnnotationLayer", new org.pepsoft.worldpainter.layers.CustomAnnotationLayer("Schema annotation", "", java.awt.Color.YELLOW));
         types.put("treeLayerSettings", new org.pepsoft.worldpainter.layers.exporters.TreesExporter.TreeLayerSettings<>(DeciduousForest.INSTANCE));
         types.put("annotationSettings", new AnnotationsSettings());
+        types.put("javaExportSettings", new org.pepsoft.worldpainter.platforms.JavaExportSettings(
+                org.pepsoft.worldpainter.platforms.JavaExportSettings.FloatMode.DROP, org.pepsoft.worldpainter.platforms.JavaExportSettings.FloatMode.SUPPORT,
+                org.pepsoft.worldpainter.platforms.JavaExportSettings.FloatMode.LEAVE_FLOATING, org.pepsoft.worldpainter.platforms.JavaExportSettings.FloatMode.DROP,
+                org.pepsoft.worldpainter.platforms.JavaExportSettings.FloatMode.DROP, true, true, true, true, true, false, false, true));
+        types.put("floatModes", org.pepsoft.worldpainter.platforms.JavaExportSettings.FloatMode.values());
         types.put("decorationSettings", new CaveDecorationSettings());
         types.put("dripstoneSettings", new CaveDecorationSettings(false, false, false, true));
         types.put("lushCaveSettings", new CaveDecorationSettings(false, false, true, false));
@@ -864,6 +869,18 @@ public final class ProjectReference {
                     if (!layer.getFactors().get(component).equals(expected.getFactors().get(component))) { throw new IllegalStateException("Weight differs for " + component); }
                 }
                 System.out.println("Java read " + layer.getName() + " with " + layer.getLayers().size() + " components");
+            }
+            case "check-export-settings" -> {
+                // Prints the JavaExportSettings Java reads from a project, or null.
+                final var settings = load(args[1]).getDimension(Dimension.Anchor.NORMAL_DETAIL).getExportSettings();
+                if (settings instanceof org.pepsoft.worldpainter.platforms.JavaExportSettings java) {
+                    System.out.println(java.getWaterMode() + " " + java.getLavaMode() + " " + java.getSandMode() + " " + java.getGravelMode() + " "
+                            + java.getCementMode() + " " + java.isFlowWater() + " " + java.isFlowLava() + " " + java.isCalculateSkyLight() + " "
+                            + java.isCalculateBlockLight() + " " + java.isCalculateLeafDistance() + " " + java.isRemoveFloatingLeaves() + " "
+                            + java.isMakeAllLeavesPersistent() + " " + java.isRemovePlants());
+                } else {
+                    System.out.println(settings);
+                }
             }
             case "apply-combined" -> {
                 final var world = load(args[1]);

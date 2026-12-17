@@ -143,7 +143,7 @@ public final class ExportReference {
         }
     }
     public static void main(String[] args) throws Exception {
-        final var platform = switch (args[0]) {
+        final var platform = args[0].startsWith("controlledExportSettings") ? (args[0].endsWith("12") ? DefaultPlugin.JAVA_ANVIL : DefaultPlugin.JAVA_ANVIL_1_21_11) : switch (args[0]) {
             case "controlled26" -> DefaultPlugin.JAVA_ANVIL_26_1;
             case "controlledRegion", "controlledLegacyLightsRegion" -> DefaultPlugin.JAVA_MCREGION;
             case "controlled12", "controlledLegacyLights12" -> DefaultPlugin.JAVA_ANVIL;
@@ -216,8 +216,11 @@ public final class ExportReference {
             fluidRandom.setAccessible(true);
             ((java.util.Random) fluidRandom.get(null)).setSeed(FIXED_TIME);
             final var folder = Files.createDirectories(Path.of(args[2])).toFile();
-            new JavaWorldExporter(world, new WorldExportSettings(null, null, Set.of(WorldExportSettings.Step.CAVES,
-                    WorldExportSettings.Step.LIGHTING, WorldExportSettings.Step.LEAVES, WorldExportSettings.Step.RESOURCES)))
+            // An optional "lit" argument keeps the lighting step.
+            final var copySkip = new java.util.HashSet<>(Set.of(WorldExportSettings.Step.CAVES,
+                    WorldExportSettings.Step.LIGHTING, WorldExportSettings.Step.LEAVES, WorldExportSettings.Step.RESOURCES));
+            if (args.length > 3 && args[3].equals("lit")) { copySkip.remove(WorldExportSettings.Step.LIGHTING); }
+            new JavaWorldExporter(world, new WorldExportSettings(null, null, copySkip))
                     .export(folder, world.getName(), null, null);
             normalizeClock(folder.toPath().resolve(world.getName()));
             return;
@@ -290,7 +293,7 @@ public final class ExportReference {
         final boolean legacyLights = args[0].startsWith("controlledLegacyLights");
         final boolean materialLights = args[0].equals("controlledMaterialLights");
         final boolean lightLushCaves = args[0].equals("controlledLushLit");
-        final boolean lighting = wetDecorations || legacyLights || materialLights || lightLushCaves || args[0].equals("controlledLights") || args[0].equals("controlledLightsCave");
+        final boolean lighting = args[0].startsWith("controlledExportSettingsD") || args[0].startsWith("controlledExportSettingsE") || wetDecorations || legacyLights || materialLights || lightLushCaves || args[0].equals("controlledLights") || args[0].equals("controlledLightsCave");
         final boolean lightCave = args[0].equals("controlledLightsCave");
         final File folder = Files.createDirectories(Path.of(args[1])).toFile();
         final boolean legacy = platform == DefaultPlugin.JAVA_MCREGION || platform == DefaultPlugin.JAVA_ANVIL
@@ -824,6 +827,52 @@ public final class ExportReference {
                 }
             }
         }
+        if (args[0].startsWith("controlledExportSettings")) {
+            // Floating sand, gravel, concrete powder, water and lava, unsupported plants and leaves from a floating object,
+            // over a lake and dry land, with the dimension's JavaExportSettings chosen by the variant letter.
+            surface.setLayerSettings(Resources.INSTANCE, null);
+            world.setCreateGoodiesChest(false);
+            final var objects = Path.of(System.getProperty("wp.objects", "tests/fixtures/objects"));
+            final var floater = org.pepsoft.worldpainter.layers.bo2.Bo2Object.load(objects.resolve("floater.bo2").toFile());
+            floater.setAttribute(org.pepsoft.worldpainter.objects.WPObject.ATTRIBUTE_FILE, null);
+            floater.setAttribute(org.pepsoft.worldpainter.objects.WPObject.ATTRIBUTE_HEIGHT_MODE, org.pepsoft.worldpainter.objects.WPObject.HEIGHT_MODE_FIXED);
+            floater.setAttribute(org.pepsoft.worldpainter.objects.WPObject.ATTRIBUTE_VERTICAL_OFFSET, 75);
+            floater.setAttribute(org.pepsoft.worldpainter.objects.WPObject.ATTRIBUTE_NEEDS_FOUNDATION, false);
+            floater.setAttribute(org.pepsoft.worldpainter.objects.WPObject.ATTRIBUTE_RANDOM_ROTATION, false);
+            final var layer = new org.pepsoft.worldpainter.layers.Bo2Layer(
+                    new org.pepsoft.worldpainter.layers.bo2.Bo2ObjectTube("Floaters", new java.util.ArrayList<>(List.of(floater))),
+                    "Floating test objects", Color.ORANGE);
+            final var id = org.pepsoft.worldpainter.layers.Layer.class.getDeclaredField("id");
+            id.setAccessible(true);
+            id.set(layer, "Reference export settings floaters");
+            layer.setDensity(12);
+            layer.setGridX(16);
+            layer.setGridY(16);
+            surface.setCustomLayers(new java.util.ArrayList<>(List.of(layer)));
+            for (int z = 0; z < 128; z++) {
+                for (int x = 0; x < 128; x++) {
+                    final boolean wet = x >= 64;
+                    tile.setTerrain(x, z, wet ? Terrain.SAND : Terrain.GRASS);
+                    tile.setHeight(x, z, wet ? 54 : 60 + (x + z) % 3);
+                    tile.setWaterLevel(x, z, wet ? 58 : minHeight);
+                    if (x >= 8 && x < 120 && z >= 8 && z < 120) { tile.setLayerValue(layer, x, z, 15); }
+                }
+            }
+            final String variant = args[0].substring("controlledExportSettings".length(), "controlledExportSettings".length() + 1);
+            final var D = org.pepsoft.worldpainter.platforms.JavaExportSettings.FloatMode.DROP;
+            final var S = org.pepsoft.worldpainter.platforms.JavaExportSettings.FloatMode.SUPPORT;
+            final var L = org.pepsoft.worldpainter.platforms.JavaExportSettings.FloatMode.LEAVE_FLOATING;
+            surface.setExportSettings(switch (variant) {
+                // waterMode, lavaMode, sandMode, gravelMode, cementMode, flowWater, flowLava, sky, block, leafDistance,
+                // removeFloatingLeaves, makeAllLeavesPersistent, removePlants
+                case "A" -> new org.pepsoft.worldpainter.platforms.JavaExportSettings();
+                case "B" -> new org.pepsoft.worldpainter.platforms.JavaExportSettings(L, L, D, D, D, false, true, true, true, true, false, true, false);
+                case "C" -> new org.pepsoft.worldpainter.platforms.JavaExportSettings(D, D, S, S, S, true, false, true, true, true, false, false, true);
+                case "D" -> new org.pepsoft.worldpainter.platforms.JavaExportSettings(D, D, L, L, L, true, true, false, true, true, false, false, true);
+                case "E" -> new org.pepsoft.worldpainter.platforms.JavaExportSettings(D, D, L, L, L, true, true, true, false, false, false, false, true);
+                default -> throw new IllegalArgumentException(variant);
+            });
+        }
         if (args[0].startsWith("controlledLevel")) {
             // The World2 export options that end up in level.dat: game type, difficulty, cheats, structures and the
             // world border.
@@ -1145,7 +1194,7 @@ public final class ExportReference {
         if (cavern || chasm || tunnels || lightCave) { skip.remove(WorldExportSettings.Step.CAVES); }
         if (lighting) { skip.remove(WorldExportSettings.Step.LIGHTING); }
         if (lightCave || args[0].startsWith("controlledPlants") || args[0].startsWith("controlledSurface") || args[0].startsWith("controlledTrees") ||
-                args[0].startsWith("controlledTerrains")) {
+                args[0].startsWith("controlledTerrains") || args[0].startsWith("controlledExportSettings")) {
             for (final Class<?> chunkClass : java.util.List.<Class<?>>of(MC118AnvilChunk.class, org.pepsoft.minecraft.MC115AnvilChunk.class)) {
                 final var fluidRandom = chunkClass.getDeclaredField("RANDOM");
                 fluidRandom.setAccessible(true);

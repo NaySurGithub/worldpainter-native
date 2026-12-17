@@ -528,6 +528,34 @@ void dropFluid(ObjectWorld &world, int x, int y, int z, bool lava) {
     }
 }
 
+// PostProcessor.dropBlock: the block falls onto the first solid floor below it, crushing insubstantial blocks on the
+// way, or disappears into the void.
+void dropBlock(ObjectWorld &world, int x, int y, int z) {
+    const int minZ = world.minHeight();
+    int floor = z - 1;
+    for (; floor > minZ; --floor) {
+        const auto &material = world.blockAt(x, y, floor);
+        if (material.info.insubstantial) {
+            world.setBlock(x, y, floor, TerrainMaterial{"minecraft:air", {}, 0, 0});
+        } else if (!material.named(u"minecraft:air") && !material.named(u"minecraft:water") && !material.named(u"minecraft:lava")) {
+            break;
+        }
+    }
+    if (floor < minZ) {
+        world.setBlock(x, y, z, TerrainMaterial{"minecraft:air", {}, 0, 0});
+    } else if (floor < z - 1) {
+        const auto block = world.blockAt(x, y, z).material;
+        world.setBlock(x, y, z, TerrainMaterial{"minecraft:air", {}, 0, 0});
+        world.setBlock(x, y, floor + 1, block);
+    }
+}
+
+[[noreturn]] void unsupportedFluidMode(bool lava) {
+    // Java1_15PostProcessor and Java1_2PostProcessor throw for these modes.
+    throw std::runtime_error(lava ? "WorldPainter cannot support floating lava; choose Drop or Leave floating."
+                                  : "WorldPainter cannot support floating water; choose Drop or Leave floating.");
+}
+
 bool floatingFire(ObjectWorld &world, int x, int y, int z, const ObjectBlock &below, const ObjectBlock &above) {
     return below.empty && above.empty && world.blockAt(x - 1, y, z).empty && world.blockAt(x + 1, y, z).empty &&
            world.blockAt(x, y - 1, z).empty && world.blockAt(x, y + 1, z).empty;
@@ -535,8 +563,21 @@ bool floatingFire(ObjectWorld &world, int x, int y, int z, const ObjectBlock &be
 
 } // namespace
 
-void removeUnsupportedPlants(ObjectWorld &world, int x1, int x2, int y1, int y2, int minZ, int maxZ) {
+void removeUnsupportedPlants(ObjectWorld &world, int x1, int x2, int y1, int y2, int minZ, int maxZ,
+                             const DimensionExportSettings &settings) {
+    using FloatMode = DimensionExportSettings::FloatMode;
     const bool modern = world.nameBased();
+    // Floating sand, gravel or concrete powder (Java's switch on the block); returns the block left in its place.
+    const auto floating = [&](int x, int y, int z, FloatMode mode, const TerrainMaterial &support) -> std::optional<TerrainMaterial> {
+        switch (mode) {
+        case FloatMode::Drop: dropBlock(world, x, y, z); return TerrainMaterial{"minecraft:air", {}, 0, 0};
+        case FloatMode::Support: world.setBlock(x, y, z, support); return support;
+        case FloatMode::LeaveFloating: return std::nullopt;
+        }
+        return std::nullopt;
+    };
+    static const TerrainMaterial stone{"minecraft:stone", {}, 1, 0}, sandstone{"minecraft:sandstone", {}, 24, 0},
+        redSandstone{"minecraft:red_sandstone", {}, 179, 0};
     const int worldMin = world.minHeight(), worldMax = world.maxHeight() - 1;
     const int bottom = std::max(minZ, worldMin);
     for (int x = x1; x <= x2; ++x) {
@@ -586,8 +627,21 @@ void removeUnsupportedPlants(ObjectWorld &world, int x1, int x2, int y1, int y2,
                         world.setBlock(x, y, z - 1, netherrack);
                         replaceBelow(describeBlock(netherrack));
                     }
-                    if ((*materialPointer).named(u"minecraft:lava") && below.info.veryInsubstantial && !below.named(u"minecraft:lava")) {
-                        dropFluid(world, x, y, z, true);
+                    const auto &current = *materialPointer;
+                    const bool sand = current.named(u"minecraft:sand") || current.named(u"minecraft:red_sand");
+                    const bool powder = current.material.id.endsWith(QLatin1String("_concrete_powder")) && current.material.id.startsWith(QLatin1String("minecraft:"));
+                    if (sand || current.named(u"minecraft:gravel") || powder) {
+                        if (below.info.veryInsubstantial) {
+                            const auto mode = sand ? settings.sand : powder ? settings.cement : settings.gravel;
+                            // Java compares with the plain RED_SAND material.
+                            const bool red = current.named(u"minecraft:red_sand") && current.material.properties.isEmpty();
+                            if (auto replaced = floating(x, y, z, mode, sand ? (red ? redSandstone : sandstone) : stone)) {
+                                materialPointer = replaceMaterial(describeBlock(*replaced));
+                            }
+                        }
+                    } else if (current.named(u"minecraft:lava") && below.info.veryInsubstantial && !below.named(u"minecraft:lava")) {
+                        if (settings.lava == FloatMode::Drop) { dropFluid(world, x, y, z, true); }
+                        else if (settings.lava == FloatMode::Support) { unsupportedFluidMode(true); }
                     } else if ((*materialPointer).named(u"minecraft:snow") &&
                                ((below.named(u"minecraft:ice") && below.material.properties.isEmpty()) || below.named(u"minecraft:snow") ||
                                 below.empty || below.named(u"minecraft:packed_ice"))) {
@@ -597,29 +651,37 @@ void removeUnsupportedPlants(ObjectWorld &world, int x1, int x2, int y1, int y2,
                     }
                 } else {
                     const int type = (*materialPointer).material.blockType, under = below.material.blockType;
-                    if ((type == 8 || type == 9) && under != 8 && under != 9 && below.info.veryInsubstantial) {
-                        dropFluid(world, x, y, z, false);
+                    if (type == 12 || type == 13 || type == 252) {
+                        if (below.info.veryInsubstantial) {
+                            const auto mode = type == 12 ? settings.sand : type == 13 ? settings.gravel : settings.cement;
+                            const auto support = type == 12 ? ((*materialPointer).material.blockData == 1 ? redSandstone : sandstone) : stone;
+                            if (auto replaced = floating(x, y, z, mode, support)) { materialPointer = replaceMaterial(describeBlock(*replaced)); }
+                        }
+                    } else if ((type == 8 || type == 9) && under != 8 && under != 9 && below.info.veryInsubstantial) {
+                        if (settings.water == FloatMode::Drop) { dropFluid(world, x, y, z, false); }
+                        else if (settings.water == FloatMode::Support) { unsupportedFluidMode(false); }
                     } else if ((type == 10 || type == 11) && under != 10 && under != 11 && below.info.veryInsubstantial) {
-                        dropFluid(world, x, y, z, true);
+                        if (settings.lava == FloatMode::Drop) { dropFluid(world, x, y, z, true); }
+                        else if (settings.lava == FloatMode::Support) { unsupportedFluidMode(true); }
                     } else if (type == 78 && (under == 79 || under == 78 || under == 0 || under == 174)) {
                         materialPointer = replaceMaterial(clearPlant(world, x, y, z, false));
                     } else if (type == 51 && floatingFire(world, x, y, z, below, above)) {
                         materialPointer = replaceMaterial(clearPlant(world, x, y, z, false));
                     }
                 }
-                if (!below.modded()) {
+                if (settings.removePlants && !below.modded()) {
                     if (modern ? !modernSupported((*materialPointer), below) : !legacySupported((*materialPointer), below)) {
                         materialPointer = replaceMaterial(clearPlant(world, x, y, z, modern));
                     }
                 }
                 // Java1_2PostProcessor: a double plant's upper half needs one below it, and its lower half an upper half above.
-                if (!modern && (*materialPointer).material.blockType == 175) {
+                if (settings.removePlants && !modern && (*materialPointer).material.blockType == 175) {
                     const bool upper = (*materialPointer).material.blockData & 8;
                     const bool paired = upper ? below.material.blockType == 175
                                               : above.material.blockType == 175 && (above.material.blockData & 8);
                     if (!paired) { materialPointer = replaceMaterial(clearPlant(world, x, y, z, false)); }
                 }
-                if (modern && (*materialPointer).info.vegetation && (*materialPointer).material.properties.contains("half")) {
+                if (settings.removePlants && modern && (*materialPointer).info.vegetation && (*materialPointer).material.properties.contains("half")) {
                     const auto half = (*materialPointer).material.properties.value("half");
                     const auto &other = half == "upper" ? below : above;
                     const bool paired = other.material.id == (*materialPointer).material.id && other.material.properties.contains("half") &&
@@ -629,7 +691,8 @@ void removeUnsupportedPlants(ObjectWorld &world, int x1, int x2, int y1, int y2,
                     if (!paired && (half == "upper" || !youngPitcher)) { materialPointer = replaceMaterial(clearPlant(world, x, y, z, true)); }
                 }
                 if (modern && (*materialPointer).containsWater && below.info.veryInsubstantial && !below.containsWater) {
-                    dropFluid(world, x, y, z, false);
+                    if (settings.water == FloatMode::Drop) { dropFluid(world, x, y, z, false); }
+                    else if (settings.water == FloatMode::Support) { unsupportedFluidMode(false); }
                 }
                 if (materialPointer == &materialStore) {
                     belowStore = std::move(materialStore);

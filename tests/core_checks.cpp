@@ -1037,14 +1037,42 @@ int main(int argc, char **argv) {
             std::cout << "level.dat matches\n";
             return 0;
         }
+        if (arguments.size() == 4 && arguments[1] == "--export-settings") {
+            // --export-settings <export-settings-B fixture> <folder>: Dimension.exportSettings through native and Java saves.
+            using FloatMode = DimensionExportSettings::FloatMode;
+            const auto imported = readLegacyWorld(arguments[2]);
+            const DimensionExportSettings expected{FloatMode::LeaveFloating, FloatMode::LeaveFloating, FloatMode::Drop, FloatMode::Drop,
+                FloatMode::Drop, false, true, true, true, true, false, true, false};
+            require(imported.world.exportSettings == expected, "The Java export settings import");
+            const QDir folder(arguments[3]);
+            require(folder.mkpath("."), "Could not create the export settings folder");
+            auto project = imported.project();
+            const auto workspace = folder.filePath("settings.wpnative");
+            writeWorkspace(project, workspace);
+            require(readWorkspace(workspace).dimensions.value(Overworld).exportSettings == expected, "Native projects keep the export settings");
+            const DimensionExportSettings edited{FloatMode::Drop, FloatMode::LeaveFloating, FloatMode::Support, FloatMode::LeaveFloating,
+                FloatMode::Support, true, false, false, true, false, false, false, true};
+            project.dimensions[Overworld].exportSettings = edited;
+            writeLegacyCopy(imported.sourceBytes, project, folder.filePath("edited.world"));
+            require(readLegacyWorld(folder.filePath("edited.world")).world.exportSettings == edited, "Edited Java copies keep the export settings");
+            writeJavaProject(project, folder.filePath("new.world"), 1700000000000LL);
+            require(readLegacyWorld(folder.filePath("new.world")).world.exportSettings == edited, "New Java projects keep the export settings");
+            project.dimensions[Overworld].exportSettings.reset();
+            writeLegacyCopy(imported.sourceBytes, project, folder.filePath("cleared.world"));
+            require(!readLegacyWorld(folder.filePath("cleared.world")).world.exportSettings, "Clearing the export settings writes null");
+            return 0;
+        }
         if ((arguments.size() == 5 || arguments.size() == 6) && arguments[1] == "--export-region") {
             // --export-region <project.world> <12111|117|115|112> <output> [Java region or SHA-256 digest]
+            // An edition ending in L also calculates light, like a Java export that keeps the lighting step.
             const auto imported = readLegacyWorld(arguments[2]);
-            const auto edition = arguments[3] == "112" ? ExportSettings::Edition::Java112 : arguments[3] == "115" ? ExportSettings::Edition::Java115
-                               : arguments[3] == "117" ? ExportSettings::Edition::Java117 : ExportSettings::Edition::Java12111;
+            const bool lit = arguments[3].endsWith('L');
+            const auto code = lit ? arguments[3].chopped(1) : arguments[3];
+            const auto edition = code == "112" ? ExportSettings::Edition::Java112 : code == "115" ? ExportSettings::Edition::Java115
+                               : code == "117" ? ExportSettings::Edition::Java117 : ExportSettings::Edition::Java12111;
             const ExportSettings options{.mode = ExportSettings::Mode::Survival, .allowCommands = false, .edition = edition,
                 .layout = ExportSettings::Layout::WorldPainter, .subsurface = ExportSettings::Subsurface::Project,
-                .scheduleFluids = true, .clockMillis = 1700000000000LL, .plantSeed = imported.world.seed};
+                .includeLighting = lit, .scheduleFluids = true, .clockMillis = 1700000000000LL, .plantSeed = imported.world.seed};
             QDir(arguments[4]).removeRecursively();
             exportAnvil(imported.project(), arguments[4], options);
             QFile region(QDir(arguments[4]).filePath("region/r.0.0.mca"));

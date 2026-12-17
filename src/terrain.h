@@ -599,6 +599,18 @@ struct TileFactorySettings {
     bool operator==(const TileFactorySettings &) const = default;
 };
 
+// WorldPainter's per-dimension JavaExportSettings: what the post processor and block properties pass do.
+struct DimensionExportSettings {
+    // JavaExportSettings.FloatMode
+    enum class FloatMode : quint8 { Drop, Support, LeaveFloating };
+    FloatMode water = FloatMode::Drop, lava = FloatMode::Drop;
+    FloatMode sand = FloatMode::LeaveFloating, gravel = FloatMode::LeaveFloating, cement = FloatMode::LeaveFloating;
+    bool flowWater = true, flowLava = true;
+    bool skyLight = true, blockLight = true, leafDistance = true;
+    bool removeFloatingLeaves = false, persistentLeaves = false, removePlants = true;
+    bool operator==(const DimensionExportSettings &) const = default;
+};
+
 struct World {
     QString name;
     qint64 seed = 0;
@@ -629,6 +641,8 @@ struct World {
     std::optional<AnnotationSettings> annotationSettings;
     // Settings of the tree layers in TreeLayers order; none means the layer's defaults.
     std::array<std::optional<TreeLayerSettings>, 4> treeSettings;
+    // Dimension.exportSettings; none means the platform defaults.
+    std::optional<DimensionExportSettings> exportSettings;
 
     qsizetype index(QPoint point) const;
     const Cell &at(QPoint point) const;
@@ -782,6 +796,8 @@ public:
     World factoryWorld(QRect bounds) const;
     // Replaces the settings of a built-in tree layer; none restores the layer's defaults.
     void setTreeLayerSettings(Layer layer, std::optional<TreeLayerSettings> settings);
+    // The active dimension's export settings (WorldPainter's Dimension.exportSettings); none means the defaults.
+    void setDimensionExportSettings(std::optional<DimensionExportSettings> settings);
     void importGroundCoverPresets(QMap<QString, GroundCoverSettings> presets);
     void importLayerPresets(QMap<QString, CustomLayerPreset> presets);
     QList<Terrain> importCustomTerrains(QVector<CustomTerrain> definitions, bool duplicateIdentities);

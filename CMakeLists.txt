@@ -206,6 +206,38 @@ if(BUILD_TESTING)
     add_test(NAME trees_export_1_12 COMMAND worldpainter_checks --export-region
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/trees-1.12.world" 112 "${CMAKE_CURRENT_BINARY_DIR}/trees-1.12"
         c917d1aa0eaa5bcb62111ec840e4ab062f9c50487fbf7e424f60539266550c2a)
+    add_test(NAME export_settings_A_12111 COMMAND worldpainter_checks --export-region
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/export-settings-A-12111.world" 12111 "${CMAKE_CURRENT_BINARY_DIR}/export-settings-A-12111"
+        5ccd2013395184fee9f15a2328976aa52f061e4f150ab6ebf13ccd9ef4dc6b77)
+    add_test(NAME export_settings_A_112 COMMAND worldpainter_checks --export-region
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/export-settings-A-112.world" 112 "${CMAKE_CURRENT_BINARY_DIR}/export-settings-A-112"
+        b37a7af709a273f01e491ad3d84f910acbe927b8365087c4a33d41a9289bc291)
+    add_test(NAME export_settings_B_12111 COMMAND worldpainter_checks --export-region
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/export-settings-B-12111.world" 12111 "${CMAKE_CURRENT_BINARY_DIR}/export-settings-B-12111"
+        abde914813996f62aad423bf5bc2262f1544d921bf11669242c9e00de6949227)
+    add_test(NAME export_settings_B_112 COMMAND worldpainter_checks --export-region
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/export-settings-B-112.world" 112 "${CMAKE_CURRENT_BINARY_DIR}/export-settings-B-112"
+        cf07beac185d1cedd6f265571f17b1a404ea0eddad95db93ec096dc99fa0df9f)
+    add_test(NAME export_settings_C_12111 COMMAND worldpainter_checks --export-region
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/export-settings-C-12111.world" 12111 "${CMAKE_CURRENT_BINARY_DIR}/export-settings-C-12111"
+        213029f55ca177cb9b2e47283eb6be7c0ad526949a3f795dd92e8b7a1cdf1b7b)
+    add_test(NAME export_settings_C_112 COMMAND worldpainter_checks --export-region
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/export-settings-C-112.world" 112 "${CMAKE_CURRENT_BINARY_DIR}/export-settings-C-112"
+        82bf081294a889e28385fd46c1cfdba57f6b2de90cd5f8668b8b1f70ea92f668)
+    add_test(NAME export_settings_D_12111 COMMAND worldpainter_checks --export-region
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/export-settings-D-12111.world" 12111L "${CMAKE_CURRENT_BINARY_DIR}/export-settings-D-12111"
+        867c75f28fd938a13d4911c357f25a895b721ffd6637ea42b9448c115d75ee48)
+    add_test(NAME export_settings_D_112 COMMAND worldpainter_checks --export-region
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/export-settings-D-112.world" 112L "${CMAKE_CURRENT_BINARY_DIR}/export-settings-D-112"
+        059baf97277c794326b78c2c137825d289dd0dcc6108820d09faad509becc446)
+    add_test(NAME export_settings_E_12111 COMMAND worldpainter_checks --export-region
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/export-settings-E-12111.world" 12111L "${CMAKE_CURRENT_BINARY_DIR}/export-settings-E-12111"
+        c0063f51804ab823c4b23b57eaa2f5390942a680027fcd1fb5c50496c14f1f63)
+    add_test(NAME export_settings_E_112 COMMAND worldpainter_checks --export-region
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/export-settings-E-112.world" 112L "${CMAKE_CURRENT_BINARY_DIR}/export-settings-E-112"
+        95d4cf59d76331a4eac882fd9654e2af3d069e3b7caa45db7ef1f328c67d5210)
+    add_test(NAME export_settings_saves COMMAND worldpainter_checks --export-settings
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/export-settings-B-12111.world" "${CMAKE_CURRENT_BINARY_DIR}/export-settings-saves")
     add_test(NAME custom_annotations COMMAND worldpainter_checks --custom-annotations
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/custom-annotations.world" "${CMAKE_CURRENT_BINARY_DIR}/custom-annotations")
     add_test(NAME dimension_scale_up COMMAND worldpainter_checks --scale

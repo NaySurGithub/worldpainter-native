@@ -1382,6 +1382,8 @@ struct RenderedChunk {
     Tag::List fluidTicks;
     int firstSection = 0;
     bool covered = false;
+    // finishGrass ran: like Java's post processor, blocks placed afterwards (falling sand or gravel) don't cover grass.
+    bool grassFinished = false;
     std::optional<Biome> undergroundBiome;
     int undergroundTop = MinY;
     // The chunk as last written to its region file, for WorldPainter's fixups, which read chunks back from disk.
@@ -1602,6 +1604,21 @@ int opacity(Block block, const BlockCatalog &catalog) {
         case Block::Barrier:
         case Block::Glass: return 0;
         default: return 15;
+    }
+}
+
+// A light channel the dimension doesn't calculate keeps the value an unlit chunk has in that format.
+void withoutSkippedLight(ChunkLight &lighting, const DimensionExportSettings &dimension, Edition edition) {
+    if (dimension.skyLight && dimension.blockLight) { return; }
+    // MC12AnvilChunk keeps its height map up to date while sky light is calculated.
+    if (!dimension.skyLight) { lighting.heights.reset(); }
+    for (auto &section : lighting.sections) {
+        if (!dimension.skyLight) {
+            section.sky = edition == Edition::Java112 ? QByteArray(2048, '\xff') : edition == Edition::McRegion ? QByteArray(2048, '\0') : QByteArray();
+        }
+        if (!dimension.blockLight) {
+            section.block = edition == Edition::Java112 || edition == Edition::McRegion ? QByteArray(2048, '\0') : QByteArray();
+        }
     }
 }
 
@@ -2341,9 +2358,10 @@ private:
 // box first pass, its propagation passes until nothing changes and its final pass.
 class FixupBlockProperties {
 public:
-    FixupBlockProperties(FixupWorld &world, BlockCatalog &catalog, int minHeight, int maxHeight, bool light, bool leaves, int waterOpacity)
-        : world_(world), catalog_(catalog), minHeight_(minHeight), maxHeight_(maxHeight), light_(light), leaves_(leaves),
-          waterOpacity_(waterOpacity) {}
+    FixupBlockProperties(FixupWorld &world, BlockCatalog &catalog, int minHeight, int maxHeight, bool skyLight, bool blockLight,
+                         bool leaves, int waterOpacity)
+        : world_(world), catalog_(catalog), minHeight_(minHeight), maxHeight_(maxHeight), light_(skyLight || blockLight),
+          sky_(skyLight), block_(blockLight), leaves_(leaves), waterOpacity_(waterOpacity) {}
 
     // Box in Minecraft coordinates, upper bounds exclusive.
     void run(int x1, int x2, int y1, int y2, int z1, int z2) {
@@ -2524,8 +2542,8 @@ private:
                                     sky = transparency == 0 && above == 15 ? 15 : std::max(above - std::max(transparency, 1), 0);
                                 }
                                 above = sky;
-                                if (sky != FixupLight::sky(*chunk, x, y, z)) { FixupLight::setSky(*chunk, x, y, z, quint8(sky)); }
-                                if (t.light != FixupLight::block(*chunk, x, y, z)) { FixupLight::setBlock(*chunk, x, y, z, quint8(t.light)); }
+                                if (sky_ && sky != FixupLight::sky(*chunk, x, y, z)) { FixupLight::setSky(*chunk, x, y, z, quint8(sky)); }
+                                if (block_ && t.light != FixupLight::block(*chunk, x, y, z)) { FixupLight::setBlock(*chunk, x, y, z, quint8(t.light)); }
                             }
                         }
                     }
@@ -2558,10 +2576,12 @@ private:
                                     changedBlock = true;
                                 }
                             }
-                            if (light_) {
+                            if (sky_) {
                                 const int currentSky = FixupLight::sky(*chunk, x, y, z);
                                 const int newSky = t.opacity == 15 ? 0 : currentSky < 15 ? calculateSky(*chunk, cx, cz, x, y, z, block) : 15;
                                 if (newSky != currentSky) { FixupLight::setSky(*chunk, x, y, z, quint8(newSky)); changedBlock = true; }
+                            }
+                            if (block_) {
                                 const int currentBlock = FixupLight::block(*chunk, x, y, z);
                                 const int newBlock = t.opacity == 15 ? (t.light > 0 ? currentBlock : 0)
                                                                      : std::max(currentBlock, calculateBlockLight(*chunk, cx, cz, x, y, z));
@@ -2585,7 +2605,7 @@ private:
     }
 
     void finalise(int y1, int y2) {
-        if (!light_) { return; }
+        if (!sky_) { return; }
         for (int cx = cx1_; cx <= cx2_; ++cx) {
             for (int cz = cz1_; cz <= cz2_; ++cz) {
                 auto *chunk = world_.editChunk(cx, cz);
@@ -2608,7 +2628,7 @@ private:
     FixupWorld &world_;
     BlockCatalog &catalog_;
     const int minHeight_, maxHeight_;
-    const bool light_, leaves_;
+    const bool light_, sky_, block_, leaves_;
     const int waterOpacity_;
     int dx1_ = 0, dx2_ = 0, dy1_ = 0, dy2_ = 0, dz1_ = 0, dz2_ = 0;
     int cx1_ = 0, cz1_ = 0, cx2_ = 0, cz2_ = 0;
@@ -2616,7 +2636,8 @@ private:
     std::vector<Traits> traits_;
 };
 
-void markFluidUpdates(FixupWorld &world, int x1, int x2, int y1, int y2, int minZ, int maxZ, JavaRandom &random) {
+void markFluidUpdates(FixupWorld &world, int x1, int x2, int y1, int y2, int minZ, int maxZ, JavaRandom &random,
+                      bool flowWater = true, bool flowLava = true) {
     const int worldMin = world.minHeight(), worldMax = world.maxHeight() - 1;
     const auto anyWater = [](const ObjectBlock &block) { return block.containsWater || block.named(u"minecraft:water"); };
     for (int x = x1; x <= x2; ++x) {
@@ -2635,10 +2656,10 @@ void markFluidUpdates(FixupWorld &world, int x1, int x2, int y1, int y2, int min
                     return (matches(north) || north.solid()) && (matches(east) || east.solid()) && (matches(south) || south.solid()) &&
                            (matches(west) || west.solid());
                 };
-                if (anyWater(material) &&
+                if (flowWater && anyWater(material) &&
                     !(anyWater(below) || (!(!below.containsWater && !below.solid()) && contained(anyWater)))) {
                     world.markForUpdate(x, y, z, false, random);
-                } else if (material.named(u"minecraft:lava") &&
+                } else if (flowLava && material.named(u"minecraft:lava") &&
                            !contained([](const ObjectBlock &block) { return block.named(u"minecraft:lava"); })) {
                     world.markForUpdate(x, y, z, true, random);
                 }
@@ -3970,7 +3991,8 @@ void tunnelFloorLayers(RenderCache &chunks, const World &world, const TunnelLaye
     });
 }
 
-void scheduleFluidUpdates(RenderCache &chunks, const QRect &target, JavaRandom &random, const BlockCatalog &catalog) {
+void scheduleFluidUpdates(RenderCache &chunks, const QRect &target, JavaRandom &random, const BlockCatalog &catalog,
+                          bool flowWater = true, bool flowLava = true) {
     // Catalogue blocks follow Java's Material rules: plants that hold water count as water, and a block is solid unless
     // it is very insubstantial. Any block named water or lava counts, whatever its level.
     const auto named = [&](Block block, QStringView name) { return block >= Block::Count && catalog.material(block).id == name; };
@@ -3998,7 +4020,7 @@ void scheduleFluidUpdates(RenderCache &chunks, const QRect &target, JavaRandom &
             for (int i = section == 0 ? ChunkColumns : 0; i < int(states.size()); ++i) {
                 const auto block = states[i];
                 const bool water = anyWater(block);
-                if (!water && !lava(block)) { continue; }
+                if (water ? !flowWater : !(flowLava && lava(block))) { continue; }
                 const int x = cx * ChunkSize + i % ChunkSize, z = cz * ChunkSize + i / ChunkSize % ChunkSize;
                 const int y = (chunk.firstSection + section) * ChunkSize + i / ChunkColumns;
                 const auto below = blockAt(chunks, x, z, y - 1);
@@ -4025,7 +4047,7 @@ void scheduleFluidUpdates(RenderCache &chunks, const QRect &target, JavaRandom &
 
 // The fluids pass of WorldPainter's Minecraft 1.12 and McRegion post processor: stationary water and lava that can flow
 // down or sideways become flowing blocks, column by column from the bottom up.
-void flowLegacyFluids(RenderCache &chunks, const QRect &target, BlockCatalog &catalog) {
+void flowLegacyFluids(RenderCache &chunks, const QRect &target, BlockCatalog &catalog, bool flowWater = true, bool flowLava = true) {
     const auto named = [&](Block block, QStringView a, QStringView b) {
         if (block < Block::Count) { return false; }
         const auto &id = catalog.material(block).id;
@@ -4069,6 +4091,7 @@ void flowLegacyFluids(RenderCache &chunks, const QRect &target, BlockCatalog &ca
                         const int stationary = stationaryType(*block);
                         if (!stationary) { continue; }
                         const bool water = stationary == 9;
+                        if (water ? !flowWater : !flowLava) { continue; }
                         const auto matches = [&](Block other) { return water ? anyWater(other) : lava(other); };
                         const auto below = blockAt(chunks, x, z, y - 1);
                         bool contained;
@@ -4088,7 +4111,8 @@ void flowLegacyFluids(RenderCache &chunks, const QRect &target, BlockCatalog &ca
 
 // Java1_2PostProcessor's fluids pass over a fixup's box (x and z horizontal, y up, all inclusive): stationary water and
 // lava that can flow down or sideways become flowing blocks.
-void flowLegacyFluidsBox(FixupWorld &target, RenderCache &chunks, int x1, int x2, int z1, int z2, int minY, int maxY, BlockCatalog &catalog) {
+void flowLegacyFluidsBox(FixupWorld &target, RenderCache &chunks, int x1, int x2, int z1, int z2, int minY, int maxY, BlockCatalog &catalog,
+                         bool flowWater = true, bool flowLava = true) {
     const auto named = [&](Block block, QStringView a, QStringView b) {
         if (block < Block::Count) { return false; }
         const auto &id = catalog.material(block).id;
@@ -4116,6 +4140,7 @@ void flowLegacyFluidsBox(FixupWorld &target, RenderCache &chunks, int x1, int x2
                         ? catalog.material(current).blockType : 0;
                 if (!stationary) { continue; }
                 const bool water = stationary == 9;
+                if (water ? !flowWater : !flowLava) { continue; }
                 const auto matches = [&](Block other) { return water ? anyWater(other) : lava(other); };
                 const auto below = at(x, z, y - 1);
                 bool contained;
@@ -4590,6 +4615,7 @@ void mergeCeiling(RenderedChunk &ground, const RenderedChunk &ceiling, const Wor
 // Covered grass becomes dirt and grass under snow becomes snowy, like WorldPainter's post-processing. Only reads and
 // writes the chunk itself, and does nothing the second time.
 void finishGrass(RenderedChunk &chunk, const BlockCatalog &catalog) {
+    if (std::exchange(chunk.grassFinished, true)) { return; }
     for (int section = 0; section < int(chunk.blocks.size()); ++section) {
         for (int i = 0; i < int(chunk.blocks[section].size()); ++i) {
             auto &block = chunk.blocks[section][i];
@@ -5805,7 +5831,18 @@ static void restoreInvertedCache(RenderCache &cache, RenderCache &flipped, Cache
 static void exportDimension(const World &world, const World *ceiling, const QMap<int, const World *> &floatingFloors,
                             const QMap<int, const World *> &caveFloors, const QDir &output,
                             DimensionKey key, bool separated, qint64 now,
-                            const ExportSettings &settings, const std::optional<QRect> &selection, const Progress &progress) {
+                            const ExportSettings &requested, const std::optional<QRect> &selection, const Progress &progress) {
+    // The dimension's JavaExportSettings narrow the world export settings: a step runs only when both ask for it.
+    auto settings = requested;
+    settings.dimension = world.exportSettings.value_or(requested.dimension);
+    settings.includeLighting = requested.includeLighting && (settings.dimension.skyLight || settings.dimension.blockLight);
+    settings.calculateLeafDistances = requested.calculateLeafDistances && settings.dimension.leafDistance;
+    settings.scheduleFluids = requested.scheduleFluids && (settings.dimension.flowWater || settings.dimension.flowLava);
+    // Skipping the leaves step makes every leaf block persistent (AbstractWorldExporter), as does the dimension setting.
+    const bool persistentLeaves = !requested.calculateLeafDistances || settings.dimension.persistentLeaves;
+    // BlockPropertiesCalculator.finalise removes them and patches the light around them; that step isn't ported.
+    require(!(settings.calculateLeafDistances && settings.edition <= Edition::Java115 && settings.dimension.removeFloatingLeaves),
+            "Removing floating leaves is not supported yet; turn it off in Edit → Dimension export settings.");
     const auto regionDirectory = regionPath(key, separated);
     require(output.mkpath(regionDirectory), "Could not create the region directory.");
     const auto selected = [&](QRect extent) { return selection ? extent.intersected(*selection) : extent; };
@@ -6313,7 +6350,8 @@ static void exportDimension(const World &world, const World *ceiling, const QMap
         JavaRandom fixupFrostRandom(now);
         std::optional<FixupBlockProperties> fixupProperties;
         if ((settings.includeLighting || leafDistances) && settings.edition != Edition::McRegion) {
-            fixupProperties.emplace(target, catalog, fixupMinHeight, fixupMaxHeight, settings.includeLighting, leafDistances,
+            fixupProperties.emplace(target, catalog, fixupMinHeight, fixupMaxHeight, settings.includeLighting && settings.dimension.skyLight,
+                                    settings.includeLighting && settings.dimension.blockLight, leafDistances,
                                     settings.edition == Edition::Java112 ? 3 : 1);
         }
         for (const auto &[region, fixups] : batches) {
@@ -6331,10 +6369,10 @@ static void exportDimension(const World &world, const World *ceiling, const QMap
                     frostColumns(target, placedIn, x1, x2, y1, y2, *placedIn.frostSettings, fixupFrostRandom);
                 }
                 const int minZ = std::max(fixup.z1() - 1, fixupMinHeight), maxZ = std::min(fixup.z2() + 1, fixupMaxHeight) - 1;
-                postProcessObjects(target, x1, x2, y1, y2, minZ, maxZ, !settings.calculateLeafDistances);
-                removeUnsupportedPlants(target, x1, x2, y1, y2, minZ, maxZ);
-                if (fluids && !legacyFlow) { markFluidUpdates(target, x1, x2, y1, y2, minZ, maxZ, fluidRandom); }
-                if (legacyFlow) { flowLegacyFluidsBox(target, retained, x1, x2, y1, y2, minZ, maxZ, catalog); }
+                postProcessObjects(target, x1, x2, y1, y2, minZ, maxZ, persistentLeaves);
+                removeUnsupportedPlants(target, x1, x2, y1, y2, minZ, maxZ, settings.dimension);
+                if (fluids && !legacyFlow) { markFluidUpdates(target, x1, x2, y1, y2, minZ, maxZ, fluidRandom, settings.dimension.flowWater, settings.dimension.flowLava); }
+                if (legacyFlow) { flowLegacyFluidsBox(target, retained, x1, x2, y1, y2, minZ, maxZ, catalog, settings.dimension.flowWater, settings.dimension.flowLava); }
                 if (fixupProperties) {
                     // Java's box: one block around the object, from four blocks below it, in Minecraft coordinates.
                     const int boxMinZ = minZ, boxMaxZ = maxZ + 1;
@@ -6455,8 +6493,9 @@ static void exportDimension(const World &world, const World *ceiling, const QMap
             auto &center = *targets[i];
             if (light) {
                 if (center.blocks.empty()) { return; }
-                const auto lighting = regionLighting ? regionLighting->forChunk(x, z)
+                auto lighting = regionLighting ? regionLighting->forChunk(x, z)
                     : LightVolume(QRect(x - 1, z - 1, 3, 3), int(center.blocks.size()), settings.edition, catalog, lookup).forChunk(x, z);
+                withoutSkippedLight(lighting, settings.dimension, settings.edition);
                 job.bytes[i] = chunkData(center, x, z, now, settings, catalog, lighting, &job.sections[i]);
                 if (objectFixups) { center.light = lighting; }
             } else {
@@ -6734,6 +6773,7 @@ static void exportDimension(const World &world, const World *ceiling, const QMap
         }
         for (auto &[position, chunk] : cache) { addFeatures(chunk, position.first, position.second); }
         phase("postprocess");
+        for (auto &[position, chunk] : cache) { if (!chunk.blocks.empty()) { finishGrass(chunk, catalog); } }
         {
             const int maxHeight = (key == Overworld || oldHeight ? lastBuildHeight(settings.edition) : 255) + 1;
             CacheObjectWorld target(cache, catalog, minY, maxHeight, settings.edition != Edition::Java112 && settings.edition != Edition::McRegion);
@@ -6741,9 +6781,10 @@ static void exportDimension(const World &world, const World *ceiling, const QMap
                 std::any_of(floorFeatures.cbegin(), floorFeatures.cend(), [](const auto &entry) {
                     return std::any_of(entry.second.layers.cbegin(), entry.second.layers.cend(), [](const FeatureLayer &layer) { return !layer.plants; }); })) {
                 postProcessObjects(target, minX * ChunkSize, maxX * ChunkSize + 15, minZ * ChunkSize, maxZ * ChunkSize + 15,
-                                   std::numeric_limits<int>::min(), std::numeric_limits<int>::max(), !settings.calculateLeafDistances);
+                                   std::numeric_limits<int>::min(), std::numeric_limits<int>::max(), persistentLeaves);
             }
-            removeUnsupportedPlants(target, minX * ChunkSize, maxX * ChunkSize + 15, minZ * ChunkSize, maxZ * ChunkSize + 15);
+            removeUnsupportedPlants(target, minX * ChunkSize, maxX * ChunkSize + 15, minZ * ChunkSize, maxZ * ChunkSize + 15,
+                                    std::numeric_limits<int>::min(), std::numeric_limits<int>::max(), settings.dimension);
         }
         // The previous region's fixups draw from the fluid random generator before this region's fluids do.
         if (previous) {
@@ -6752,8 +6793,8 @@ static void exportDimension(const World &world, const World *ceiling, const QMap
         }
         phase("fluids");
         if (lush) { validateCavePlants(cache, core, *lush, catalog); }
-        if (legacyFlow) { flowLegacyFluids(cache, QRect(QPoint(minX, minZ), QPoint(maxX, maxZ)), catalog); }
-        if (fluids) { scheduleFluidUpdates(cache, QRect(QPoint(minX, minZ), QPoint(maxX, maxZ)), fluidRandom, catalog); }
+        if (legacyFlow) { flowLegacyFluids(cache, QRect(QPoint(minX, minZ), QPoint(maxX, maxZ)), catalog, settings.dimension.flowWater, settings.dimension.flowLava); }
+        if (fluids) { scheduleFluidUpdates(cache, QRect(QPoint(minX, minZ), QPoint(maxX, maxZ)), fluidRandom, catalog, settings.dimension.flowWater, settings.dimension.flowLava); }
         phase("leaves");
         if (leafDistances) { calculateLeafDistances(cache, QRect(QPoint(rx * 32 - 1, rz * 32 - 1), QPoint(rx * 32 + 32, rz * 32 + 32)), catalog); }
         phase("encode-start");

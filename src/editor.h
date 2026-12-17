@@ -80,6 +80,7 @@ private:
     void manageUndergroundPockets();
     void manageCombinedLayers();
     void manageTreeLayers();
+    void editDimensionExportSettings();
     void manageAnnotationLayers();
     void transformDimension(bool rotate);
     void placeText();

@@ -933,6 +933,28 @@ private:
         return value;
     }
 
+    // Dimension.exportSettings: a JavaExportSettings.
+    Object &javaExportSettings(const DimensionExportSettings &settings) {
+        auto &value = clone(type("javaExportSettings"));
+        static constexpr const char *modes[]{"DROP", "SUPPORT", "LEAVE_FLOATING"};
+        const auto mode = [&](DimensionExportSettings::FloatMode floatMode) { return &constant("floatModes", QLatin1String(modes[int(floatMode)])); };
+        value.fields["waterMode"] = mode(settings.water);
+        value.fields["lavaMode"] = mode(settings.lava);
+        value.fields["sandMode"] = mode(settings.sand);
+        value.fields["gravelMode"] = mode(settings.gravel);
+        value.fields["cementMode"] = mode(settings.cement);
+        value.scalars["flowWater"] = settings.flowWater;
+        value.scalars["flowLava"] = settings.flowLava;
+        value.scalars["calculateSkyLight"] = settings.skyLight;
+        value.scalars["calculateBlockLight"] = settings.blockLight;
+        value.scalars["calculateLeafDistance"] = settings.leafDistance;
+        value.scalars["removeFloatingLeaves"] = settings.removeFloatingLeaves;
+        value.scalars["makeAllLeavesPersistent"] = settings.persistentLeaves;
+        value.scalars["leavePlants"] = !settings.removePlants;
+        value.scalars["version"] = 1;
+        return value;
+    }
+
     Object &annotationSettings(const AnnotationSettings &settings) {
         auto &value = clone(type("annotationSettings"));
         value.scalars["export"] = settings.exportAnnotations;
@@ -1274,6 +1296,7 @@ private:
             layerSettings.emplace_back(value.get("layer"), &value);
         }
         dimension.fields["layerSettings"] = &hashMap(field(*dimension_, "layerSettings"), std::move(layerSettings));
+        dimension.fields["exportSettings"] = world.exportSettings ? &javaExportSettings(*world.exportSettings) : nullptr;
 
         QMap<QString, const Object *> covers;
         std::vector<const Object *> customLayers;
@@ -1685,6 +1708,10 @@ public:
         }
     }
 
+    void setExportSettings(Object &dimension, const std::optional<DimensionExportSettings> &settings) {
+        edit(dimension).fields["exportSettings"] = settings ? transplant(&builder_.javaExportSettings(*settings)) : nullptr;
+    }
+
     void setTreeSettings(const JavaTreeSettingsEdit &update) {
         static constexpr const char *classes[]{"DeciduousForest", "PineForest", "SwampLand", "Jungle"};
         auto &map = edit(field(*update.dimension, "layerSettings"));
@@ -2067,8 +2094,10 @@ void patchJavaProject(java::Stream &graph, const java::Object &root, std::vector
                       const std::vector<JavaTerrainLayerEdit> &terrainLayers, const std::vector<JavaCustomLayerEdit> &customLayers,
                       const std::vector<JavaCombinedLayerEdit> &combinedLayers,
                       const std::vector<JavaAnnotationEdit> &annotations, const std::vector<JavaCavePatchEdit> &cavePatches,
-                      const std::vector<JavaTreeSettingsEdit> &treeSettings, const std::optional<QStringList> &dataPacks) {
+                      const std::vector<JavaTreeSettingsEdit> &treeSettings, const std::optional<QStringList> &dataPacks,
+                      const std::vector<JavaExportSettingsEdit> &exportSettings) {
     ProjectEditor editor(graph);
+    for (const auto &edit : exportSettings) { editor.setExportSettings(*const_cast<java::Object *>(edit.dimension), *edit.settings); }
     if (dataPacks) { editor.setDataPacks(root, *dataPacks); }
     for (const auto &layer : customLayers) { editor.updateCustomLayer(layer); }
     for (const auto &layer : combinedLayers) { editor.updateCombinedLayers(layer); }
