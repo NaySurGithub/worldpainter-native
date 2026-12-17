@@ -676,6 +676,8 @@ struct WorldOptions {
     // The Overworld's Minecraft generator beyond the painted land (Dimension.generator).
     enum class Generator : quint8 { Default, LargeBiomes, Amplified };
     Generator generator = Generator::Default;
+    // World2.dataPacks: files copied into the save's datapacks folder on export.
+    QStringList dataPacks;
     bool operator==(const WorldOptions &) const = default;
 };
 

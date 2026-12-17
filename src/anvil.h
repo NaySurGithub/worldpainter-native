@@ -17,6 +17,7 @@ struct ExportSettings {
     int difficulty = 2;
     WorldBorderSettings border;
     WorldOptions::Generator generator = WorldOptions::Generator::Default;
+    QStringList dataPacks;
     bool structures = false;
     bool allowCommands = true;
     Edition edition = Edition::Java12111;

@@ -1270,6 +1270,12 @@ WorldOptions readWorldOptions(const Object &root) {
     options.allowCheats = root.number("allowCheats");
     options.mapFeatures = root.number("mapFeatures", 1);
     options.starterChest = root.number("createGoodiesChest", 1);
+    if (const auto *packs = root.get("dataPacks")) {
+        const auto *items = packs->get("elements") ? packs->get("elements") : packs;
+        for (const auto *file : items->children) {
+            if (const auto *path = file ? file->get("path") : nullptr) { options.dataPacks.append(path->text); }
+        }
+    }
     if (const auto *surface = findDimensions(root).value(Overworld)) {
         const auto *generator = surface->get("generator");
         const auto *type = generator ? generator->get("type") : nullptr;

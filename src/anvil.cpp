@@ -6631,6 +6631,7 @@ ExportSettings exportSettingsFor(const WorldOptions &options) {
     settings.starterChest = options.starterChest;
     settings.border = options.border;
     settings.generator = options.generator;
+    settings.dataPacks = options.dataPacks;
     return settings;
 }
 
@@ -6774,6 +6775,15 @@ void exportAnvil(const Project &project, const QString &destination, const Expor
         ++completed;
     }
     writeFile(output.filePath("level.dat"), levelData(levelWorld ? *levelWorld : world, settings, now, project));
+    // JavaWorldExporter.copyDataPacks: readable files go into datapacks/; missing ones are skipped.
+    for (const auto &pack : settings.dataPacks) {
+        const QFileInfo info(pack);
+        if (!info.isFile() || !info.isReadable()) { continue; }
+        QDir(output.path()).mkpath("datapacks");
+        const auto target = output.filePath("datapacks/" + info.fileName());
+        QFile::remove(target);
+        require(QFile::copy(pack, target), QStringLiteral("Could not copy the data pack %1.").arg(info.fileName()));
+    }
     if (separated) {
         require(output.mkpath("data/minecraft"), "Could not create the Minecraft data directory.");
         writeFile(output.filePath(WorldGenPath), generationData(world, settings, project));
