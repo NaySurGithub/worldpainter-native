@@ -1261,7 +1261,7 @@ void carveCaveColumn(const World &world, QPoint point, int column, int ground, c
     if (!cell.present || hasLayer(cell, Layer::Void) || intensity == 0) { return; }
     const int maximum = std::min(settings.maximumY, lastY);
     const int terrain = std::min(ground, maximum);
-    const int cover = std::max(pattern.depth(world, point, terrain), 3);
+    const int cover = std::max(pattern.depth(world, point, terrain, false), 3);
     const bool fallThrough = settings.minimumY == firstY && pattern.bottomless();
     const int lower = fallThrough ? firstY : std::max(firstY + 1, settings.minimumY);
     const int water = std::max(firstY - 1, settings.waterLevel);
@@ -1914,6 +1914,19 @@ private:
         const auto *at = blockForEditing(x, y, z);
         return at ? *at : Block::Air;
     }
+public:
+    // Material.invert for a catalog block (InvertedWorld): top and bottom halves swap, hanging blocks flip.
+    Block invert(Block block) {
+        const auto index = std::size_t(block);
+        if (index < inverted_.size() && inverted_[index] != Block::Count) { return inverted_[index]; }
+        const auto material = describe(block).material;
+        const auto flipped = invertMaterial(material, nameBased_);
+        const Block result = flipped == material ? block : catalog_.add(flipped);
+        if (index >= inverted_.size()) { inverted_.resize(index + 1, Block::Count); }
+        inverted_[index] = result;
+        return result;
+    }
+private:
     const ObjectBlock &describe(Block block) {
         const auto index = std::size_t(block);
         if (index < fastDescribed_.size() && fastDescribed_[index]) { return *fastDescribed_[index]; }
@@ -1952,6 +1965,7 @@ private:
     BlockCatalog &catalog_;
     int minHeight_, maxHeight_;
     bool nameBased_;
+    std::vector<Block> inverted_;
     std::map<Block, ObjectBlock> described_;
     std::vector<const ObjectBlock *> fastDescribed_;
     RenderedChunk *cachedChunk_ = nullptr;
@@ -3203,7 +3217,7 @@ void excavateTunnel(RenderCache &chunks, const World &world, const SurfacePatter
         const QPoint column(x, z);
         if (y < floor || !area.contains(column) || !world.contains(column)) { return; }
         const int terrain = int(std::floor(double(world.at(column).height) + 0.5));
-        const int ceiling = terrain - (settings.surfaceBreaking ? 0 : pattern.depth(world, column, terrain));
+        const int ceiling = terrain - (settings.surfaceBreaking ? 0 : pattern.depth(world, column, terrain, false));
         if (y > ceiling) { return; }
         auto *block = blockForEditing(chunks, x, z, y);
         if (!block) { return; }
@@ -3262,7 +3276,7 @@ void carveTunnels(RenderCache &chunks, const World &world, const SurfacePattern 
                     const int value = std::max(settings.minimumIntensity, cell.caveLevel);
                     if (value == 0) { continue; }
                     const int terrain = int(std::floor(double(cell.height) + 0.5));
-                    const int ceiling = std::min(maxSpawnY, terrain - (settings.surfaceBreaking ? 0 : pattern.depth(world, {x, z}, terrain)));
+                    const int ceiling = std::min(maxSpawnY, terrain - (settings.surfaceBreaking ? 0 : pattern.depth(world, {x, z}, terrain, false)));
                     JavaRandom select(qint64(seed + quint64(qint64(x) * 65537 + z)));
                     for (int y = floor; y <= ceiling; ++y) {
                         if (select.nextInt(131072) >= value) { continue; }
@@ -5384,6 +5398,81 @@ void replaceRegionChunk(QFile &file, quint32 entry, int slot, const QByteArray &
 
 } // namespace
 
+// The region cache as Java's InvertedWorld shows it to the ceiling's exporters: height maxZ - y, every block inverted.
+// Heights that fall outside the world read as air. restoreInvertedCache writes the changed blocks, biomes and block
+// entities back.
+static RenderCache invertedCache(RenderCache &cache, CacheObjectWorld &target, int maxZ, int minHeight, int maxHeight) {
+    RenderCache flipped;
+    for (auto &[position, chunk] : cache) {
+        RenderedChunk view;
+        view.columns = chunk.columns;
+        view.ground = chunk.ground;
+        view.firstSection = chunk.firstSection;
+        if (!chunk.blocks.empty()) {
+            view.blocks.resize(chunk.blocks.size());
+            const int sections = int(chunk.blocks.size());
+            for (int section = 0; section < sections; ++section) {
+                auto &into = view.blocks[section];
+                for (int level = 0; level < ChunkSize; ++level) {
+                    const int height = maxZ - ((chunk.firstSection + section) * ChunkSize + level);
+                    const int source = floorDiv(height, ChunkSize) - chunk.firstSection;
+                    const bool inside = height >= minHeight && height < maxHeight && source >= 0 && source < sections;
+                    for (int column = 0; column < ChunkColumns; ++column) {
+                        into[level * ChunkColumns + column] = inside
+                            ? target.invert(chunk.blocks[source][(height & 15) * ChunkColumns + column]) : Block::Air;
+                    }
+                }
+            }
+        }
+        flipped.emplace(position, std::move(view));
+    }
+    return flipped;
+}
+
+static void restoreInvertedCache(RenderCache &cache, RenderCache &flipped, CacheObjectWorld &target, int maxZ, int minHeight, int maxHeight) {
+    for (auto &[position, chunk] : cache) {
+        const auto found = flipped.find(position);
+        if (found == flipped.end()) { continue; }
+        auto &view = found->second;
+        const int sections = int(chunk.blocks.size());
+        for (int section = 0; section < int(view.blocks.size()); ++section) {
+            const auto &from = view.blocks[section];
+            for (int level = 0; level < ChunkSize; ++level) {
+                const int height = maxZ - ((view.firstSection + section) * ChunkSize + level);
+                const int target_section = floorDiv(height, ChunkSize) - chunk.firstSection;
+                if (height < minHeight || height >= maxHeight || target_section < 0 || target_section >= sections) { continue; }
+                auto *into = &chunk.blocks[target_section][(height & 15) * ChunkColumns];
+                for (int column = 0; column < ChunkColumns; ++column) {
+                    const Block block = from[level * ChunkColumns + column];
+                    if (block != target.invert(into[column])) { into[column] = target.invert(block); }
+                }
+            }
+        }
+        // InvertedChunk.set3DBiome: quart y maps to (maxY - (y << 2)) >> 2.
+        for (int section = 0; section < int(view.caveBiomes.size()); ++section) {
+            for (int index = 0; index < 64; ++index) {
+                const Biome biome = view.caveBiomes[section][index];
+                if (biome == Biome::Count) { continue; }
+                const int quart = (view.firstSection + section) * 4 + index / 16;
+                const int height = maxZ - quart * 4;
+                if (height < minHeight || height >= maxHeight) { continue; }
+                const int realQuart = height >> 2;
+                const int realSection = floorDiv(realQuart, 4) - chunk.firstSection;
+                if (realSection < 0 || realSection >= sections) { continue; }
+                setSectionBiome(chunk, realSection, (realQuart & 3) * 16 + index % 16, biome);
+            }
+        }
+        for (auto &entity : view.blockEntities) {
+            const auto found_y = entity.fields.find("y");
+            if (found_y == entity.fields.end()) { continue; }
+            const int height = int(found_y->second.number);
+            if (height > maxZ) { continue; }
+            found_y->second = integer(maxZ - height);
+            chunk.blockEntities.push_back(std::move(entity));
+        }
+    }
+}
+
 static void exportDimension(const World &world, const World *ceiling, const QMap<int, const World *> &floatingFloors,
                             const QMap<int, const World *> &caveFloors, const QDir &output,
                             DimensionKey key, bool separated, qint64 now,
@@ -5562,15 +5651,72 @@ static void exportDimension(const World &world, const World *ceiling, const QMap
     const bool decorateTunnels = decorations && tunnels && decoratesCaves(caves, settings.edition);
     const bool decorateCaverns = decorations && decoratesCaves(caverns, settings.edition) && present(Layer::Caverns, caverns);
     const bool decorateChasms = decorations && decoratesCaves(chasms, settings.edition) && present(Layer::Chasms, chasms);
+    // The ceiling's second pass carves its Caves and decorates its Caverns and Chasms through an inverted view of the
+    // region, after the surface's second pass (AbstractWorldExporter with an InvertedWorld). Its Caverns and Chasms
+    // themselves are carved with its terrain.
+    struct RoofCaves {
+        CaveLayerSettings caverns, chasms, caves;
+        bool tunnels = false, decorateTunnels = false, decorateCaverns = false, decorateChasms = false;
+        std::vector<const TunnelLayer *> tunnelLayers;
+        FrostSettings frostSettings;
+        bool frost = false;
+    };
+    std::optional<RoofCaves> roofCaves;
+    if (ceiling) {
+        const auto &roof = *ceiling;
+        RoofCaves plan;
+        plan.caverns = roof.cavernSettings.value_or(defaultCaveSettings(Layer::Caverns));
+        plan.chasms = roof.chasmSettings.value_or(defaultCaveSettings(Layer::Chasms));
+        plan.caves = roof.caveSettings.value_or(defaultCaveSettings(Layer::Caves));
+        const auto roofPresent = [&](Layer layer, const CaveLayerSettings &cave) {
+            return cave.minimumIntensity || std::any_of(roof.cells.cbegin(), roof.cells.cend(),
+                [&](const Cell &cell) { return cell.present && caveIntensity(layer, cell, cave) > 0; });
+        };
+        plan.tunnels = settings.includeCaverns && roofPresent(Layer::Caves, plan.caves);
+        plan.decorateTunnels = decorations && plan.tunnels && decoratesCaves(plan.caves, settings.edition);
+        plan.decorateCaverns = decorations && decoratesCaves(plan.caverns, settings.edition) && roofPresent(Layer::Caverns, plan.caverns);
+        plan.decorateChasms = decorations && decoratesCaves(plan.chasms, settings.edition) && roofPresent(Layer::Chasms, plan.chasms);
+        if (settings.includeCaverns) {
+            std::vector<std::pair<QString, const TunnelLayer *>> ordered;
+            for (auto it = roof.tunnelLayers.cbegin(); it != roof.tunnelLayers.cend(); ++it) {
+                if (it->exportLayer && !it->painted.isEmpty() && it->painted.count(true)) { ordered.emplace_back(it.key(), &it.value()); }
+            }
+            std::stable_sort(ordered.begin(), ordered.end(), [](const auto &a, const auto &b) {
+                const auto &x = *a.second, &y = *b.second;
+                if (x.exportIndex || y.exportIndex) {
+                    if (x.exportIndex && y.exportIndex) { return *x.exportIndex < *y.exportIndex; }
+                    return x.exportIndex.has_value();
+                }
+                if (!x.palette.isNull() && !y.palette.isNull() && x.palette != y.palette) { return x.palette < y.palette; }
+                if (x.palette.isNull() != y.palette.isNull()) { return !x.palette.isNull(); }
+                return x.name < y.name || (x.name == y.name && a.first < b.first);
+            });
+            for (const auto &[id, layer] : ordered) {
+                require(!layer->floating && layer->floorMode != TunnelLayer::Mode::CustomDimension,
+                        "Floating and floor dimension layers on a ceiling dimension are not supported by this exporter.");
+                plan.tunnelLayers.push_back(layer);
+            }
+        }
+        plan.frostSettings = roof.frostSettings.value_or(FrostSettings{});
+        plan.frost = plan.frostSettings.everywhere ||
+            std::any_of(roof.cells.cbegin(), roof.cells.cend(), [](const Cell &cell) { return cell.present && hasLayer(cell, Layer::Frost); });
+        roofCaves = std::move(plan);
+    }
+    const auto roofNeeds = [&](auto member) {
+        return roofCaves && ((roofCaves->decorateTunnels && roofCaves->caves.*member) || (roofCaves->decorateCaverns && roofCaves->caverns.*member) ||
+                             (roofCaves->decorateChasms && roofCaves->chasms.*member));
+    };
     std::optional<DripstoneBlocks> dripstone;
     if (settings.edition <= Edition::Java117 &&
-        ((decorateTunnels && caves.dripstone) || (decorateCaverns && caverns.dripstone) || (decorateChasms && chasms.dripstone))) {
+        ((decorateTunnels && caves.dripstone) || (decorateCaverns && caverns.dripstone) || (decorateChasms && chasms.dripstone) ||
+         roofNeeds(&CaveLayerSettings::dripstone))) {
         dripstone.emplace(catalog);
     }
     const auto *dripstoneBlocks = dripstone ? &*dripstone : nullptr;
     std::optional<LushCaveBlocks> lush;
     if (settings.edition <= Edition::Java117 &&
-        ((decorateTunnels && caves.lush) || (decorateCaverns && caverns.lush) || (decorateChasms && chasms.lush))) {
+        ((decorateTunnels && caves.lush) || (decorateCaverns && caverns.lush) || (decorateChasms && chasms.lush) ||
+         roofNeeds(&CaveLayerSettings::lush))) {
         lush.emplace(catalog);
     }
     const auto *lushBlocks = lush ? &*lush : nullptr;
@@ -5645,11 +5791,6 @@ static void exportDimension(const World &world, const World *ceiling, const QMap
     std::vector<FeatureLayer> ceilingFeatures;
     if (ceiling) {
         const auto &roof = *ceiling;
-        require(roof.tunnelLayers.isEmpty() &&
-                std::none_of(roof.cells.cbegin(), roof.cells.cend(), [](const Cell &cell) {
-                    return cell.present && (cell.cavernLevel || cell.chasmLevel || cell.caveLevel || hasLayer(cell, Layer::Frost));
-                }) && !(roof.frostSettings && roof.frostSettings->everywhere),
-                "Caves, Custom Cave/Tunnel layers and Frost on a ceiling dimension are not supported by this exporter yet.");
         for (int i = 0; i < int(TreeLayers.size()); ++i) {
             const auto tree = TreeLayers[i];
             const bool everywhere = roof.treeSettings[i] && roof.treeSettings[i]->minimumLevel > 0;
@@ -6008,38 +6149,44 @@ static void exportDimension(const World &world, const World *ceiling, const QMap
         const int maxY = key == Overworld || oldHeight ? lastBuildHeight(settings.edition) : 255;
         const QRect core(rx * 512, rz * 512, 512, 512);
         const auto area = core.adjusted(-16, -16, 16, 16);
+        const auto carveRegion = [&](RenderCache &target, const World &w, const SurfacePattern &p, const std::vector<const TunnelLayer *> &layers,
+                                     bool carveCaves, bool decTunnels, bool decCaverns, bool decChasms, const CaveLayerSettings &cavesSettings,
+                                     const CaveLayerSettings &cavernsSettings, const CaveLayerSettings &chasmsSettings,
+                                     decltype(job->fixups) &fixups) {
+            TunnelCuts cuts;
+            if (!layers.empty()) {
+                const auto seed = w.surfaceSettings ? w.surfaceSettings->terrainSeed : w.seed;
+                const bool nameBased = settings.edition != Edition::Java112 && settings.edition != Edition::McRegion;
+                for (const auto *layer : layers) {
+                    const auto floor = caveFloorPatterns.find(layer);
+                    carveTunnelLayer(target, w, *layer, area, minY, p.bottomless() ? minY : minY + 1, maxY, seed, catalog, nameBased,
+                                     settings.edition <= Edition::Java115, settings, floor == caveFloorPatterns.end() ? nullptr : floor->second.first,
+                                     floor == caveFloorPatterns.end() ? nullptr : floor->second.second.get());
+                }
+            }
+            if (carveCaves) { carveTunnels(target, w, p, core, minY, maxY, cavesSettings, decTunnels ? &cuts : nullptr, catalog); }
+            if (decCaverns) { decorateCaveLayer(target, w, p, area, Layer::Caverns, cavernsSettings, settings.edition, minY, maxY, dripstoneBlocks, lushBlocks, plantVariants); }
+            if (decChasms) { decorateCaveLayer(target, w, p, area, Layer::Chasms, chasmsSettings, settings.edition, minY, maxY, dripstoneBlocks, lushBlocks, plantVariants); }
+            if (std::any_of(layers.cbegin(), layers.cend(), [](const TunnelLayer *layer) {
+                    return !layer->floorLayers.isEmpty() || !layer->roofLayers.isEmpty(); })) {
+                const int maxHeight = (key == Overworld || oldHeight ? lastBuildHeight(settings.edition) : 255) + 1;
+                CacheObjectWorld objects(target, catalog, minY, maxHeight, settings.edition != Edition::Java112 && settings.edition != Edition::McRegion);
+                const auto seed = w.surfaceSettings ? w.surfaceSettings->terrainSeed : w.seed;
+                for (const auto *layer : layers) {
+                    const auto floor = caveFloorPatterns.find(layer);
+                    tunnelFloorLayers(target, w, *layer, area, core, p.bottomless() ? minY : minY + 1, maxY, seed, objects, plantsRandom,
+                                      p.bottomless(), catalog, fixups, floor == caveFloorPatterns.end() ? nullptr : floor->second.first);
+                }
+            }
+            if (decTunnels) {
+                const auto seed = quint64(w.surfaceSettings ? w.surfaceSettings->terrainSeed : w.seed);
+                JavaRandom random(qint64((seed + quint64(core.x())) & quint64(65537 + core.y())));
+                const CaveDecoration decoration(w, p, cavesSettings, settings.edition, minY, maxY, dripstoneBlocks, lushBlocks, plantVariants);
+                for (const auto &[y, z, x] : cuts) { decorateCaveBlock(target, x, z, y, decoration, random); }
+            }
+        };
         phase("caves");
-        TunnelCuts cuts;
-        if (!tunnelLayers.empty()) {
-            const auto seed = world.surfaceSettings ? world.surfaceSettings->terrainSeed : world.seed;
-            const bool nameBased = settings.edition != Edition::Java112 && settings.edition != Edition::McRegion;
-            for (const auto *layer : tunnelLayers) {
-                const auto floor = caveFloorPatterns.find(layer);
-                carveTunnelLayer(cache, world, *layer, area, minY, pattern.bottomless() ? minY : minY + 1, maxY, seed, catalog, nameBased,
-                                 settings.edition <= Edition::Java115, settings, floor == caveFloorPatterns.end() ? nullptr : floor->second.first,
-                                 floor == caveFloorPatterns.end() ? nullptr : floor->second.second.get());
-            }
-        }
-        if (tunnels) { carveTunnels(cache, world, pattern, core, minY, maxY, caves, decorateTunnels ? &cuts : nullptr, catalog); }
-        if (decorateCaverns) { decorateCaveLayer(cache, world, pattern, area, Layer::Caverns, caverns, settings.edition, minY, maxY, dripstoneBlocks, lushBlocks, plantVariants); }
-        if (decorateChasms) { decorateCaveLayer(cache, world, pattern, area, Layer::Chasms, chasms, settings.edition, minY, maxY, dripstoneBlocks, lushBlocks, plantVariants); }
-        if (std::any_of(tunnelLayers.cbegin(), tunnelLayers.cend(), [](const TunnelLayer *layer) {
-                return !layer->floorLayers.isEmpty() || !layer->roofLayers.isEmpty(); })) {
-            const int maxHeight = (key == Overworld || oldHeight ? lastBuildHeight(settings.edition) : 255) + 1;
-            CacheObjectWorld target(cache, catalog, minY, maxHeight, settings.edition != Edition::Java112 && settings.edition != Edition::McRegion);
-            const auto seed = world.surfaceSettings ? world.surfaceSettings->terrainSeed : world.seed;
-            for (const auto *layer : tunnelLayers) {
-                const auto floor = caveFloorPatterns.find(layer);
-                tunnelFloorLayers(cache, world, *layer, area, core, pattern.bottomless() ? minY : minY + 1, maxY, seed, target, plantsRandom,
-                                  pattern.bottomless(), catalog, regionFixups, floor == caveFloorPatterns.end() ? nullptr : floor->second.first);
-            }
-        }
-        if (decorateTunnels) {
-            const auto seed = quint64(world.surfaceSettings ? world.surfaceSettings->terrainSeed : world.seed);
-            JavaRandom random(qint64((seed + quint64(core.x())) & quint64(65537 + core.y())));
-            const CaveDecoration decoration(world, pattern, caves, settings.edition, minY, maxY, dripstoneBlocks, lushBlocks, plantVariants);
-            for (const auto &[y, z, x] : cuts) { decorateCaveBlock(cache, x, z, y, decoration, random); }
-        }
+        carveRegion(cache, world, pattern, tunnelLayers, tunnels, decorateTunnels, decorateCaverns, decorateChasms, caves, caverns, chasms, regionFixups);
         phase("layers");
         if (!featureLayers.empty()) {
             const int maxHeight = (key == Overworld || oldHeight ? lastBuildHeight(settings.edition) : 255) + 1;
@@ -6066,11 +6213,21 @@ static void exportDimension(const World &world, const World *ceiling, const QMap
                 frostColumns(target, world, x, x + 15, z, z + 15, frostSettings, frostRandom);
             }
         }
-        if (!ceilingFeatures.empty()) {
+        if (roofCaves || !ceilingFeatures.empty()) {
             const int maxHeight = (key == Overworld || oldHeight ? lastBuildHeight(settings.edition) : 255) + 1;
             CacheObjectWorld target(cache, catalog, minY, maxHeight, settings.edition != Edition::Java112 && settings.edition != Edition::McRegion);
             const int roofTop = std::clamp(ceiling->ceilingHeight.value_or(maxHeight), minY + 1, maxHeight) - 1;
-            InvertedObjectWorld inverted(target, maxHeight - 1 - roofTop);
+            const int delta = maxHeight - 1 - roofTop;
+            if (roofCaves && (roofCaves->tunnels || roofCaves->decorateCaverns || roofCaves->decorateChasms || !roofCaves->tunnelLayers.empty())) {
+                // The ceiling's carve stage, on an inverted copy of the region.
+                const int maxZ = maxHeight + minY - delta - 1;
+                auto flipped = invertedCache(cache, target, maxZ, minY, maxHeight);
+                decltype(job->fixups) dropped;
+                carveRegion(flipped, *ceiling, *ceilingPattern, roofCaves->tunnelLayers, roofCaves->tunnels, roofCaves->decorateTunnels,
+                            roofCaves->decorateCaverns, roofCaves->decorateChasms, roofCaves->caves, roofCaves->caverns, roofCaves->chasms, dropped);
+                restoreInvertedCache(cache, flipped, target, maxZ, minY, maxHeight);
+            }
+            InvertedObjectWorld inverted(target, delta);
             const PlantExportArea tiles{rx * 4, rx * 4 + 3, rz * 4, rz * 4 + 3};
             const auto roofSeed = ceiling->surfaceSettings ? ceiling->surfaceSettings->terrainSeed : ceiling->seed;
             const bool roofBottomless = ceilingPattern->bottomless();
@@ -6079,6 +6236,13 @@ static void exportDimension(const World &world, const World *ceiling, const QMap
                 if (layer.plants) { exportPlants(*ceiling, *layer.plants, inverted, tiles, roofSeed, plantsRandom, roofBottomless); }
                 else if (!layer.objects) { exportTrees(*ceiling, layer.tree, inverted, regionArea, roofSeed, roofBottomless); }
                 else { exportCustomObjects(*ceiling, *layer.objects, inverted, regionArea, exportedArea, roofSeed, roofBottomless); }
+            }
+            if (roofCaves && roofCaves->frost) {
+                for (auto &[position, chunk] : cache) {
+                    if (chunk.blocks.empty()) { continue; }
+                    const int x = position.first * ChunkSize, z = position.second * ChunkSize;
+                    frostColumns(inverted, *ceiling, x, x + 15, z, z + 15, roofCaves->frostSettings, frostRandom);
+                }
             }
         }
         for (auto &[position, chunk] : cache) { addFeatures(chunk, position.first, position.second); }

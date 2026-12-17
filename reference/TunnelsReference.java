@@ -36,6 +36,10 @@ import org.pepsoft.worldpainter.exporting.WorldExportSettings;
 import org.pepsoft.worldpainter.layers.CustomLayer;
 import org.pepsoft.worldpainter.layers.Layer;
 import org.pepsoft.worldpainter.layers.Resources;
+import org.pepsoft.worldpainter.layers.Caves;
+import org.pepsoft.worldpainter.layers.Caverns;
+import org.pepsoft.worldpainter.layers.Chasms;
+import org.pepsoft.worldpainter.layers.Frost;
 import org.pepsoft.worldpainter.layers.tunnel.TunnelLayer;
 import org.pepsoft.worldpainter.plugins.WPPluginManager;
 import org.pepsoft.worldpainter.themes.SimpleTheme;
@@ -58,6 +62,7 @@ public final class TunnelsReference {
             case "world" -> build(args[1].equals("112"), new File(args[2]), false, false);
             case "objects-world" -> build(args[1].equals("112"), new File(args[2]), true, false);
             case "ceiling-world" -> buildCeiling(args[1].equals("112"), new File(args[2]));
+            case "ceiling-caves-world" -> buildCeilingCaves(args[1].equals("112"), new File(args[2]), args.length < 4 || !args[3].equals("tunnels-only"));
             case "cavefloor-world" -> buildCaveFloor(args[1].equals("112"), new File(args[2]));
             case "floating-world" -> buildFloating(args[1].equals("112"), new File(args[2]));
             case "roof-world" -> build(args[1].equals("112"), new File(args[2]), true, true);
@@ -354,6 +359,64 @@ public final class TunnelsReference {
                     if ((x + z) % 3 != 0) { roofTile.setBitLayerValue(fungi, x, z, true); }
                     if (x < 64) { roofTile.setLayerValue(grove, x, z, 6 + (x + z) % 10); }
                 }
+            }
+        }
+        world.addDimension(roof);
+        final var method = WorldIO.class.getDeclaredMethod("getMetadata");
+        method.setAccessible(true);
+        @SuppressWarnings("unchecked")
+        final var metadata = (Map<String, Object>) method.invoke(new WorldIO(world));
+        metadata.put(World2.METADATA_KEY_TIMESTAMP, new Date(FIXED_TIME));
+        try (var out = new ObjectOutputStream(new GZIPOutputStream(new FileOutputStream(file)))) {
+            out.writeObject(metadata);
+            out.writeObject(world);
+        }
+    }
+
+    // A thick ceiling dimension with Caves, Caverns, Chasms, a Custom Cave/Tunnel layer and Frost, all carved and applied
+    // upside down through Java's InvertedWorld.
+    private static void buildCeilingCaves(boolean legacy, File file, boolean caverns) throws Exception {
+        final var platform = legacy ? DefaultPlugin.JAVA_ANVIL : DefaultPlugin.JAVA_ANVIL_1_21_11;
+        final int minHeight = legacy ? 0 : -64, maxHeight = legacy ? 256 : 320;
+        final var factory = TileFactoryFactory.createFlatTileFactory(123L, Terrain.STONE, minHeight, maxHeight, 58, minHeight, false, false);
+        factory.setTheme(org.pepsoft.worldpainter.themes.SimpleTheme.createSingleTerrain(Terrain.STONE, minHeight, maxHeight, minHeight));
+        final var world = new World2(platform, 123L, factory);
+        world.setName("Controlled Tunnels");
+        world.setSpawnPoint(new Point(64, 64));
+        world.setMapFeatures(false);
+        world.setCreateGoodiesChest(false);
+        final var surface = world.getDimension(Dimension.Anchor.NORMAL_DETAIL);
+        surface.setSubsurfaceMaterial(Terrain.STONE);
+        surface.setLayerSettings(Resources.INSTANCE, null);
+        surface.addTile(factory.createTile(0, 0));
+        final var roofFactory = TileFactoryFactory.createFlatTileFactory(123L, Terrain.GRASS, minHeight, maxHeight, minHeight + 50, minHeight, false, false);
+        final var roof = new Dimension(world, "Overworld Ceiling", 123L, roofFactory, Dimension.Anchor.NORMAL_DETAIL_CEILING);
+        roof.setSubsurfaceMaterial(Terrain.STONE);
+        roof.setTopLayerMinDepth(3);
+        roof.setTopLayerVariation(0);
+        roof.setLayerSettings(Resources.INSTANCE, null);
+        roof.setCeilingHeight(legacy ? 230 : 281);
+        final Tile roofTile = roofFactory.createTile(0, 0);
+        roof.addTile(roofTile);
+        final var cave = layer("Reference ceiling tunnel", "Ceiling tunnel", Color.ORANGE);
+        cave.setFloorMode(TunnelLayer.Mode.CONSTANT_DEPTH);
+        cave.setFloorLevel(14);
+        cave.setRoofMode(TunnelLayer.Mode.CONSTANT_DEPTH);
+        cave.setRoofLevel(6);
+        cave.setFloorWallDepth(2);
+        cave.setRoofWallDepth(2);
+        cave.setFloorNoise(new NoiseSettings(5L, 3, 2, 1.5f));
+        cave.setWallMaterial(material("Ceiling walls", "11111111-2222-4333-8444-555555555511", Material.COBBLESTONE, Material.MOSSY_COBBLESTONE));
+        cave.setFloodLevel(legacy ? 190 : 240);
+        roof.setCustomLayers(new ArrayList<>(List.of(cave)));
+        for (int x = 0; x < 128; x++) {
+            for (int z = 0; z < 128; z++) {
+                roofTile.setHeight(x, z, minHeight + 45 + (x * 5 + z * 3) % 9);
+                roofTile.setLayerValue(Caves.INSTANCE, x, z, x < 64 ? 15 : 6);
+                if (caverns && z >= 64) { roofTile.setLayerValue(Caverns.INSTANCE, x, z, 4 + (x + z) % 9); }
+                if (caverns && x >= 90 && z < 40) { roofTile.setLayerValue(Chasms.INSTANCE, x, z, 12); }
+                if ((x + 2 * z) % 5 != 0) { roofTile.setBitLayerValue(Frost.INSTANCE, x, z, true); }
+                if (x >= 20 && x < 70 && z >= 20 && z < 50) { roofTile.setBitLayerValue(cave, x, z, true); }
             }
         }
         world.addDimension(roof);

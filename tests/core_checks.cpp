@@ -948,8 +948,9 @@ int main(int argc, char **argv) {
             if (floating && imported.world.tunnelLayers.isEmpty()) {
                 const auto project = imported.project();
                 const auto roof = project.dimensions.constFind(DimensionKey{.inverted = true});
-                require(roof != project.dimensions.cend() && roof->plantLayers.contains("Reference ceiling fungi") &&
-                        roof->objectLayers.contains("Reference ceiling grove"), "The ceiling's layers import from Java");
+                require(roof != project.dimensions.cend() && ((roof->plantLayers.contains("Reference ceiling fungi") &&
+                        roof->objectLayers.contains("Reference ceiling grove")) || roof->tunnelLayers.contains("Reference ceiling tunnel")),
+                        "The ceiling's layers import from Java");
             } else if (floating && imported.world.tunnelLayers.contains("Reference tunnel floored")) {
                 const auto &layer = imported.world.tunnelLayers.value("Reference tunnel floored");
                 require(layer.floorMode == TunnelLayer::Mode::CustomDimension && layer.floorDimensionId == 0 &&
