@@ -922,7 +922,7 @@ int main(int argc, char **argv) {
                 std::cout << names[int(o.gameType)] << ' ' << o.difficulty << ' ' << (o.allowCheats ? "true" : "false") << ' '
                           << (o.mapFeatures ? "true" : "false") << ' ' << (o.starterChest ? "true" : "false") << ' ' << b.centreX << ' ' << b.centreZ
                           << ' ' << b.size << ' ' << b.safeZone << ' ' << b.warningBlocks << ' ' << b.warningTime << ' ' << b.sizeLerpTarget << ' '
-                          << b.sizeLerpTime << ' ' << b.damagePerBlock << '\n';
+                          << b.sizeLerpTime << ' ' << b.damagePerBlock << ' ' << (const char *[]){"DEFAULT", "LARGE_BIOMES", "AMPLIFIED"}[int(o.generator)] << '\n';
             };
             const auto imported = readLegacyWorld(arguments[2]);
             require(imported.options.gameType == WorldOptions::GameType::Adventure && imported.options.difficulty == 1 &&
@@ -930,14 +930,16 @@ int main(int argc, char **argv) {
                     imported.options.border.damagePerBlock == 0.5f, "The Java project's export options are read");
             auto project = imported.project();
             WorldOptions edited{.gameType = WorldOptions::GameType::Hardcore, .difficulty = 3, .allowCheats = false, .mapFeatures = true,
-                                .starterChest = true, .border = {-300, 400, 1234, 3, 11, 25, 600, 9000, 1.25f}};
+                                .starterChest = true, .border = {-300, 400, 1234, 3, 11, 25, 600, 9000, 1.25f},
+                                .generator = WorldOptions::Generator::LargeBiomes};
             project.options = edited;
             writeLegacyCopy(imported.sourceBytes, project, arguments[3]);
             require(readLegacyWorld(arguments[3]).options == edited, "An edited Java copy keeps the export options");
             Document document;
             document.replace(flatJavaProject());
             WorldOptions fresh{.gameType = WorldOptions::GameType::Creative, .difficulty = 0, .allowCheats = true, .mapFeatures = false,
-                               .starterChest = false, .border = {10, -20, 500, 6, 7, 8, 9, 10, 0.75f}};
+                               .starterChest = false, .border = {10, -20, 500, 6, 7, 8, 9, 10, 0.75f},
+                               .generator = WorldOptions::Generator::Amplified};
             document.setOptions(fresh);
             writeJavaProject(document.project(), arguments[4], 1700000000000LL);
             require(readLegacyWorld(arguments[4]).options == fresh, "A new Java project keeps the export options");

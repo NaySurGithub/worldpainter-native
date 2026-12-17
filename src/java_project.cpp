@@ -237,6 +237,7 @@ public:
         root.fields["name"] = &title;
         root.fields["spawnPoint"] = &point(surface->spawn);
         writeOptions(root, project.options);
+        overworldGenerator_ = project.options.generator;
         const auto &dimensionMap = field(*world_, "dimensionsByAnchor");
         Entries dimensions;
         JavaRandom identities(qint64(quint64(surface->seed) ^ javaHash(surface->name)));
@@ -297,6 +298,8 @@ private:
         }
         throw std::runtime_error(QStringLiteral("Unsupported Java layer %1.").arg(name).toStdString());
     }
+
+    WorldOptions::Generator overworldGenerator_ = WorldOptions::Generator::Default;
 
     // World2's export options. Values equal to the schema's stay shared with it, so default projects keep their bytes.
     void writeOptions(Object &root, const WorldOptions &options) {
@@ -1190,6 +1193,15 @@ private:
                 key.id == End.id ? &type("endGenerator") : dimension_->get("generator");
             auto &value = clone(*generator);
             value.scalars["seed"] = world.seed;
+            if (key == Overworld && overworldGenerator_ != WorldOptions::Generator::Default) {
+                // SeededGenerator.type: the Generator enum constant.
+                if (const auto *kind = value.get("type")) {
+                    auto &constant = clone(*kind);
+                    constant.text = overworldGenerator_ == WorldOptions::Generator::LargeBiomes ? "LARGE_BIOMES" : "AMPLIFIED";
+                    constant.enumName = &string(constant.text);
+                    value.fields["type"] = &constant;
+                }
+            }
             dimension.fields["generator"] = &value;
         } else {
             dimension.fields["generator"] = nullptr;

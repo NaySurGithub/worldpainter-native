@@ -131,7 +131,9 @@ public final class ExportReference {
             case "controlled12", "controlledLegacyLights12" -> DefaultPlugin.JAVA_ANVIL;
             case "controlled15", "controlledLegacyLights15", "controlledTerrains15" -> DefaultPlugin.JAVA_ANVIL_1_15;
             case "controlledTerrains17", "controlledLevel17", "controlledLevelHardcore17" -> DefaultPlugin.JAVA_ANVIL_1_17;
-            case "controlledLevel12", "controlledLevelHardcore12" -> DefaultPlugin.JAVA_ANVIL;
+            case "controlledLevel12", "controlledLevelHardcore12", "controlledLevelLarge12", "controlledLevelAmplified12" -> DefaultPlugin.JAVA_ANVIL;
+            case "controlledLevelLarge17", "controlledLevelAmplified17" -> DefaultPlugin.JAVA_ANVIL_1_17;
+            case "controlledLevelLarge15", "controlledLevelAmplified15" -> DefaultPlugin.JAVA_ANVIL_1_15;
             case "controlledLevel15", "controlledLevelHardcore15" -> DefaultPlugin.JAVA_ANVIL_1_15;
             case "controlledLevelRegion", "controlledLevelHardcoreRegion" -> DefaultPlugin.JAVA_MCREGION;
             case "controlled17", "controlledLegacyLights17", "controlledDripstone17", "controlledLushMixed17" -> DefaultPlugin.JAVA_ANVIL_1_17;
@@ -807,6 +809,11 @@ public final class ExportReference {
             world.setAllowCheats(true);
             world.setMapFeatures(false);
             if (args[0].startsWith("controlledLevelHardcore")) { world.setGameType(org.pepsoft.worldpainter.GameType.HARDCORE); }
+            else if (args[0].startsWith("controlledLevelLarge")) {
+                surface.setGenerator(new org.pepsoft.minecraft.SeededGenerator(org.pepsoft.worldpainter.Generator.LARGE_BIOMES, surface.getMinecraftSeed()));
+            } else if (args[0].startsWith("controlledLevelAmplified")) {
+                surface.setGenerator(new org.pepsoft.minecraft.SeededGenerator(org.pepsoft.worldpainter.Generator.AMPLIFIED, surface.getMinecraftSeed()));
+            }
             else { world.setGameType(org.pepsoft.worldpainter.GameType.ADVENTURE); }
             final var worldBorder = world.getBorderSettings();
             worldBorder.setCentreX(100);

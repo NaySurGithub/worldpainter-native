@@ -687,7 +687,8 @@ public final class ProjectReference {
                 System.out.println(world.getGameType() + " " + world.getDifficulty() + " " + world.isAllowCheats() + " " + world.isMapFeatures() + " "
                         + world.isCreateGoodiesChest() + " " + border.getCentreX() + " " + border.getCentreY() + " " + border.getSize() + " "
                         + border.getSafeZone() + " " + border.getWarningBlocks() + " " + border.getWarningTime() + " " + border.getSizeLerpTarget() + " "
-                        + border.getSizeLerpTime() + " " + border.getDamagePerBlock());
+                        + border.getSizeLerpTime() + " " + border.getDamagePerBlock() + " "
+                        + world.getDimension(Dimension.Anchor.NORMAL_DETAIL).getGenerator().getType());
             }
             case "layer-preset" -> {
                 final var surface = load(args[1]).getDimension(Dimension.Anchor.NORMAL_DETAIL);

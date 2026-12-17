@@ -16,6 +16,7 @@ struct ExportSettings {
     bool hardcore = false;
     int difficulty = 2;
     WorldBorderSettings border;
+    WorldOptions::Generator generator = WorldOptions::Generator::Default;
     bool structures = false;
     bool allowCommands = true;
     Edition edition = Edition::Java12111;

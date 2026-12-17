@@ -3667,15 +3667,15 @@ Project readWorkspace(const QString &path) {
     bool hasJava = version == 2;
     if (version == 3) {
         // Version 3 adds the World2 export options.
-        quint8 java, gameType, difficulty, flags;
+        quint8 java, gameType, difficulty, flags, generator;
         auto &o = project.options;
         auto &b = o.border;
         qint32 border[8];
         float damage;
         stream >> java >> gameType >> difficulty >> flags;
         for (auto &value : border) { stream >> value; }
-        stream >> damage;
-        require(stream.status() == QDataStream::Ok && java <= 1 && gameType <= 3 && difficulty <= 3 && std::isfinite(damage),
+        stream >> damage >> generator;
+        require(stream.status() == QDataStream::Ok && java <= 1 && gameType <= 3 && difficulty <= 3 && generator <= 2 && std::isfinite(damage),
                 "The workspace has invalid export options.");
         hasJava = java;
         o.gameType = WorldOptions::GameType(gameType);
@@ -3684,6 +3684,7 @@ Project readWorkspace(const QString &path) {
         o.mapFeatures = flags & 2;
         o.starterChest = flags & 4;
         b = {border[0], border[1], border[2], border[3], border[4], border[5], border[6], border[7], damage};
+        o.generator = WorldOptions::Generator(generator);
     }
     if (hasJava) {
         qint64 length;
@@ -3734,7 +3735,7 @@ void writeWorkspace(const Project &project, const QString &path) {
         for (const int value : {b.centreX, b.centreZ, b.size, b.safeZone, b.warningBlocks, b.warningTime, b.sizeLerpTarget, b.sizeLerpTime}) {
             stream << qint32(value);
         }
-        stream << b.damagePerBlock;
+        stream << b.damagePerBlock << quint8(o.generator);
     }
     if (preserveJava) {
         stream << qint64(project.legacySource.size());

@@ -154,7 +154,8 @@ if(BUILD_TESTING)
         "${CMAKE_CURRENT_BINARY_DIR}/object-random-bo3")
     # World2 export options in level.dat (ExportReference.java controlledLevel*)
     foreach(entry Level:12111 LevelHardcore:12111 Level17:117 LevelHardcore17:117 Level15:115 Level12:112 LevelHardcore12:112
-                  LevelRegion:region LevelHardcoreRegion:region)
+                  LevelRegion:region LevelHardcoreRegion:region LevelLarge:12111 LevelAmplified:12111 LevelLarge17:117
+                  LevelAmplified17:117 LevelLarge15:115 LevelLarge12:112 LevelAmplified12:112)
         string(REPLACE ":" ";" parts ${entry})
         list(GET parts 0 name)
         list(GET parts 1 version)

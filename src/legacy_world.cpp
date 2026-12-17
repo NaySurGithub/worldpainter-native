@@ -1225,6 +1225,23 @@ void patchWorldOptions(java::Stream &graph, Object &root, const WorldOptions &op
         value.enumName = &name;
         root.fields["gameTypeObj"] = &value;
     }
+    if (auto *surface = const_cast<Object *>(findDimensions(root).value(Overworld))) {
+        auto *generator = const_cast<Object *>(surface->get("generator"));
+        const auto *type = generator ? generator->get("type") : nullptr;
+        const char *wanted = options.generator == WorldOptions::Generator::LargeBiomes ? "LARGE_BIOMES"
+                           : options.generator == WorldOptions::Generator::Amplified ? "AMPLIFIED" : "DEFAULT";
+        if (type && type->kind == Object::Kind::Enum && type->text != QLatin1String(wanted)) {
+            require(type->text == u"DEFAULT" || type->text == u"LARGE_BIOMES" || type->text == u"AMPLIFIED",
+                    "This Java project uses a Minecraft generator the native editor cannot change.");
+            auto &value = graph.create(Object::Kind::Enum);
+            value = *type;
+            auto &name = graph.create(Object::Kind::String);
+            name.text = QString::fromLatin1(wanted);
+            value.text = name.text;
+            value.enumName = &name;
+            generator->fields["type"] = &value;
+        }
+    }
     root.scalars["difficulty"] = options.difficulty;
     root.scalars["allowCheats"] = options.allowCheats;
     root.scalars["mapFeatures"] = options.mapFeatures;
@@ -1253,6 +1270,12 @@ WorldOptions readWorldOptions(const Object &root) {
     options.allowCheats = root.number("allowCheats");
     options.mapFeatures = root.number("mapFeatures", 1);
     options.starterChest = root.number("createGoodiesChest", 1);
+    if (const auto *surface = findDimensions(root).value(Overworld)) {
+        const auto *generator = surface->get("generator");
+        const auto *type = generator ? generator->get("type") : nullptr;
+        if (type && type->text == u"LARGE_BIOMES") { options.generator = WorldOptions::Generator::LargeBiomes; }
+        if (type && type->text == u"AMPLIFIED") { options.generator = WorldOptions::Generator::Amplified; }
+    }
     if (const auto *border = root.get("borderSettings")) {
         auto &b = options.border;
         b.centreX = int(border->number("centreX"));

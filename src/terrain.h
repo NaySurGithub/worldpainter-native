@@ -673,6 +673,9 @@ struct WorldOptions {
     bool mapFeatures = false;
     bool starterChest = true;
     WorldBorderSettings border;
+    // The Overworld's Minecraft generator beyond the painted land (Dimension.generator).
+    enum class Generator : quint8 { Default, LargeBiomes, Amplified };
+    Generator generator = Generator::Default;
     bool operator==(const WorldOptions &) const = default;
 };
 

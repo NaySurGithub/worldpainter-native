@@ -2428,6 +2428,10 @@ void Editor::exportMinecraftArea(std::optional<QRect> selectedTiles) {
     difficulty->addItems({"Peaceful", "Easy", "Normal", "Hard"});
     difficulty->setCurrentIndex(stored.difficulty);
     auto *commands = new QCheckBox("Enable commands", &dialog);
+    auto *generator = new QComboBox(&dialog);
+    generator->addItems({"Default", "Large Biomes", "Amplified"});
+    generator->setCurrentIndex(int(stored.generator));
+    generator->setToolTip("How Minecraft generates the land beyond the painted area");
     auto *structures = new QCheckBox("Generate structures beyond painted chunks", &dialog);
     structures->setChecked(stored.mapFeatures);
     auto *starter = new QCheckBox("Place a starter chest near spawn", &dialog);
@@ -2495,6 +2499,7 @@ void Editor::exportMinecraftArea(std::optional<QRect> selectedTiles) {
     layout->addRow("Minecraft version", edition);
     layout->addRow("Game mode", mode);
     layout->addRow("Difficulty", difficulty);
+    layout->addRow("Minecraft generator", generator);
     layout->addRow(commands);
     layout->addRow(structures);
     layout->addRow(starter);
@@ -2510,7 +2515,8 @@ void Editor::exportMinecraftArea(std::optional<QRect> selectedTiles) {
     const auto path = QDir(folder).filePath(safeFolderName(title->text()));
     // Like WorldPainter, the project remembers the choices for its next export and saves them.
     WorldOptions chosen{.gameType = WorldOptions::GameType(mode->currentIndex()), .difficulty = difficulty->currentIndex(),
-                        .allowCheats = commands->isChecked(), .mapFeatures = structures->isChecked(), .starterChest = starter->isChecked()};
+                        .allowCheats = commands->isChecked(), .mapFeatures = structures->isChecked(), .starterChest = starter->isChecked(),
+                        .generator = WorldOptions::Generator(generator->currentIndex())};
     if (borderBox->isChecked()) {
         chosen.border = {borderX->value(), borderZ->value(), borderSize->value(), safeZone->value(), warningBlocks->value(),
                          warningTime->value(), lerpTarget->value(), lerpTime->value(), float(damage->value())};
@@ -2518,6 +2524,7 @@ void Editor::exportMinecraftArea(std::optional<QRect> selectedTiles) {
     document_.setOptions(chosen);
     auto base = exportSettingsFor(chosen);
     const ExportSettings options{.mode = base.mode, .hardcore = base.hardcore, .difficulty = base.difficulty, .border = base.border,
+                                 .generator = base.generator,
                                  .structures = structures->isChecked(),
                                  .allowCommands = base.allowCommands, .edition = ExportSettings::Edition(edition->currentIndex()),
                                  .layout = (compatible->isEnabled() && compatible->isChecked()) ? ExportSettings::Layout::WorldPainter

@@ -4931,9 +4931,10 @@ Tag flatGeneratorOptions(const FlatBorder &preset, Edition edition) {
                     {"features", byte(preset.features)}, {"lakes", byte(0)}, {"biome", biome}});
 }
 
-Tag generationDimensions(qint64 seed, Edition edition, const Project &project) {
+Tag generationDimensions(qint64 seed, Edition edition, const Project &project, WorldOptions::Generator overworldGenerator = {}) {
     const bool legacy = edition == Edition::Java117;
-    const auto dimension = [seed, edition, legacy, &project](DimensionKey key, const char *name, const char *preset) {
+    using Generator = WorldOptions::Generator;
+    const auto dimension = [seed, edition, legacy, &project, overworldGenerator](DimensionKey key, const char *name, const char *preset) {
         const auto it = project.dimensions.constFind(key);
         if (it != project.dimensions.cend() && it->edges.endless()) {
             return ordered({{"generator", ordered({{"settings", flatGeneratorOptions(endlessBorder(*it, key, edition), edition)},
@@ -4942,12 +4943,18 @@ Tag generationDimensions(qint64 seed, Edition edition, const Project &project) {
         auto biomeSource = preset == std::string_view("end")
             ? ordered({{"seed", longInt(seed)}, {"type", string(id("the_end"))}})
             : ordered({{"preset", string(id(preset))}, {"type", string(id("multi_noise"))}});
-        if (legacy && preset == std::string_view("overworld")) {
-            biomeSource = ordered({{"seed", longInt(seed)}, {"large_biomes", byte(0)}, {"type", string(id("vanilla_layered"))}});
+        // Large Biomes and Amplified change the Overworld's noise settings (1.17: its layered biome source).
+        auto settings = string(id(preset));
+        const bool overworld = preset == std::string_view("overworld");
+        if (overworld && overworldGenerator == Generator::Amplified) { settings = string(id("amplified")); }
+        if (overworld && overworldGenerator == Generator::LargeBiomes && !legacy) { settings = string(id("large_biomes")); }
+        if (legacy && overworld) {
+            biomeSource = ordered({{"seed", longInt(seed)}, {"large_biomes", byte(overworldGenerator == Generator::LargeBiomes)},
+                                   {"type", string(id("vanilla_layered"))}});
         } else if (legacy && preset == std::string_view("nether")) {
             biomeSource = ordered({{"seed", longInt(seed)}, {"preset", string(id(preset))}, {"type", string(id("multi_noise"))}});
         }
-        return ordered({{"generator", ordered({{"settings", string(id(preset))}, {"seed", longInt(seed)},
+        return ordered({{"generator", ordered({{"settings", settings}, {"seed", longInt(seed)},
             {"biome_source", biomeSource}, {"type", string(id("noise"))}})}, {"type", string(id(name))}});
     };
     return ordered({{"minecraft:overworld", dimension(Overworld, "overworld", "overworld")},
@@ -4975,6 +4982,12 @@ Tag withOptions(const ExportSettings &settings, Tag data) {
     set("BorderSizeLerpTarget", decimal(border.sizeLerpTarget));
     set("BorderSizeLerpTime", longInt(border.sizeLerpTime));
     set("BorderDamagePerBlock", decimal(border.damagePerBlock));
+    // Minecraft 1.2–1.16 name the Overworld generator in the level (JavaLevel.setGenerator).
+    if (const auto name = data.fields.find("generatorName"); name != data.fields.end() && name->second.text == u"default" &&
+        settings.generator != WorldOptions::Generator::Default) {
+        name->second = string(settings.generator == WorldOptions::Generator::LargeBiomes ? "largeBiomes" : "amplified");
+        set("generatorVersion", integer(0));
+    }
     if (settings.hardcore && data.fields.contains("hardcore")) {
         data.fields["DifficultyLocked"] = byte(1);
         if (!data.keyOrder.isEmpty()) {
@@ -5024,7 +5037,7 @@ QByteArray legacyLevelData(const World &world, const ExportSettings &settings, i
             {"version", integer(19133)}, {"BorderSafeZone", decimal(5)}, {"BorderWarningBlocks", decimal(5)},
             {"BorderDamagePerBlock", decimal(0.2f)}, {"BorderWarningTime", decimal(15)}, {"LastPlayed", longInt(now)},
             {"WorldGenSettings", ordered({{"seed", longInt(world.seed)}, {"generate_features", byte(settings.structures)},
-                {"dimensions", generationDimensions(world.seed, settings.edition, project)}})},
+                {"dimensions", generationDimensions(world.seed, settings.edition, project, settings.generator)}})},
             {"BorderSizeLerpTarget", decimal(60000000)}, {"Version", versionTag}, {"LevelName", string(world.name)},
             {"BorderSize", decimal(60000000)}, {"DataVersion", version}, {"allowCommands", byte(settings.allowCommands)},
             {"SpawnDimension", string(id("overworld"))}}))}})), true);
@@ -5041,7 +5054,7 @@ QByteArray legacyLevelData(const World &world, const ExportSettings &settings, i
 
 QByteArray generationData(const World &world, const ExportSettings &settings, const Project &project) {
     return zip(write(ordered({{"data", ordered({{"generate_structures", byte(settings.structures)},
-        {"seed", longInt(world.seed)}, {"dimensions", generationDimensions(world.seed, settings.edition, project)}})},
+        {"seed", longInt(world.seed)}, {"dimensions", generationDimensions(world.seed, settings.edition, project, settings.generator)}})},
         {"DataVersion", integer(DataVersion261)}})), true);
 }
 
@@ -5077,7 +5090,7 @@ QByteArray levelData(const World &world, const ExportSettings &settings, qint64 
             {"GameType", integer(int(settings.mode))}, {"BorderCenterX", decimal(0)}, {"BorderWarningBlocks", decimal(5)},
             {"BorderDamagePerBlock", decimal(0.2f)},
             {"WorldGenSettings", ordered({{"seed", longInt(world.seed)}, {"generate_features", byte(settings.structures)},
-                {"dimensions", generationDimensions(world.seed, settings.edition, project)}})},
+                {"dimensions", generationDimensions(world.seed, settings.edition, project, settings.generator)}})},
             {"BorderSizeLerpTarget", decimal(60000000)},
             {"Version", ordered({{"Snapshot", byte(0)}, {"Id", version}, {"Name", string("WorldPainter")}})},
             {"allowCommands", byte(settings.allowCommands)}, {"SpawnDimension", string(id("overworld"))},
@@ -5099,7 +5112,7 @@ QByteArray levelData(const World &world, const ExportSettings &settings, qint64 
     nether.fields["type"] = string(id("the_nether"));
     auto end = compound({{"type", string(id("the_end"))}, {"generator", compound({{"type", string(id("noise"))},
         {"settings", string(id("end"))}, {"biome_source", compound({{"type", string(id("the_end"))}})}})}});
-    const auto generated = generationDimensions(world.seed, settings.edition, project);
+    const auto generated = generationDimensions(world.seed, settings.edition, project, settings.generator);
     for (const auto &[name, dimension] : {std::pair{"overworld", &overworld}, std::pair{"the_nether", &nether}, std::pair{"the_end", &end}}) {
         const auto &flat = generated.get(id(name));
         if (flat.get("generator").get("type").text == "minecraft:flat") { *dimension = flat; }
@@ -6617,6 +6630,7 @@ ExportSettings exportSettingsFor(const WorldOptions &options) {
     settings.structures = options.mapFeatures;
     settings.starterChest = options.starterChest;
     settings.border = options.border;
+    settings.generator = options.generator;
     return settings;
 }
 
