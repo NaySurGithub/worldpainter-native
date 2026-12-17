@@ -3745,6 +3745,36 @@ void carveTunnelLayer(RenderCache &chunks, const World &world, const TunnelLayer
             }
         }
     });
+    // Then the floor dimension's first pass layers (Ground Cover) render over each visited chunk as a whole, measured
+    // against the floor dimension's heights, also outside the cave.
+    if (!pattern.groundCover().empty()) {
+        const int chunkX1 = area.left() >> 4, chunkX2 = area.right() >> 4, chunkZ1 = area.top() >> 4, chunkZ2 = area.bottom() >> 4;
+        for (int tileX = chunkX1 >> 3; tileX <= chunkX2 >> 3; ++tileX) {
+            for (int tileY = chunkZ1 >> 3; tileY <= chunkZ2 >> 3; ++tileY) {
+                if (!helper.distances().tileHasLayer(tileX, tileY)) { continue; }
+                for (int cx = 0; cx < 8; ++cx) {
+                    for (int cz = 0; cz < 8; ++cz) {
+                        const int chunkX = (tileX << 3) | cx, chunkZ = (tileY << 3) | cz;
+                        if (chunkX < chunkX1 || chunkX > chunkX2 || chunkZ < chunkZ1 || chunkZ > chunkZ2) { continue; }
+                        const auto found = chunks.find({chunkX, chunkZ});
+                        if (found == chunks.end() || found->second.blocks.empty()) { continue; }
+                        auto &chunk = found->second;
+                        const auto surfaceGround = chunk.ground;
+                        const QPoint origin(chunkX * ChunkSize, chunkZ * ChunkSize);
+                        for (int column = 0; column < ChunkColumns; ++column) {
+                            const QPoint point = origin + QPoint(column % ChunkSize, column / ChunkSize);
+                            const int height = floorHeight(point);
+                            chunk.ground[column] = height == std::numeric_limits<int>::max() ? std::numeric_limits<int>::min() : height;
+                        }
+                        const int bottom = chunk.firstSection * ChunkSize;
+                        const int top = bottom + int(chunk.blocks.size()) * ChunkSize - 1;
+                        for (const auto &cover : pattern.groundCover()) { applyGroundCover(*floor, chunk, cover, catalog, origin, bottom, top); }
+                        chunk.ground = surfaceGround;
+                    }
+                }
+            }
+        }
+    }
     Q_UNUSED(settings)
 }
 
@@ -5714,12 +5744,14 @@ static void exportDimension(const World &world, const World *ceiling, const QMap
         const auto *floor = caveFloors.value(*layer.floorDimensionId);
         // The cave floor dimension's second pass layers (Plants, trees, Custom Objects, Frost) run with the tunnel's
         // ADD_FEATURES stage; its first pass and carving layers are not exported yet.
-        require(floor->groundCover.isEmpty() && floor->tunnelLayers.isEmpty() &&
-                floor->combinedLayers.isEmpty() && floor->undergroundPockets.isEmpty() &&
+        // WorldPainter does not support Caves, Caverns, Chasms, Resources, tunnel layers and Underground Pockets on
+        // cave floor dimensions (TunnelLayer.isLayerTypeSupportedForCaveFloorDimension), and fails on Combined Layers
+        // there.
+        require(floor->tunnelLayers.isEmpty() && floor->combinedLayers.isEmpty() && floor->undergroundPockets.isEmpty() &&
                 std::none_of(floor->cells.cbegin(), floor->cells.cend(), [](const Cell &cell) {
                     return cell.present && (cell.resourceLevel || cell.cavernLevel || cell.chasmLevel || cell.caveLevel);
                 }),
-                "Resources, Ground Cover, Underground Pockets, Combined, tunnel and cave layers on a cave floor dimension are not supported by this exporter yet.");
+                "WorldPainter does not export Resources, Underground Pockets, Combined, tunnel and cave layers on a cave floor dimension.");
         auto floorPattern = std::make_unique<SurfacePattern>(*floor, settings, key, catalog);
         floorPattern->shareStoneRandom(&stoneMixRandom);
         caveFloorPatterns.emplace(&layer, std::pair{floor, std::move(floorPattern)});
