@@ -5579,13 +5579,14 @@ static void exportDimension(const World &world, const World *ceiling, const QMap
             require(layer->floorDimensionId && floatingFloors.contains(*layer->floorDimensionId),
                     "A Floating Dimension layer has no floating dimension in this project.");
             const auto *floor = floatingFloors.value(*layer->floorDimensionId);
-            require(floor->groundCover.isEmpty() && floor->plantLayers.isEmpty() && floor->objectLayers.isEmpty() && floor->tunnelLayers.isEmpty() &&
+            // The floating dimension's second pass layers (Plants, trees, Custom Objects, Frost) run with the layer's
+            // ADD_FEATURES stage; its first pass and carving layers are not exported yet.
+            require(floor->groundCover.isEmpty() && floor->tunnelLayers.isEmpty() &&
                     floor->combinedLayers.isEmpty() && floor->undergroundPockets.isEmpty() &&
                     std::none_of(floor->cells.cbegin(), floor->cells.cend(), [](const Cell &cell) {
-                        return cell.present && (cell.cavernLevel || cell.chasmLevel || cell.caveLevel || hasLayer(cell, Layer::Frost) ||
-                                                std::any_of(cell.forest.cbegin(), cell.forest.cend(), [](auto level) { return level > 0; }));
+                        return cell.present && (cell.cavernLevel || cell.chasmLevel || cell.caveLevel);
                     }),
-                    "Layers painted on a floating dimension are not supported by this exporter yet.");
+                    "Ground Cover, Underground Pockets, Combined, tunnel and cave layers on a floating dimension are not supported by this exporter yet.");
             require(!layer->applyBiomesAboveGround && !layer->applyBiomesBelowGround,
                     "Floating dimension biomes are not supported by this exporter yet.");
             const qint64 floorSeed = floor->surfaceSettings ? floor->surfaceSettings->terrainSeed : floor->seed;
@@ -5602,13 +5603,14 @@ static void exportDimension(const World &world, const World *ceiling, const QMap
         if (!layer.exportLayer || layer.painted.isEmpty() || !layer.painted.count(true)) { continue; }
         require(caveFloors.contains(*layer.floorDimensionId), "A Custom Cave/Tunnel layer has no floor dimension in this project.");
         const auto *floor = caveFloors.value(*layer.floorDimensionId);
-        require(floor->groundCover.isEmpty() && floor->plantLayers.isEmpty() && floor->objectLayers.isEmpty() && floor->tunnelLayers.isEmpty() &&
+        // The cave floor dimension's second pass layers (Plants, trees, Custom Objects, Frost) run with the tunnel's
+        // ADD_FEATURES stage; its first pass and carving layers are not exported yet.
+        require(floor->groundCover.isEmpty() && floor->tunnelLayers.isEmpty() &&
                 floor->combinedLayers.isEmpty() && floor->undergroundPockets.isEmpty() &&
                 std::none_of(floor->cells.cbegin(), floor->cells.cend(), [](const Cell &cell) {
-                    return cell.present && (cell.resourceLevel || cell.cavernLevel || cell.chasmLevel || cell.caveLevel || hasLayer(cell, Layer::Frost) ||
-                                            std::any_of(cell.forest.cbegin(), cell.forest.cend(), [](auto level) { return level > 0; }));
+                    return cell.present && (cell.resourceLevel || cell.cavernLevel || cell.chasmLevel || cell.caveLevel);
                 }),
-                "Layers painted on a cave floor dimension are not supported by this exporter yet.");
+                "Resources, Ground Cover, Underground Pockets, Combined, tunnel and cave layers on a cave floor dimension are not supported by this exporter yet.");
         auto floorPattern = std::make_unique<SurfacePattern>(*floor, settings, key, catalog);
         floorPattern->shareStoneRandom(&stoneMixRandom);
         caveFloorPatterns.emplace(&layer, std::pair{floor, std::move(floorPattern)});
@@ -5786,6 +5788,94 @@ static void exportDimension(const World &world, const World *ceiling, const QMap
         if (a.palette.isNull() != b.palette.isNull()) { return !a.palette.isNull(); }
         return a.name < b.name || (a.name == b.name && a.id < b.id);
     });
+    // A floor dimension's second pass layers in Layer.compareTo order, for AbstractTunnelLayerExporter.addFeatures.
+    struct FloorFeatures {
+        std::vector<FeatureLayer> layers;
+        bool frost = false;
+        FrostSettings frostSettings;
+        // The floor dimension with every column of its tiles present, as its Java exporters see it.
+        std::shared_ptr<World> whole;
+    };
+    const auto floorFeaturesOf = [&](const World &floor) {
+        FloorFeatures result;
+        result.whole = std::make_shared<World>(floor);
+        for (auto &cell : result.whole->cells) {
+            if (cell.hasHiddenHeightSample) { cell.present = true; }
+        }
+        for (int i = 0; i < int(TreeLayers.size()); ++i) {
+            const auto tree = TreeLayers[i];
+            const bool everywhere = floor.treeSettings[i] && floor.treeSettings[i]->minimumLevel > 0;
+            if (everywhere || std::any_of(floor.cells.cbegin(), floor.cells.cend(), [i](const Cell &cell) { return cell.forest[i] != 0; })) {
+                result.layers.push_back({std::nullopt, treeLayerPriority(tree), QString(), QString::fromLatin1(name(tree)), QString(), nullptr, nullptr, tree});
+            }
+        }
+        for (auto it = floor.plantLayers.cbegin(); it != floor.plantLayers.cend(); ++it) {
+            if (it->exportLayer && !it->painted.isEmpty() && it->painted.count(true)) {
+                result.layers.push_back({it->exportIndex, 35, it->palette, it->name, it.key(), &it.value(), nullptr});
+            }
+        }
+        for (auto it = floor.objectLayers.cbegin(); it != floor.objectLayers.cend(); ++it) {
+            if (!it->exportLayer || it->painted.isEmpty() || it->painted.count('\0') == it->painted.size()) { continue; }
+            result.layers.push_back({it->exportIndex, 50, it->palette, it->name, it.key(), nullptr, &it.value()});
+        }
+        std::stable_sort(result.layers.begin(), result.layers.end(), [](const FeatureLayer &a, const FeatureLayer &b) {
+            if (a.exportIndex || b.exportIndex) {
+                if (a.exportIndex && b.exportIndex) { return *a.exportIndex < *b.exportIndex; }
+                return a.exportIndex.has_value();
+            }
+            if (a.priority != b.priority) { return a.priority < b.priority; }
+            if (a.plants && b.plants) { return plantLayerOrder(*a.plants, a.id, *b.plants, b.id); }
+            if (!a.palette.isNull() && !b.palette.isNull() && a.palette != b.palette) { return a.palette < b.palette; }
+            if (a.palette.isNull() != b.palette.isNull()) { return !a.palette.isNull(); }
+            return a.name < b.name || (a.name == b.name && a.id < b.id);
+        });
+        result.frostSettings = floor.frostSettings.value_or(FrostSettings{});
+        result.frost = result.frostSettings.everywhere ||
+            std::any_of(floor.cells.cbegin(), floor.cells.cend(), [](const Cell &cell) { return cell.present && hasLayer(cell, Layer::Frost); });
+        return result;
+    };
+    // The surface's Custom Cave/Tunnel and Floating Dimension layers in Layer.compareTo order, with the floor dimension
+    // whose second pass layers their ADD_FEATURES stage runs.
+    std::vector<std::pair<const TunnelLayer *, const World *>> featureTunnels;
+    std::map<const World *, FloorFeatures> floorFeatures;
+    {
+        std::vector<std::pair<QString, const TunnelLayer *>> ordered;
+        if (settings.includeCaverns) {
+            for (auto it = world.tunnelLayers.cbegin(); it != world.tunnelLayers.cend(); ++it) {
+                if (it->floating) { continue; }
+                if (it->exportLayer && !it->painted.isEmpty() && it->painted.count(true)) { ordered.emplace_back(it.key(), &it.value()); }
+            }
+        }
+        for (const auto &island : floatingIslands) {
+            for (auto it = world.tunnelLayers.cbegin(); it != world.tunnelLayers.cend(); ++it) {
+                if (&it.value() == island.layer) { ordered.emplace_back(it.key(), island.layer); }
+            }
+        }
+        std::stable_sort(ordered.begin(), ordered.end(), [](const auto &a, const auto &b) {
+            const auto &x = *a.second, &y = *b.second;
+            if (x.exportIndex || y.exportIndex) {
+                if (x.exportIndex && y.exportIndex) { return *x.exportIndex < *y.exportIndex; }
+                return x.exportIndex.has_value();
+            }
+            if (!x.palette.isNull() && !y.palette.isNull() && x.palette != y.palette) { return x.palette < y.palette; }
+            if (x.palette.isNull() != y.palette.isNull()) { return !x.palette.isNull(); }
+            return x.name < y.name || (x.name == y.name && a.first < b.first);
+        });
+        for (const auto &[id, layer] : ordered) {
+            const World *floor = nullptr;
+            if (layer->floating) {
+                for (const auto &island : floatingIslands) { if (island.layer == layer) { floor = island.floor; } }
+            } else if (const auto found = caveFloorPatterns.find(layer); found != caveFloorPatterns.end()) {
+                floor = found->second.first;
+            }
+            if (floor && !floorFeatures.contains(floor)) {
+                auto features = floorFeaturesOf(*floor);
+                if (features.layers.empty() && !features.frost) { floor = nullptr; }
+                else { floorFeatures.emplace(floor, std::move(features)); }
+            }
+            featureTunnels.emplace_back(layer, floor);
+        }
+    }
     // The ceiling's second pass (AbstractWorldExporter with an InvertedWorld): its Plants, tree and Custom Objects layers,
     // after the surface's. Java drops the ceiling's object fixups.
     std::vector<FeatureLayer> ceilingFeatures;
@@ -5832,11 +5922,19 @@ static void exportDimension(const World &world, const World *ceiling, const QMap
     // Objects that cross a region border are placed by WorldPainter's fixups after the surrounding regions have been
     // written. The exporter keeps the chunks those objects can reach: a band along each region edge as wide as the
     // largest object, plus the blocks the post-processing reads around it.
-    const bool objectFixups = std::any_of(featureLayers.cbegin(), featureLayers.cend(), [](const FeatureLayer &layer) { return layer.objects; });
+    const bool objectFixups = std::any_of(featureLayers.cbegin(), featureLayers.cend(), [](const FeatureLayer &layer) { return layer.objects; }) ||
+        std::any_of(floorFeatures.cbegin(), floorFeatures.cend(), [](const auto &entry) {
+            return std::any_of(entry.second.layers.cbegin(), entry.second.layers.cend(), [](const FeatureLayer &layer) { return layer.objects; }); });
     int fixupReach = 0;
     for (const auto &layer : featureLayers) {
         if (!layer.objects) { continue; }
         for (const auto &object : layer.objects->objects) { fixupReach = std::max({fixupReach, object.size.x, object.size.y}); }
+    }
+    for (const auto &[floor, features] : floorFeatures) {
+        for (const auto &layer : features.layers) {
+            if (!layer.objects) { continue; }
+            for (const auto &object : layer.objects->objects) { fixupReach = std::max({fixupReach, object.size.x, object.size.y}); }
+        }
     }
     // Objects are anchored up to 16 blocks outside the region (its border chunks) and reach one object width further;
     // the post-processing reads one block around them.
@@ -5874,15 +5972,17 @@ static void exportDimension(const World &world, const World *ceiling, const QMap
         }
         for (const auto &[region, fixups] : batches) {
             for (const auto &fixup : *fixups) {
-                if (!applyObjectFixup(world, fixup, target, pattern.bottomless())) { continue; }
+                // WPObjectFixup.fixup measures against the exported dimension, also for a floor dimension's objects.
+                const World &placedIn = world;
+                if (!applyObjectFixup(placedIn, fixup, target, pattern.bottomless())) { continue; }
                 const int x1 = fixup.x1(), x2 = fixup.x2() - 1, y1 = fixup.y1(), y2 = fixup.y2() - 1;
                 // WPObjectFixup reapplies Frost over the object: with default settings where the object stands on Frost,
                 // otherwise only when the dimension's Frost settings apply everywhere.
                 const QPoint origin(fixup.x, fixup.y);
-                if (world.contains(origin) && hasLayer(world.at(origin), Layer::Frost)) {
-                    frostColumns(target, world, x1, x2, y1, y2, FrostSettings{}, fixupFrostRandom);
-                } else if (world.frostSettings && world.frostSettings->everywhere) {
-                    frostColumns(target, world, x1, x2, y1, y2, *world.frostSettings, fixupFrostRandom);
+                if (placedIn.contains(origin) && hasLayer(placedIn.at(origin), Layer::Frost)) {
+                    frostColumns(target, placedIn, x1, x2, y1, y2, FrostSettings{}, fixupFrostRandom);
+                } else if (placedIn.frostSettings && placedIn.frostSettings->everywhere) {
+                    frostColumns(target, placedIn, x1, x2, y1, y2, *placedIn.frostSettings, fixupFrostRandom);
                 }
                 const int minZ = std::max(fixup.z1() - 1, fixupMinHeight), maxZ = std::min(fixup.z2() + 1, fixupMaxHeight) - 1;
                 postProcessObjects(target, x1, x2, y1, y2, minZ, maxZ, !settings.calculateLeafDistances);
@@ -6152,6 +6252,7 @@ static void exportDimension(const World &world, const World *ceiling, const QMap
         const auto carveRegion = [&](RenderCache &target, const World &w, const SurfacePattern &p, const std::vector<const TunnelLayer *> &layers,
                                      bool carveCaves, bool decTunnels, bool decCaverns, bool decChasms, const CaveLayerSettings &cavesSettings,
                                      const CaveLayerSettings &cavernsSettings, const CaveLayerSettings &chasmsSettings,
+                                     const std::vector<std::pair<const TunnelLayer *, const World *>> &tunnelFeatures,
                                      decltype(job->fixups) &fixups) {
             TunnelCuts cuts;
             if (!layers.empty()) {
@@ -6167,12 +6268,39 @@ static void exportDimension(const World &world, const World *ceiling, const QMap
             if (carveCaves) { carveTunnels(target, w, p, core, minY, maxY, cavesSettings, decTunnels ? &cuts : nullptr, catalog); }
             if (decCaverns) { decorateCaveLayer(target, w, p, area, Layer::Caverns, cavernsSettings, settings.edition, minY, maxY, dripstoneBlocks, lushBlocks, plantVariants); }
             if (decChasms) { decorateCaveLayer(target, w, p, area, Layer::Chasms, chasmsSettings, settings.edition, minY, maxY, dripstoneBlocks, lushBlocks, plantVariants); }
-            if (std::any_of(layers.cbegin(), layers.cend(), [](const TunnelLayer *layer) {
-                    return !layer->floorLayers.isEmpty() || !layer->roofLayers.isEmpty(); })) {
+            if (std::any_of(tunnelFeatures.cbegin(), tunnelFeatures.cend(), [](const auto &entry) {
+                    return entry.second || (!entry.first->floating && (!entry.first->floorLayers.isEmpty() || !entry.first->roofLayers.isEmpty())); })) {
                 const int maxHeight = (key == Overworld || oldHeight ? lastBuildHeight(settings.edition) : 255) + 1;
                 CacheObjectWorld objects(target, catalog, minY, maxHeight, settings.edition != Edition::Java112 && settings.edition != Edition::McRegion);
                 const auto seed = w.surfaceSettings ? w.surfaceSettings->terrainSeed : w.seed;
-                for (const auto *layer : layers) {
+                for (const auto &[layer, floorWorld] : tunnelFeatures) {
+                    if (floorWorld) {
+                        // AbstractTunnelLayerExporter.addFeatures with a floor dimension: that dimension's second pass
+                        // layers, measured against its own heights.
+                        const auto &features = floorFeatures.at(floorWorld);
+                        const World &floorWhole = *features.whole;
+                        const auto floorSeed = floorWorld->surfaceSettings ? floorWorld->surfaceSettings->terrainSeed : floorWorld->seed;
+                        const bool floorBottomless = floorWorld->surfaceSettings && floorWorld->surfaceSettings->bottomless;
+                        const PlantExportArea tiles{rx * 4, rx * 4 + 3, rz * 4, rz * 4 + 3};
+                        const QRect regionArea(rx * 512 - 16, rz * 512 - 16, 544, 544), exportedArea(rx * 512, rz * 512, 512, 512);
+                        for (const auto &feature : features.layers) {
+                            if (feature.plants) { exportPlants(floorWhole, *feature.plants, objects, tiles, floorSeed, plantsRandom, floorBottomless); }
+                            else if (!feature.objects) { exportTrees(floorWhole, feature.tree, objects, regionArea, floorSeed, floorBottomless); }
+                            else {
+                                auto placed = exportCustomObjects(floorWhole, *feature.objects, objects, regionArea, exportedArea, floorSeed, floorBottomless);
+                                std::move(placed.begin(), placed.end(), std::back_inserter(fixups));
+                            }
+                        }
+                        if (features.frost) {
+                            for (auto &[position, chunk] : target) {
+                                if (chunk.blocks.empty()) { continue; }
+                                const int x = position.first * ChunkSize, z = position.second * ChunkSize;
+                                frostColumns(objects, floorWhole, x, x + 15, z, z + 15, features.frostSettings, frostRandom);
+                            }
+                        }
+                        continue;
+                    }
+                    if (layer->floating) { continue; }
                     const auto floor = caveFloorPatterns.find(layer);
                     tunnelFloorLayers(target, w, *layer, area, core, p.bottomless() ? minY : minY + 1, maxY, seed, objects, plantsRandom,
                                       p.bottomless(), catalog, fixups, floor == caveFloorPatterns.end() ? nullptr : floor->second.first);
@@ -6186,7 +6314,8 @@ static void exportDimension(const World &world, const World *ceiling, const QMap
             }
         };
         phase("caves");
-        carveRegion(cache, world, pattern, tunnelLayers, tunnels, decorateTunnels, decorateCaverns, decorateChasms, caves, caverns, chasms, regionFixups);
+        carveRegion(cache, world, pattern, tunnelLayers, tunnels, decorateTunnels, decorateCaverns, decorateChasms, caves, caverns, chasms,
+                    featureTunnels, regionFixups);
         phase("layers");
         if (!featureLayers.empty()) {
             const int maxHeight = (key == Overworld || oldHeight ? lastBuildHeight(settings.edition) : 255) + 1;
@@ -6223,8 +6352,11 @@ static void exportDimension(const World &world, const World *ceiling, const QMap
                 const int maxZ = maxHeight + minY - delta - 1;
                 auto flipped = invertedCache(cache, target, maxZ, minY, maxHeight);
                 decltype(job->fixups) dropped;
+                std::vector<std::pair<const TunnelLayer *, const World *>> roofTunnels;
+                for (const auto *layer : roofCaves->tunnelLayers) { roofTunnels.emplace_back(layer, nullptr); }
                 carveRegion(flipped, *ceiling, *ceilingPattern, roofCaves->tunnelLayers, roofCaves->tunnels, roofCaves->decorateTunnels,
-                            roofCaves->decorateCaverns, roofCaves->decorateChasms, roofCaves->caves, roofCaves->caverns, roofCaves->chasms, dropped);
+                            roofCaves->decorateCaverns, roofCaves->decorateChasms, roofCaves->caves, roofCaves->caverns, roofCaves->chasms,
+                            roofTunnels, dropped);
                 restoreInvertedCache(cache, flipped, target, maxZ, minY, maxHeight);
             }
             InvertedObjectWorld inverted(target, delta);
@@ -6250,7 +6382,9 @@ static void exportDimension(const World &world, const World *ceiling, const QMap
         {
             const int maxHeight = (key == Overworld || oldHeight ? lastBuildHeight(settings.edition) : 255) + 1;
             CacheObjectWorld target(cache, catalog, minY, maxHeight, settings.edition != Edition::Java112 && settings.edition != Edition::McRegion);
-            if (std::any_of(featureLayers.cbegin(), featureLayers.cend(), [](const FeatureLayer &layer) { return !layer.plants; })) {
+            if (std::any_of(featureLayers.cbegin(), featureLayers.cend(), [](const FeatureLayer &layer) { return !layer.plants; }) ||
+                std::any_of(floorFeatures.cbegin(), floorFeatures.cend(), [](const auto &entry) {
+                    return std::any_of(entry.second.layers.cbegin(), entry.second.layers.cend(), [](const FeatureLayer &layer) { return !layer.plants; }); })) {
                 postProcessObjects(target, minX * ChunkSize, maxX * ChunkSize + 15, minZ * ChunkSize, maxZ * ChunkSize + 15,
                                    std::numeric_limits<int>::min(), std::numeric_limits<int>::max(), !settings.calculateLeafDistances);
             }

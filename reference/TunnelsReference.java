@@ -63,8 +63,8 @@ public final class TunnelsReference {
             case "objects-world" -> build(args[1].equals("112"), new File(args[2]), true, false);
             case "ceiling-world" -> buildCeiling(args[1].equals("112"), new File(args[2]));
             case "ceiling-caves-world" -> buildCeilingCaves(args[1].equals("112"), new File(args[2]), args.length < 4 || !args[3].equals("tunnels-only"));
-            case "cavefloor-world" -> buildCaveFloor(args[1].equals("112"), new File(args[2]));
-            case "floating-world" -> buildFloating(args[1].equals("112"), new File(args[2]));
+            case "cavefloor-world" -> buildCaveFloor(args[1].equals("112"), new File(args[2]), args.length > 3 && args[3].equals("layers"));
+            case "floating-world" -> buildFloating(args[1].equals("112"), new File(args[2]), args.length > 3 && args[3].equals("layers"));
             case "roof-world" -> build(args[1].equals("112"), new File(args[2]), true, true);
             case "export" -> export(load(args[1]), new File(args[2]));
             case "preset" -> {
@@ -433,7 +433,7 @@ public final class TunnelsReference {
 
     // A Custom Cave/Tunnel layer with a floor dimension: the cave floor, its flooding and its biome come from that
     // dimension, and its top layer is laid where the cave has room.
-    private static void buildCaveFloor(boolean legacy, File file) throws Exception {
+    private static void buildCaveFloor(boolean legacy, File file, boolean floorLayers) throws Exception {
         final var platform = legacy ? DefaultPlugin.JAVA_ANVIL : DefaultPlugin.JAVA_ANVIL_1_21_11;
         final int minHeight = legacy ? 0 : -64, maxHeight = legacy ? 256 : 320;
         final var factory = TileFactoryFactory.createFlatTileFactory(123L, Terrain.STONE, minHeight, maxHeight, 58, minHeight, false, false);
@@ -480,6 +480,7 @@ public final class TunnelsReference {
             }
         }
         cave.updateFloorDimension(surface, "Floored cave Floor");
+        if (floorLayers) { paintFloorLayers(floor, "cave"); }
         final var method = WorldIO.class.getDeclaredMethod("getMetadata");
         method.setAccessible(true);
         @SuppressWarnings("unchecked")
@@ -492,7 +493,7 @@ public final class TunnelsReference {
     }
 
     // A Floating Dimension layer: grass islands with flowers above the surface, built from their own dimension.
-    private static void buildFloating(boolean legacy, File file) throws Exception {
+    private static void buildFloating(boolean legacy, File file, boolean floorLayers) throws Exception {
         final var platform = legacy ? DefaultPlugin.JAVA_ANVIL : DefaultPlugin.JAVA_ANVIL_1_21_11;
         final int minHeight = legacy ? 0 : -64, maxHeight = legacy ? 256 : 320;
         final var factory = TileFactoryFactory.createFlatTileFactory(123L, Terrain.STONE, minHeight, maxHeight, 58, minHeight, false, false);
@@ -549,6 +550,10 @@ public final class TunnelsReference {
             }
         }
         for (TunnelLayer layer : layers) { layer.updateFloorDimension(surface, layer.getName() + " Floor"); }
+        if (floorLayers) {
+            paintFloorLayers(world.getDimension(new Dimension.Anchor(0, Dimension.Role.FLOATING_FLOOR, false, 0)), "island");
+            paintFloorLayers(world.getDimension(new Dimension.Anchor(0, Dimension.Role.FLOATING_FLOOR, false, 1)), "sheer");
+        }
         final var method = WorldIO.class.getDeclaredMethod("getMetadata");
         method.setAccessible(true);
         @SuppressWarnings("unchecked")
@@ -557,6 +562,36 @@ public final class TunnelsReference {
         try (var out = new ObjectOutputStream(new GZIPOutputStream(new FileOutputStream(file)))) {
             out.writeObject(metadata);
             out.writeObject(world);
+        }
+    }
+
+    // Second pass layers on a floor dimension: Plants, Custom Objects, a forest and Frost, painted over its tiles.
+    private static void paintFloorLayers(Dimension floor, String name) throws Exception {
+        final var plantId = Layer.class.getDeclaredField("id");
+        plantId.setAccessible(true);
+        final var flowers = new org.pepsoft.worldpainter.layers.plants.PlantLayer("Floor flowers " + name, "Flowers and grass", Color.YELLOW);
+        plantId.set(flowers, "Reference floor flowers " + name);
+        flowers.setOnlyOnValidBlocks(false);
+        plant(flowers, 25, 5, 1, 1);
+        plant(flowers, 0, 3, 1, 1);
+        final var folder = java.nio.file.Path.of(System.getProperty("wp.objects", "tests/fixtures/objects"));
+        final var holly = org.pepsoft.worldpainter.layers.bo2.Bo2Object.load(folder.resolve("holly.bo2").toFile());
+        holly.setAttribute(org.pepsoft.worldpainter.objects.WPObject.ATTRIBUTE_FILE, null);
+        holly.setAttribute(org.pepsoft.worldpainter.objects.WPObject.ATTRIBUTE_RANDOM_ROTATION, true);
+        final var grove = new org.pepsoft.worldpainter.layers.Bo2Layer(
+                new org.pepsoft.worldpainter.layers.bo2.Bo2ObjectTube("Floor grove " + name, new ArrayList<>(List.of(holly))), "Floor grove objects", Color.GREEN);
+        plantId.set(grove, "Reference floor grove " + name);
+        grove.setDensity(4);
+        floor.setCustomLayers(new ArrayList<>(List.of(flowers, grove)));
+        for (Tile tile : floor.getTiles()) {
+            for (int x = 0; x < 128; x++) {
+                for (int z = 0; z < 128; z++) {
+                    if ((x + z) % 3 != 0) { tile.setBitLayerValue(flowers, x, z, true); }
+                    if (x < 64) { tile.setLayerValue(grove, x, z, 6 + (x + z) % 10); }
+                    else if (z < 64) { tile.setLayerValue(org.pepsoft.worldpainter.layers.DeciduousForest.INSTANCE, x, z, 9); }
+                    if ((x + 2 * z) % 5 == 0) { tile.setBitLayerValue(Frost.INSTANCE, x, z, true); }
+                }
+            }
         }
     }
 

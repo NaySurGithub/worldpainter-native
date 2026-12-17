@@ -1077,7 +1077,9 @@ static LegacyImport decode(const Surface &surface) {
             cell.readOnly = bit(masks.readOnly, chunk);
             cell.hasHiddenHeightSample = !cell.present;
             cell.annotation = nibble(masks.annotations, i);
-            if (!cell.present) { continue; }
+            // Floor dimensions keep the data of the columns outside their cave or island: Java's exporters for their
+            // second pass layers read them.
+            if (!cell.present && surface.key.role != DimensionKey::Role::CaveFloor && surface.key.role != DimensionKey::Role::FloatingFloor) { continue; }
             const int water = job.tall ? qFromBigEndian<quint16>(job.waters.constData() + i * 2) : quint8(job.waters[i]);
             cell.water = std::clamp(water + job.offset, MinY, MaxY);
             const int material = quint8(job.materials[i]);
