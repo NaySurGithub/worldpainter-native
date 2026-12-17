@@ -648,17 +648,31 @@ private:
         TileMask voids(TileArea), lava(TileArea), frost(TileArea), selected(TileArea), absentBlocks(TileArea);
         TileMask absentChunks(64), protectedChunks(64);
         std::array<int, 64> presentPerChunk{};
+        // Chunks without present columns whose columns all keep their data: Java marks them NotPresent and stores
+        // the factory terrain under that flag (Dimension scaling does this), without per-block absence.
+        std::array<bool, 64> storedAbsentChunk;
+        storedAbsentChunk.fill(true);
+        for (int i = 0; i < TileArea; ++i) {
+            const QPoint position = origin + QPoint(i % TileSize, i / TileSize);
+            const int chunk = i / TileSize / 16 * 8 + i % TileSize / 16;
+            const auto *cell = world.bounds.contains(position) ? &world.at(position) : nullptr;
+            if (!cell || cell->present || !cell->hasHiddenHeightSample || cell->rawHeightOverride != Cell::NoRawOverride || !cell->storedAbsent) {
+                storedAbsentChunk[chunk] = false;
+            }
+        }
         for (int i = 0; i < TileArea; ++i) {
             const int x = i % TileSize, z = i / TileSize;
             const QPoint position = origin + QPoint(x, z);
             const int chunk = z / 16 * 8 + x / 16;
             const auto *cell = world.bounds.contains(position) ? &world.at(position) : nullptr;
-            if (!cell || !cell->present) {
+            const bool storedAbsent = storedAbsentChunk[chunk];
+            if ((!cell || !cell->present) && !storedAbsent) {
                 absentBlocks.set(i);
                 voids.set(i);
                 if (!cell || !cell->hasHiddenHeightSample) { continue; }
                 anyHidden = true;
             }
+            if (storedAbsent) { anyHidden = true; }
             const qint64 raw = qint64(cell->rawHeight()) + qint64(MinY - minimum) * 256;
             if (raw < (tall ? std::numeric_limits<qint32>::min() : 0) ||
                 raw > (tall ? std::numeric_limits<qint32>::max() : 65535)) {
@@ -666,12 +680,14 @@ private:
             }
             if (tall) { qToBigEndian<qint32>(raw, heights.data() + i * 4); }
             else { qToBigEndian<quint16>(raw, heights.data() + i * 2); }
-            if (!cell->present) { continue; }
+            if (!cell->present && !storedAbsent) { continue; }
             if (hasLayer(*cell, Layer::Snow) || hasLayer(*cell, Layer::Sand)) {
                 throw std::runtime_error("Save this project as .wpnative to preserve the Snow cover and Sand cover layers.");
             }
-            anyPresent = true;
-            ++presentPerChunk[chunk];
+            if (cell->present) {
+                anyPresent = true;
+                ++presentPerChunk[chunk];
+            }
             const int water = std::clamp(int(cell->water), minimum, maximum - 1) - minimum;
             if (tall) { qToBigEndian<quint16>(water, waters.data() + i * 2); }
             else { waters[i] = char(water); }

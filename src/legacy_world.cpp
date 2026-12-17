@@ -1481,7 +1481,7 @@ void writeLegacyCopy(QByteArrayView source, const Project &project, const QStrin
                         }
                     }
                 }
-                if ((edited.present || (edited.hasHiddenHeightSample && !old.present)) &&
+                if ((edited.present || (edited.hasHiddenHeightSample && (!old.present || edited.storedAbsent))) &&
                     old.rawHeight() != edited.rawHeight()) {
                     const qint64 raw = qint64(edited.rawHeight()) + qint64(MinY - offset) * 256;
                     require(tall ? raw >= std::numeric_limits<qint32>::min() && raw <= std::numeric_limits<qint32>::max()
@@ -1490,7 +1490,8 @@ void writeLegacyCopy(QByteArrayView source, const Project &project, const QStrin
                     if (tall) { qToBigEndian<qint32>(raw, offsetOf(heights, "Missing Java height buffer.", i * 4, 4)); }
                     else { qToBigEndian<quint16>(raw, offsetOf(heights, "Missing Java height buffer.", i * 2, 2)); }
                 }
-                if (!edited.present) { continue; }
+                // Absent columns with a hidden height sample keep their full data, as Java stores it under NotPresent.
+                if (!edited.present && !edited.storedAbsent) { continue; }
                 if (!old.present || old.water != edited.water) {
                     require(edited.water >= offset && edited.water <= ceiling - 1,
                             "An edited water level is outside the Java project's build height.");

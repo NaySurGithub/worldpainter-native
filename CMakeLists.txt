@@ -159,6 +159,10 @@ if(BUILD_TESTING)
         c917d1aa0eaa5bcb62111ec840e4ab062f9c50487fbf7e424f60539266550c2a)
     add_test(NAME custom_annotations COMMAND worldpainter_checks --custom-annotations
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/custom-annotations.world" "${CMAKE_CURRENT_BINARY_DIR}/custom-annotations")
+    add_test(NAME dimension_scale_up COMMAND worldpainter_checks --scale
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/combined-layers.world" "${CMAKE_CURRENT_BINARY_DIR}/combined-scaled.world" 150)
+    add_test(NAME dimension_scale_down COMMAND worldpainter_checks --scale
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/trees-1.21.11.world" "${CMAKE_CURRENT_BINARY_DIR}/trees-scaled.world" 33)
     add_test(NAME dimension_transform COMMAND worldpainter_checks --transform
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/trees-1.21.11.world" "${CMAKE_CURRENT_BINARY_DIR}/trees-rotated.world" 90 256 -128)
     add_test(NAME tree_settings COMMAND worldpainter_checks --tree-settings "${CMAKE_CURRENT_BINARY_DIR}/tree-settings")

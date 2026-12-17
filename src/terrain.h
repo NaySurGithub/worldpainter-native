@@ -99,6 +99,8 @@ struct Cell {
     quint8 chasmLevel = 0;
     quint8 caveLevel = 0;
     bool hasHiddenHeightSample = false;
+    // An absent column whose full data is kept, like the factory terrain Java stores in a NotPresent chunk after scaling.
+    bool storedAbsent = false;
     bool biomeExplicit = false;
     bool selected = false;
     bool readOnly = false;
@@ -638,6 +640,10 @@ public:
     // Dimension.transform for rotations and shifts: rotates the active dimension clockwise by 0, 90, 180 or 270 degrees
     // around the origin, then moves it by whole tiles (east, south). Like WorldPainter, shifts round down to tiles.
     void transformWorld(int degrees, QPoint shift);
+    // Dimension.transform with a scaling transform (World → Scale), by a percentage other than 100.
+    void scaleWorld(int percent);
+    World scaledWorld(int percent) const;
+    World factoryWorld(QRect bounds) const;
     // Replaces the settings of a built-in tree layer; none restores the layer's defaults.
     void setTreeLayerSettings(Layer layer, std::optional<TreeLayerSettings> settings);
     void importGroundCoverPresets(QMap<QString, GroundCoverSettings> presets);

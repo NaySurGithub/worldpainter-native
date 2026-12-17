@@ -1042,6 +1042,27 @@ int main(int argc, char **argv) {
                     "Custom annotation layers do not change the export");
             return 0;
         }
+        if (arguments.size() == 5 && arguments[1] == "--scale") {
+            // --scale <project.world> <out.world> <percent>: scale the surface, then save a Java copy.
+            using namespace wp;
+            const auto imported = readLegacyWorld(arguments[2]);
+            Document document;
+            document.replace(imported.project());
+            const auto before = document.world();
+            if (qEnvironmentVariableIsSet("WP_DEBUG_FACTORY")) {
+                const auto f = document.factoryWorld(QRect(0, 128, 128, 128));
+                std::cout << "factory " << f.at({0, 130}).height << ' ' << f.at({50, 200}).height << ' ' << int(f.at({0, 130}).terrain) << '\n';
+            }
+            document.scaleWorld(arguments[4].toInt());
+            const auto after = document.world();
+            document.history().undo();
+            require(document.world().cells == before.cells && document.world().bounds == before.bounds, "Undo restores the unscaled dimension");
+            document.history().redo();
+            require(document.world().cells == after.cells, "Redo scales the dimension again");
+            writeLegacyCopy(imported.sourceBytes, document.project(), arguments[3]);
+            std::cout << "spawn " << after.spawn.x() << ',' << after.spawn.y() << '\n';
+            return 0;
+        }
         if (arguments.size() == 7 && arguments[1] == "--transform") {
             // --transform <project.world> <out.world> <degrees> <dx> <dy>: rotate and shift, then save a Java copy.
             using namespace wp;

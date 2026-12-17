@@ -374,7 +374,9 @@ Painting materials, biomes, one-bit layers and annotations follows WorldPainter'
 
 ### Rotate and shift
 
-**Edit → Rotate dimension** and **Shift dimension** apply WorldPainter's coordinate transforms to every column, layer and the spawn point; shifts move whole tiles like Java. `worldpainter_checks --transform` saves a Java copy that `ProjectReference.java transform` and `compare-tiles` confirm column by column for all three rotations and both shift directions. Overlay images move but do not rotate, as in Java. Scaling and changing the build height are not ported.
+**Edit → Rotate dimension** and **Shift dimension** apply WorldPainter's coordinate transforms to every column, layer and the spawn point; shifts move whole tiles like Java. `worldpainter_checks --transform` saves a Java copy that `ProjectReference.java transform` and `compare-tiles` confirm column by column for all three rotations and both shift directions. Overlay images move but do not rotate, as in Java.
+
+**Edit → Scale dimension** ports Dimension.transform with a scaling transform through WorldPainter's ScalingHelper: elevation and continuous layers (Frost, Void, Lava, Resources, caves, tree layers, Read Only, Ground Cover, Plants, Underground Pockets, Custom Objects and Combined Layers) use the same bicubic interpolation, float rounding and clamping; terrain, water, biomes and annotations take the nearest column; chunks with no source columns keep the factory terrain under NotPresent, and the spawn point and overlays scale. `worldpainter_checks --scale <in.world> <out.world> <percent>` saves a Java copy; `ProjectReference.java scale` and `compare-tiles` confirmed it column by column at 200, 150, 50 and 33 percent on `trees-1.21.11.world` and `combined-layers.world`. Not covered: columns of a new tile whose source tile is missing use the unscaled tile factory, where Java scales the factory's height map (identical for flat factories, different for noise), and the tile factory itself is not rescaled for later tiles.
 
 ## Remaining parity work
 

@@ -1354,6 +1354,222 @@ World transformedWorld(const World &world, int degrees, QPoint shift) {
     return next;
 }
 
+namespace {
+
+// WorldPainter's BicubicHeightMap over a source sampled at whole columns (AbstractHeightMap rounds float coordinates).
+template<typename Source>
+double bicubicHeight(const Source &source, float x, float y) {
+    const auto sample = [&](float sx, float sy) { return source(int(std::floor(sx + 0.5f)), int(std::floor(sy + 0.5f))); };
+    const auto cubic = [](double y0, double y1, double y2, double y3, float mu) {
+        return y1 + 0.5 * mu * (y2 - y0 + mu * (2.0 * y0 - 5.0 * y1 + 4.0 * y2 - y3 + mu * (3.0 * (y1 - y2) + y3 - y0)));
+    };
+    const auto signum = [](float v) { return v > 0 ? 1.0f : v < 0 ? -1.0f : v; };
+    x -= signum(x) / 2;
+    y -= signum(y) / 2;
+    const int xf = int(std::floor(x)), yf = int(std::floor(y));
+    const float dx = x - float(xf), dy = y - float(yf);
+    const double ul = sample(float(xf), float(yf)), ur = sample(float(xf), float(yf + 1));
+    const double ll = sample(float(xf + 1), float(yf)), lr = sample(float(xf + 1), float(yf + 1));
+    const double lo = std::min(std::min(ul, ur), std::min(ll, lr)), hi = std::max(std::max(ul, ur), std::max(ll, lr));
+    const auto at = [&](int ix, int iy) { return sample(float(ix), float(iy)); };
+    const double v1 = cubic(at(xf - 1, yf - 1), at(xf - 1, yf), at(xf - 1, yf + 1), at(xf - 1, yf + 2), dy);
+    const double v2 = cubic(at(xf, yf - 1), ul, ur, at(xf, yf + 2), dy);
+    const double v3 = cubic(at(xf + 1, yf - 1), ll, lr, at(xf + 1, yf + 2), dy);
+    const double v4 = cubic(at(xf + 2, yf - 1), at(xf + 2, yf), at(xf + 2, yf + 1), at(xf + 2, yf + 2), dy);
+    return std::clamp(cubic(v1, v2, v3, v4, dx), lo, hi);
+}
+
+// height.smoothed().scaled(scale).clamped(lo, hi).getHeight(x, y), as ScalingHelper builds it.
+template<typename Source>
+double scaledSample(const Source &source, int x, int y, float scale, double lo, double hi) {
+    const double inverse = double(1.0f / scale);
+    const float sx = float(double(x) * inverse), sy = float(double(y) * inverse);
+    return std::max(std::min(bicubicHeight(source, sx, sy), hi), lo);
+}
+
+} // namespace
+
+World Document::factoryWorld(QRect bounds) const {
+    auto world = world_;
+    world.bounds = bounds;
+    world.cells.assign(qsizetype(bounds.width()) * bounds.height(), Cell{});
+    if (world.tileFactory) { fillUpstreamTileFactory(world, QRect{}); }
+    else if (legacySource_.isEmpty() || !fillLegacyFactoryTerrain(legacySource_, active_, world, QRect{})) {
+        world.cells = generate(world_.name, bounds, world_.seed, world_.seaLevel, Landscape::Hills).cells;
+    }
+    return world;
+}
+
+// Dimension.transform with a scaling transform, through WorldPainter's ScalingHelper: elevation and continuous layers use
+// bicubic interpolation, terrain, water, biomes and annotations take the nearest column.
+World Document::scaledWorld(int percent) const {
+    require(percent >= 1 && percent <= 10000 && percent != 100, "Scale by 1% to 10000%, other than 100%.");
+    const float scale = float(percent) / 100.0f;
+    const auto &source = world_;
+    QSet<QPoint> sourceTiles;
+    for (int tz = source.bounds.top() >> 7; tz <= source.bounds.bottom() >> 7; ++tz) {
+        for (int tx = source.bounds.left() >> 7; tx <= source.bounds.right() >> 7; ++tx) {
+            const auto area = QRect(tx * 128, tz * 128, 128, 128).intersected(source.bounds);
+            bool present = false;
+            for (int z = area.top(); z <= area.bottom() && !present; ++z) {
+                for (int x = area.left(); x <= area.right() && !present; ++x) { present = source.at({x, z}).present; }
+            }
+            if (present) { sourceTiles.insert({tx, tz}); }
+        }
+    }
+    require(!sourceTiles.isEmpty(), "There is no terrain to scale.");
+    QSet<QPoint> tiles;
+    QRect tileRect;
+    for (const auto tile : sourceTiles) {
+        const int x1 = int(std::floor(float(tile.x() * 128) * scale + 0.5f)) >> 7, x2 = int(std::floor(float(tile.x() * 128 + 127) * scale + 0.5f)) >> 7;
+        const int y1 = int(std::floor(float(tile.y() * 128) * scale + 0.5f)) >> 7, y2 = int(std::floor(float(tile.y() * 128 + 127) * scale + 0.5f)) >> 7;
+        for (int x = x1; x <= x2; ++x) {
+            for (int y = y1; y <= y2; ++y) { tiles.insert({x, y}); tileRect |= QRect(x, y, 1, 1); }
+        }
+    }
+    const QRect bounds(tileRect.x() * 128, tileRect.y() * 128, tileRect.width() * 128, tileRect.height() * 128);
+    validateBounds(bounds);
+    const auto padding = factoryWorld(source.bounds.adjusted(-128, -128, 128, 128));
+    const auto inSource = [&](int x, int z) {
+        return sourceTiles.contains({x >> 7, z >> 7}) && source.bounds.contains(x, z);
+    };
+    const auto heightAt = [&](int x, int z) -> double {
+        if (inSource(x, z)) { return source.at({x, z}).height; }
+        const QPoint point(std::clamp(x, padding.bounds.left(), padding.bounds.right()), std::clamp(z, padding.bounds.top(), padding.bounds.bottom()));
+        return padding.at(point).height;
+    };
+    auto next = factoryWorld(bounds);
+    next.spawn = QPoint(int(std::floor(float(source.spawn.x()) * scale + 0.5f)), int(std::floor(float(source.spawn.y()) * scale + 0.5f)));
+    for (auto &layer : next.groundCover) { layer.painted = QBitArray(next.cells.size()); }
+    for (auto &layer : next.plantLayers) { layer.painted = QBitArray(next.cells.size()); }
+    for (auto &layer : next.undergroundPockets) { layer.painted.clear(); }
+    for (auto &layer : next.objectLayers) { layer.painted.clear(); }
+    for (auto &layer : next.combinedLayers) { layer.tiles.clear(); }
+    next.combinedTileOrder.clear();
+
+    // The continuous layers present anywhere in the source.
+    using Value = std::function<double(QPoint)>;
+    struct Continuous { Value value; double maximum; std::function<void(QPoint, int)> set; };
+    std::vector<Continuous> continuous;
+    const auto anyCell = [&](auto &&predicate) {
+        return std::any_of(source.cells.cbegin(), source.cells.cend(), [&](const Cell &cell) { return cell.present && predicate(cell); });
+    };
+    for (const auto mask : {quint8(Layer::Trees), quint8(Layer::Snow), quint8(Layer::Frost), quint8(Layer::Sand), quint8(Layer::Void), quint8(Layer::Lava)}) {
+        if (!anyCell([&](const Cell &cell) { return cell.layers & mask; })) { continue; }
+        continuous.push_back({[&, mask](QPoint p) { return (source.at(p).layers & mask) ? 1.0 : 0.0; }, 1,
+                              [&, mask](QPoint p, int) { next.at(p).layers |= mask; }});
+    }
+    for (const auto member : {&Cell::resourceLevel, &Cell::cavernLevel, &Cell::chasmLevel, &Cell::caveLevel}) {
+        if (!anyCell([&](const Cell &cell) { return cell.*member != 0; })) { continue; }
+        continuous.push_back({[&, member](QPoint p) { return double(source.at(p).*member); }, 15,
+                              [&, member](QPoint p, int v) { next.at(p).*member = quint8(v); }});
+    }
+    for (int i = 0; i < 4; ++i) {
+        if (!anyCell([&](const Cell &cell) { return cell.forest[i] != 0; })) { continue; }
+        continuous.push_back({[&, i](QPoint p) { return double(source.at(p).forest[i]); }, 15,
+                              [&, i](QPoint p, int v) { next.at(p).forest[i] = quint8(v); }});
+    }
+    if (anyCell([](const Cell &cell) { return cell.readOnly; })) {
+        continuous.push_back({[&](QPoint p) { return source.at(p).readOnly ? 1.0 : 0.0; }, 1, [&](QPoint p, int) { next.at(p).readOnly = true; }});
+    }
+    for (auto it = source.groundCover.cbegin(); it != source.groundCover.cend(); ++it) {
+        if (it->painted.isEmpty() || it->painted.count(true) == 0) { continue; }
+        const auto id = it.key();
+        continuous.push_back({[&, id](QPoint p) { return source.hasBitLayer(id, p) ? 1.0 : 0.0; }, 1,
+                              [&, id](QPoint p, int) { next.bitLayerPaint(id)->setBit(next.index(p)); }});
+    }
+    for (auto it = source.plantLayers.cbegin(); it != source.plantLayers.cend(); ++it) {
+        if (it->painted.isEmpty() || it->painted.count(true) == 0) { continue; }
+        const auto id = it.key();
+        continuous.push_back({[&, id](QPoint p) { return source.hasBitLayer(id, p) ? 1.0 : 0.0; }, 1,
+                              [&, id](QPoint p, int) { next.bitLayerPaint(id)->setBit(next.index(p)); }});
+    }
+    for (const auto &id : source.undergroundPockets.keys() + source.objectLayers.keys()) {
+        const auto *paint = source.nibbleLayerPaint(id);
+        if (!paint || paint->count('\0') == paint->size()) { continue; }
+        continuous.push_back({[&, id](QPoint p) { return double(source.nibbleIntensity(id, p)); }, 15,
+                              [&, id](QPoint p, int v) { next.setNibbleIntensity(id, p, quint8(v)); }});
+    }
+    for (auto it = source.combinedLayers.cbegin(); it != source.combinedLayers.cend(); ++it) {
+        if (it->tiles.isEmpty()) { continue; }
+        const auto id = it.key();
+        continuous.push_back({[&, id](QPoint p) { return double(source.combinedLayers.constFind(id)->intensityAt(p)); }, 15,
+                              [&, id](QPoint p, int v) { next.combinedLayers[id].setIntensityAt(p, quint8(v)); }});
+    }
+
+    std::vector<int> missing;
+    for (int tz = tileRect.top(); tz <= tileRect.bottom(); ++tz) {
+        for (int tx = tileRect.left(); tx <= tileRect.right(); ++tx) {
+            if (!tiles.contains({tx, tz})) {
+                for (int z = 0; z < 128; ++z) {
+                    for (int x = 0; x < 128; ++x) { next.at({tx * 128 + x, tz * 128 + z}).present = false; }
+                }
+                continue;
+            }
+            missing.assign(64, 0);
+            for (int xi = 0; xi < 128; ++xi) {
+                for (int zi = 0; zi < 128; ++zi) {
+                    const int x = tx * 128 + xi, z = tz * 128 + zi;
+                    const int sx = int(float(x) / scale), sz = int(float(z) / scale);
+                    if (!inSource(sx, sz)) { ++missing[(xi >> 4) * 8 + (zi >> 4)]; continue; }
+                    const QPoint point(x, z);
+                    const auto &original = source.at({sx, sz});
+                    auto &cell = next.at(point);
+                    const float height = float(scaledSample(heightAt, x, z, scale, MinY, MaxY + 1));
+                    cell = Cell{};
+                    cell.setRawHeight(qint32((height - float(MinY)) * 256.0f));
+                    cell.water = original.water;
+                    cell.terrain = original.terrain;
+                    cell.biome = original.biome;
+                    cell.biomeExplicit = original.biomeExplicit;
+                    cell.annotation = original.annotation;
+                    for (const auto &layer : continuous) {
+                        const auto value = [&](int vx, int vz) { return inSource(vx, vz) ? layer.value({vx, vz}) : 0.0; };
+                        const int level = int(std::llround(scaledSample(value, x, z, scale, 0, layer.maximum)));
+                        if (level) { layer.set(point, level); }
+                    }
+                }
+            }
+            for (int i = 0; i < 64; ++i) {
+                if (missing[i] != 256) { continue; }
+                const int cx = tx * 128 + (i >> 3) * 16, cz = tz * 128 + (i & 7) * 16;
+                // Like Java, the chunk keeps the factory's terrain and is marked as not present.
+                for (int z = 0; z < 16; ++z) {
+                    for (int x = 0; x < 16; ++x) {
+                        auto &cell = next.at({cx + x, cz + z});
+                        cell.present = false;
+                        cell.hasHiddenHeightSample = true;
+                        cell.storedAbsent = true;
+                    }
+                }
+            }
+            // Read Only is a per-chunk layer: setting one column marks the whole chunk.
+            for (int cz = 0; cz < 128; cz += 16) {
+                for (int cx = 0; cx < 128; cx += 16) {
+                    bool readOnly = false;
+                    for (int z = 0; z < 16 && !readOnly; ++z) {
+                        for (int x = 0; x < 16 && !readOnly; ++x) { readOnly = next.at({tx * 128 + cx + x, tz * 128 + cz + z}).readOnly; }
+                    }
+                    if (!readOnly) { continue; }
+                    for (int z = 0; z < 16; ++z) {
+                        for (int x = 0; x < 16; ++x) { next.at({tx * 128 + cx + x, tz * 128 + cz + z}).readOnly = true; }
+                    }
+                }
+            }
+        }
+    }
+    for (auto &overlay : next.overlays) {
+        overlay.origin = QPoint(int(std::floor(float(overlay.origin.x()) * scale + 0.5f)), int(std::floor(float(overlay.origin.y()) * scale + 0.5f)));
+        overlay.scale *= scale;
+    }
+    return next;
+}
+
+void Document::scaleWorld(int percent) {
+    endStroke();
+    history_.push(new ResizeCommand(*this, scaledWorld(percent), QStringLiteral("Scale dimension")));
+}
+
 void Document::transformWorld(int degrees, QPoint shift) {
     endStroke();
     shift = QPoint(int(std::floor(shift.x() / 128.0)) * 128, int(std::floor(shift.y() / 128.0)) * 128);

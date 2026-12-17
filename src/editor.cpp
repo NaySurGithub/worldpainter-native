@@ -665,6 +665,15 @@ void Editor::buildMenus() {
     edit->addAction("Custom annotations…", this, &Editor::manageAnnotationLayers)->setObjectName("CustomAnnotationsAction");
     edit->addAction("Rotate dimension…", this, [this] { transformDimension(true); })->setObjectName("RotateDimensionAction");
     edit->addAction("Shift dimension…", this, [this] { transformDimension(false); })->setObjectName("ShiftDimensionAction");
+    edit->addAction("Scale dimension…", this, [this] {
+        bool ok = false;
+        const int percent = QInputDialog::getInt(this, "Scale dimension",
+            "Scale percentage. Elevation and layers are interpolated smoothly; terrain, biomes and annotations take the nearest column.",
+            200, 1, 10000, 10, &ok);
+        if (!ok || percent == 100) { return; }
+        try { document_.scaleWorld(percent); }
+        catch (const std::exception &error) { showError(QString::fromUtf8(error.what())); }
+    })->setObjectName("ScaleDimensionAction");
     edit->addAction("Place text…", QKeySequence(QStringLiteral("X")), this, &Editor::placeText)->setObjectName("PlaceTextAction");
     auto *exportAnnotations = edit->addAction("Export annotations as wool");
     exportAnnotations->setCheckable(true);

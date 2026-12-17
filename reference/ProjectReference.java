@@ -760,6 +760,14 @@ public final class ProjectReference {
                             + Integer.toHexString(colour.getInt(layer)) + " export=" + ((org.pepsoft.worldpainter.layers.CustomLayer) layer).isExport() + " painted=" + painted);
                 }
             }
+            case "scale" -> {
+                // Scales the surface by args[3] percent, as World → Scale does, then saves the project.
+                final var world = load(args[1]);
+                world.transform(Dimension.Anchor.NORMAL_DETAIL,
+                        org.pepsoft.worldpainter.CoordinateTransform.getScalingInstance(Integer.parseInt(args[3]) / 100f), null);
+                System.out.println("spawn " + world.getSpawnPoint().x + "," + world.getSpawnPoint().y);
+                write(args[2], world, null);
+            }
             case "transform" -> {
                 // Rotates the surface clockwise by args[3] degrees, then shifts it by args[4], args[5] blocks.
                 final var world = load(args[1]);
@@ -828,7 +836,7 @@ public final class ProjectReference {
                         for (int z = 0; z < 128; z++) {
                             final java.util.List<String> diff = new java.util.ArrayList<>();
                             if (tile.getTerrain(x, z) != other.getTerrain(x, z)) { diff.add("terrain " + tile.getTerrain(x, z) + "/" + other.getTerrain(x, z)); }
-                            if (tile.getRawHeight(x, z) != other.getRawHeight(x, z)) { diff.add("height"); }
+                            if (tile.getRawHeight(x, z) != other.getRawHeight(x, z)) { diff.add("height " + tile.getRawHeight(x, z) + "/" + other.getRawHeight(x, z)); }
                             for (final var layer : layers.values()) {
                                 final var left = layer.getDataSize().maxValue == 1 ? (tile.getBitLayerValue(layer, x, z) ? 1 : 0) : tile.getLayerValue(layer, x, z);
                                 final var otherLayer = other.getLayers().stream().filter(l -> l.getId().equals(layer.getId())).findFirst().orElse(layer);
