@@ -13,6 +13,7 @@
 #include <QUndoStack>
 #include <QUuid>
 #include <QVector>
+#include <array>
 #include <compare>
 #include <limits>
 #include <functional>
@@ -55,10 +56,19 @@ enum class Biome : quint8 {
     Plains, Forest, Desert, Ocean, SnowyPlains, Taiga, Badlands, Jungle, Swamp, NetherWastes, TheEnd,
     River, FrozenOcean, FrozenRiver, DeepOcean, SnowyTaiga, TheVoid, DripstoneCaves, LushCaves, Beach, MushroomFields, Count
 };
+// Trees is the bit of an old native layer that projects before format 28 stored; it now loads as Deciduous.
 enum class Layer : quint16 {
     Trees = 1, Snow = 2, Frost = 4, Sand = 8, Void = 16, Lava = 32, Resources = 64, Caverns = 128, Chasms = 256, Caves = 512,
-    ReadOnly = 1024, Annotations = 2048
+    ReadOnly = 1024, Annotations = 2048, Deciduous = 4096, Pine = 8192, Swamp = 16384, Jungle = 32768
 };
+// WorldPainter's built-in tree layers (DeciduousForest, PineForest, SwampLand and Jungle), in export priority order.
+inline constexpr std::array<Layer, 4> TreeLayers{Layer::Deciduous, Layer::Pine, Layer::Swamp, Layer::Jungle};
+// The Deciduous intensity that the old native Trees bit loads as: WorldPainter's half strength brush.
+inline constexpr quint8 LegacyTreesLevel = 8;
+inline int treeLayerIndex(Layer layer) {
+    for (int i = 0; i < int(TreeLayers.size()); ++i) { if (TreeLayers[i] == layer) { return i; } }
+    return -1;
+}
 enum class Tool { Raise, Lower, Smooth, Flatten, Ridge, Erode, Paint, Biome, Layer, Flood, Drain, Pick, Spawn, Pan, Pyramid, RotatedPyramid, Select, River };
 enum class BrushShape {
     Soft, Hard, Square, LinearCircle, LinearSquare, SineSquare, PlateauCircle, PlateauSquare,
@@ -94,6 +104,8 @@ struct Cell {
     static constexpr qint32 NoRawOverride = std::numeric_limits<qint32>::max();
     qint32 rawHeightOverride = NoRawOverride;
     quint8 annotation = 0;
+    // Intensities of the tree layers, in TreeLayers order.
+    std::array<quint8, 4> forest{};
     qint32 rawHeight() const;
     void setRawHeight(qint32 raw);
     bool operator==(const Cell &) const = default;
@@ -108,7 +120,7 @@ struct Brush {
     int strength = 55;
     Terrain terrain = Terrain::Grass;
     Biome biome = Biome::Plains;
-    Layer layer = Layer::Trees;
+    Layer layer = Layer::Deciduous;
     int minHeight = MinY;
     int maxHeight = MaxY;
     bool onlyLand = false;
@@ -445,6 +457,19 @@ struct FrostSettings {
     bool operator==(const FrostSettings &) const = default;
 };
 
+// TreesExporter.TreeLayerSettings of a built-in tree layer.
+struct TreeLayerSettings {
+    int minimumLevel = 0;
+    int maxWaterDepth = 0;
+    int treeChance = 1280;
+    int mushroomIncidence = 25;
+    float mushroomChance = 0;
+    int layerStrengthCap = std::numeric_limits<int>::max();
+    bool operator==(const TreeLayerSettings &) const = default;
+};
+// The defaults of DeciduousForest, PineForest, SwampLand or Jungle.
+TreeLayerSettings defaultTreeLayerSettings(Layer layer);
+
 struct MapOverlay {
     QString path;
     QPoint origin;
@@ -507,6 +532,8 @@ struct World {
     QMap<QString, CustomObjectLayer> objectLayers;
     QVector<QPoint> combinedTileOrder;
     std::optional<AnnotationSettings> annotationSettings;
+    // Settings of the tree layers in TreeLayers order; none means the layer's defaults.
+    std::array<std::optional<TreeLayerSettings>, 4> treeSettings;
 
     qsizetype index(QPoint point) const;
     const Cell &at(QPoint point) const;

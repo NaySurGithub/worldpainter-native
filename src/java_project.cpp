@@ -619,8 +619,8 @@ private:
         QByteArray waters(TileArea * (tall ? 2 : 1), 0);
         QByteArray terrain(TileArea, char(JavaTerrainIds[int(Terrain::Stone)]));
         QByteArray biomes(TileArea, char(255));
-        std::array<QByteArray, 6> intensities;
-        std::array<bool, 6> anyIntensity{};
+        std::array<QByteArray, 9> intensities;
+        std::array<bool, 9> anyIntensity{};
         for (auto &values : intensities) { values = QByteArray(TileArea / 2, 0); }
         bool anyBiome = false, anyPresent = false, anyHidden = false;
         TileMask voids(TileArea), lava(TileArea), frost(TileArea), selected(TileArea), absentBlocks(TileArea);
@@ -663,8 +663,8 @@ private:
             if (hasLayer(*cell, Layer::Frost)) { frost.set(i); }
             if (cell->selected) { selected.set(i); }
             if (cell->readOnly) { protectedChunks.set(chunk); }
-            const std::array<quint8, 6> values{quint8(hasLayer(*cell, Layer::Trees) ? 15 : 0), cell->resourceLevel,
-                cell->cavernLevel, cell->chasmLevel, cell->caveLevel, cell->annotation};
+            const std::array<quint8, 9> values{cell->forest[0], cell->resourceLevel, cell->cavernLevel, cell->chasmLevel,
+                cell->caveLevel, cell->annotation, cell->forest[1], cell->forest[2], cell->forest[3]};
             for (int l = 0; l < int(values.size()); ++l) {
                 if (values[l] == 0) { continue; }
                 anyIntensity[l] = true;
@@ -704,7 +704,8 @@ private:
         value.fields["bitLayerData"] = &hashMap(field(prototype, "bitLayerData"), std::move(bitLayers));
         Entries otherLayers;
         if (anyBiome) { otherLayers.emplace_back(&layer("Biome"), &array(byteArray, std::move(biomes))); }
-        static constexpr const char *names[]{"DeciduousForest", "Resources", "Caverns", "Chasms", "Caves", "Annotations"};
+        static constexpr const char *names[]{"DeciduousForest", "Resources", "Caverns", "Chasms", "Caves", "Annotations",
+                                             "PineForest", "SwampLand", "Jungle"};
         for (int l = 0; l < int(anyIntensity.size()); ++l) {
             if (anyIntensity[l]) { otherLayers.emplace_back(&layer(QLatin1String(names[l])), &array(byteArray, std::move(intensities[l]))); }
         }

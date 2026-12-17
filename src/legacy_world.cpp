@@ -371,10 +371,21 @@ std::optional<GroundCoverSettings> readGroundCover(const Object &layer) {
     return result;
 }
 
+// The Java classes of the tree layers in TreeLayers order.
+const std::array<QString, 4> JavaTreeLayerClasses{"DeciduousForest", "PineForest", "SwampLand", "Jungle"};
+
+int javaTreeLayerIndex(const QString &simpleName) {
+    for (int i = 0; i < int(JavaTreeLayerClasses.size()); ++i) {
+        if (simpleName == JavaTreeLayerClasses[i]) { return i; }
+    }
+    return -1;
+}
+
 struct Masks {
     QByteArrayView lava, frost, empty, absent, biomes, resources, caverns, chasms, caves;
-    QByteArrayView selectedBlocks, selectedChunks, readOnly, absentBlocks, deciduous, annotations;
-    std::vector<QByteArrayView> forests;
+    QByteArrayView selectedBlocks, selectedChunks, readOnly, absentBlocks, annotations;
+    // The tree layers in TreeLayers order: DeciduousForest, PineForest, SwampLand and Jungle.
+    std::array<QByteArrayView, 4> forests;
     QMap<QString, std::pair<const Object *, QByteArrayView>> groundCover;
     QMap<QString, std::pair<const Object *, QByteArrayView>> undergroundPockets;
     QMap<QString, std::pair<const Object *, QByteArrayView>> combined;
@@ -406,11 +417,7 @@ Masks layers(const Object &tile, bool &converted) {
             else if (layer == "Chasms") { masks.chasms = value->data; }
             else if (layer == "Caves") { masks.caves = value->data; }
             else if (layer == "Annotations") { masks.annotations = value->data; }
-            else if (layer == "DeciduousForest" || layer == "PineForest" || layer == "Jungle" || layer == "SwampLand") {
-                if (layer == "DeciduousForest") { masks.deciduous = value->data; }
-                masks.forests.push_back(value->data);
-                converted = true;
-            } else if (isGroundCover(*key) || isPlantLayer(*key)) {
+            else if (const int tree = javaTreeLayerIndex(layer); tree >= 0) { masks.forests[tree] = value->data; } else if (isGroundCover(*key) || isPlantLayer(*key)) {
                 masks.groundCover.insert(customLayerId(*key), {key, array(*value, "bits")});
             } else if (isUndergroundPockets(*key)) {
                 masks.undergroundPockets.insert(customLayerId(*key), {key, value->data});
@@ -550,12 +557,7 @@ static std::optional<CaveLayerSettings> caveLayerSettings(const Object &dimensio
     return std::nullopt;
 }
 
-bool forest(const Masks &masks, int index) {
-    for (const auto bytes : masks.forests) {
-        if (nibble(bytes, index)) { return true; }
-    }
-    return false;
-}
+
 
 } // namespace
 
@@ -706,6 +708,22 @@ static LegacyImport decode(const Surface &surface) {
     if (const auto *frost = layerSettingsOf(*surface.dimension, "org.pepsoft.worldpainter.layers.Frost")) {
         world.frostSettings = FrostSettings{FrostSettings::Mode(std::clamp<qint64>(frost->number("mode", 2), 0, 3)),
             bool(frost->number("frostEverywhere")), bool(frost->number("snowUnderTrees", 1))};
+    }
+    for (int tree = 0; tree < int(TreeLayers.size()); ++tree) {
+        const auto *value = layerSettingsOf(*surface.dimension, "org.pepsoft.worldpainter.layers." + JavaTreeLayerClasses[tree]);
+        if (!value) { continue; }
+        // TreeLayerSettings, or the DeciduousSettings and PineSettings of old projects, which only hold the minimum level.
+        auto settings = defaultTreeLayerSettings(TreeLayers[tree]);
+        settings.minimumLevel = int(std::clamp<qint64>(value->number("minimumLevel"), 0, 15));
+        if (value->number("treeChance") > 0) {
+            settings.maxWaterDepth = int(value->number("maxWaterDepth"));
+            settings.treeChance = int(value->number("treeChance"));
+            settings.mushroomIncidence = int(std::max<qint64>(value->number("mushroomIncidence"), 1));
+            const auto chance = std::bit_cast<float>(quint32(value->number("mushroomChance")));
+            if (std::isfinite(chance)) { settings.mushroomChance = chance; }
+            settings.layerStrengthCap = int(std::max<qint64>(value->number("layerStrengthCap"), 0));
+        }
+        world.treeSettings[tree] = settings;
     }
     if (const auto *annotation = layerSettingsOf(*surface.dimension, "org.pepsoft.worldpainter.layers.Annotations")) {
         const auto *font = annotation->get("defaultFont");
@@ -881,7 +899,7 @@ static LegacyImport decode(const Surface &surface) {
             if (bit(masks.lava, i)) { cell.layers |= quint8(Layer::Lava); }
             if (bit(masks.frost, i)) { cell.layers |= quint8(Layer::Frost); }
             if (bit(masks.empty, i)) { cell.layers |= quint8(Layer::Void); }
-            if (forest(masks, i)) { cell.layers |= quint8(Layer::Trees); }
+            for (int tree = 0; tree < int(TreeLayers.size()); ++tree) { cell.forest[tree] = nibble(masks.forests[tree], i); }
             cell.resourceLevel = nibble(masks.resources, i);
             cell.cavernLevel = nibble(masks.caverns, i);
             cell.chasmLevel = nibble(masks.chasms, i);
@@ -1465,23 +1483,16 @@ void writeLegacyCopy(QByteArrayView source, const Project &project, const QStrin
                 patchNibble("Annotations", old.annotation, edited.annotation, masks.annotations);
                 const auto storedLayers = old.present ? old.layers :
                     (bit(masks.lava, i) ? quint8(Layer::Lava) : 0) | (bit(masks.frost, i) ? quint8(Layer::Frost) : 0) |
-                    (bit(masks.empty, i) ? quint8(Layer::Void) : 0) | (forest(masks, i) ? quint8(Layer::Trees) : 0);
+                    (bit(masks.empty, i) ? quint8(Layer::Void) : 0);
                 const auto changed = quint8(storedLayers ^ edited.layers);
-                constexpr quint8 supported = quint8(Layer::Lava) | quint8(Layer::Frost) | quint8(Layer::Void) | quint8(Layer::Trees);
+                constexpr quint8 supported = quint8(Layer::Lava) | quint8(Layer::Frost) | quint8(Layer::Void);
                 require((changed & ~supported) == 0, "An edited layer cannot be written to the original Java project yet.");
                 if (changed & quint8(Layer::Lava)) { patchBit("FloodWithLava", masks.lava, i, hasLayer(edited, Layer::Lava)); }
                 if (changed & quint8(Layer::Frost)) { patchBit("Frost", masks.frost, i, hasLayer(edited, Layer::Frost)); }
                 if (changed & quint8(Layer::Void)) { patchBit("Void", masks.empty, i, hasLayer(edited, Layer::Void)); }
-                if (changed & quint8(Layer::Trees)) {
-                    if (hasLayer(edited, Layer::Trees)) {
-                        patchNibble("DeciduousForest", 0, 15, masks.deciduous);
-                    } else {
-                        for (const auto mask : masks.forests) {
-                            if (!nibble(mask, i)) { continue; }
-                            auto *byte = offsetOf(mask, "Missing Java forest data.", i / 2, 1);
-                            *byte = char(quint8(*byte) & ~(15 << ((i % 2) * 4)));
-                        }
-                    }
+                for (int tree = 0; tree < int(TreeLayers.size()); ++tree) {
+                    patchNibble(JavaTreeLayerClasses[tree], old.present ? old.forest[tree] : nibble(masks.forests[tree], i), edited.forest[tree],
+                                masks.forests[tree]);
                 }
             }
         }

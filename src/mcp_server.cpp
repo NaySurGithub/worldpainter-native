@@ -26,7 +26,7 @@ constexpr auto Revision = "2025-11-25";
 constexpr auto Modern = "2026-07-28";
 constexpr auto ProtocolKey = "io.modelcontextprotocol/protocolVersion";
 const QJsonObject ServerInfo{{"name", "worldpainter-native"}, {"version", "0.1.0"}};
-constexpr std::array paintLayers{Layer::Trees, Layer::Snow, Layer::Frost, Layer::Sand, Layer::Void, Layer::Lava,
+constexpr std::array paintLayers{Layer::Deciduous, Layer::Pine, Layer::Swamp, Layer::Jungle, Layer::Snow, Layer::Frost, Layer::Sand, Layer::Void, Layer::Lava,
                                  Layer::Resources, Layer::Caverns, Layer::Chasms, Layer::Caves, Layer::ReadOnly, Layer::Annotations};
 const QStringList editions{"1.21.11", "26.1", "1.20.5", "1.19", "1.18", "1.17", "1.15", "1.12", "mcregion"};
 
@@ -174,6 +174,11 @@ void chooseBrushLayer(const World &world, Brush &brush, const QString &name, con
         return;
     }
     if (name.isEmpty()) { throw std::invalid_argument("Supply a layer name or a layerId from world_info."); }
+    // The old native Trees layer is now WorldPainter's Deciduous forest.
+    if (name.compare(QStringLiteral("Trees"), Qt::CaseInsensitive) == 0) {
+        brush.layer = Layer::Deciduous;
+        return;
+    }
     for (const auto layer : paintLayers) {
         if (name.compare(QString::fromLatin1(wp::name(layer)), Qt::CaseInsensitive) == 0) {
             brush.layer = layer;
@@ -357,8 +362,11 @@ private:
             const auto &cell = world.at(point);
             QJsonObject layers{{"Resources", cell.resourceLevel}, {"Caverns", cell.cavernLevel}, {"Chasms", cell.chasmLevel},
                                {"Caves", cell.caveLevel}, {"Annotations", cell.annotation}};
+            for (int i = 0; i < int(TreeLayers.size()); ++i) {
+                if (cell.forest[i]) { layers[QString::fromLatin1(name(TreeLayers[i]))] = cell.forest[i]; }
+            }
             for (const auto layer : paintLayers) {
-                if ((layer >= Layer::Resources && layer <= Layer::Caves) || layer == Layer::Annotations) { continue; }
+                if ((layer >= Layer::Resources && layer <= Layer::Caves) || layer == Layer::Annotations || treeLayerIndex(layer) >= 0) { continue; }
                 if (hasLayer(cell, layer)) { layers[QString::fromLatin1(name(layer))] = true; }
             }
             return {{"x", point.x()}, {"z", point.y()}, {"height", cell.height}, {"rawHeight", cell.rawHeight()},

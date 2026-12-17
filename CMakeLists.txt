@@ -8,7 +8,7 @@ qt_standard_project_setup()
 
 add_library(worldpainter_core STATIC src/terrain.cpp src/upstream_terrain.cpp src/nbt.cpp src/anvil.cpp src/java_serialization.cpp
     src/java_project.cpp src/java_terrain.cpp src/legacy_world.cpp src/height_map.cpp src/custom_terrain.cpp src/combined_layers.cpp
-    src/object_render.cpp src/plants.cpp src/surface_objects.cpp src/builtin_terrain.cpp src/custom_objects.cpp)
+    src/object_render.cpp src/plants.cpp src/trees.cpp src/surface_objects.cpp src/builtin_terrain.cpp src/custom_objects.cpp)
 qt_add_resources(worldpainter_core "java_project" PREFIX "/worldpainter" BASE resources FILES resources/java-project-schema.gz)
 set(MINECRAFT_DATA "${CMAKE_CURRENT_SOURCE_DIR}/resources/minecraft")
 qt_add_resources(worldpainter_core "minecraft_materials" PREFIX "/worldpainter" BASE "${MINECRAFT_DATA}"

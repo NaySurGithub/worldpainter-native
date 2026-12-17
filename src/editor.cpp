@@ -755,7 +755,7 @@ void Editor::updateDocumentLabels() {
         const QSignalBlocker blocker(layers_);
         auto &brush = canvas_->brush();
         layers_->clear();
-        for (auto layer : {Layer::Trees, Layer::Snow, Layer::Frost, Layer::Sand, Layer::Void, Layer::Lava, Layer::Resources,
+        for (auto layer : {Layer::Deciduous, Layer::Pine, Layer::Swamp, Layer::Jungle, Layer::Snow, Layer::Frost, Layer::Sand, Layer::Void, Layer::Lava, Layer::Resources,
                            Layer::Caverns, Layer::Chasms, Layer::Caves, Layer::ReadOnly, Layer::Annotations}) {
             layers_->addItem(swatch(color(layer)), QString::fromLatin1(name(layer)), int(layer));
         }
@@ -2508,7 +2508,7 @@ void Editor::manageBrushFilters() {
         targets.append(Biome(i));
         names.append(QStringLiteral("Biome · %1").arg(QString::fromLatin1(name(Biome(i)))));
     }
-    for (const auto layer : {Layer::Trees, Layer::Snow, Layer::Frost, Layer::Sand, Layer::Void, Layer::Lava, Layer::Resources,
+    for (const auto layer : {Layer::Deciduous, Layer::Pine, Layer::Swamp, Layer::Jungle, Layer::Snow, Layer::Frost, Layer::Sand, Layer::Void, Layer::Lava, Layer::Resources,
                             Layer::Caverns, Layer::Chasms, Layer::Caves, Layer::ReadOnly, Layer::Annotations}) {
         targets.append(layer);
         names.append(QStringLiteral("Layer · %1").arg(QString::fromLatin1(name(layer))));

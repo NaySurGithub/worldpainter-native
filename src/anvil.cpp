@@ -14,6 +14,7 @@
 #include "anvil.h"
 #include "builtin_terrain.h"
 #include "plants.h"
+#include "trees.h"
 #include "custom_objects.h"
 #include "surface_objects.h"
 #include "combined_layers.h"
@@ -1044,23 +1045,28 @@ Biome resolvedBiome(const World &world, const Cell &cell, int ground, DimensionK
     if (key == Nether) { return Biome::NetherWastes; }
     if (key == End) { return Biome::TheEnd; }
     const int depth = hasLayer(cell, Layer::Lava) ? 0 : cell.water - ground;
+    const bool forested = std::any_of(cell.forest.cbegin(), cell.forest.cend(), [](quint8 level) { return level != 0; });
     if (hasLayer(cell, Layer::Frost)) {
-        if (hasLayer(cell, Layer::Trees)) { return Biome::SnowyTaiga; }
+        if (forested) { return Biome::SnowyTaiga; }
         if (cell.terrain == Terrain::Water) { return Biome::FrozenRiver; }
         if (depth > 0) { return depth <= 5 ? Biome::FrozenRiver : Biome::FrozenOcean; }
         return Biome::SnowyPlains;
     }
+    if (cell.forest[2]) { return Biome::Swamp; }
+    if (cell.forest[3]) { return Biome::Jungle; }
     if (depth > 0) { return depth <= 5 ? Biome::River : depth <= 20 ? Biome::Ocean : Biome::DeepOcean; }
+    // Only the Deciduous and Pine forests turn the terrain's biome into forest.
+    const bool forest = cell.forest[0] || cell.forest[1];
     if (const auto material = world.customTerrain.constFind(cell.terrain);
         material != world.customTerrain.cend() && material->biome) {
         const auto biome = *material->biome;
-        if (hasLayer(cell, Layer::Trees) && biome != Biome::Desert && biome != Biome::Badlands) { return Biome::Forest; }
+        if (forest && biome != Biome::Desert && biome != Biome::Badlands) { return Biome::Forest; }
         return biome;
     }
     // Dimension.getAutoBiome: the terrain's default biome, or forest under trees unless that biome is desert or badlands.
     if (cell.biome != Biome::Plains) { return cell.biome; }
     const auto biome = builtinDefaultBiome(cell.terrain);
-    if (hasLayer(cell, Layer::Trees) && biome != Biome::Desert && biome != Biome::Badlands) { return Biome::Forest; }
+    if (forest && biome != Biome::Desert && biome != Biome::Badlands) { return Biome::Forest; }
     return biome;
 }
 
@@ -3598,21 +3604,6 @@ RenderedChunk renderChunk(const World &world, int chunkX, int chunkZ, const Expo
         }
     }
 
-    struct Tree { int x; int z; int ground; int height; };
-    std::vector<Tree> trees;
-    const auto candidates = chunkBounds.adjusted(-2, -2, 2, 2).intersected(world.bounds);
-    for (int z = candidates.top(); z <= candidates.bottom(); ++z) {
-        for (int x = candidates.left(); x <= candidates.right(); ++x) {
-            const auto &cell = world.at({x, z});
-            if (!cell.present || !hasLayer(cell, Layer::Trees) || hasLayer(cell, Layer::Void) ||
-                cell.height <= cell.water || cell.height > MaxY - 8) { continue; }
-            const auto hash = locationHash(x, z, quint64(world.seed) ^ 0x7d26c5f1);
-            if (hash % 109 == 0) {
-                trees.push_back({x - origin.x(), z - origin.y(), int(std::lround(cell.height)), 4 + int(hash % 3)});
-            }
-        }
-    }
-
     const QPoint chest = world.spawn + QPoint(3, 3);
     const int chestY = key == Overworld && settings.starterChest && chunkBounds.contains(chest) && world.contains(chest)
         ? int(std::floor(double(world.at(chest).height) + 0.5)) + 1 : MinY - 1;
@@ -3622,30 +3613,6 @@ RenderedChunk renderChunk(const World &world, int chunkX, int chunkZ, const Expo
         if (chestY >= minimumY && floorDiv(chestY, ChunkSize) == section) {
             const auto local = chest - origin;
             states[(chestY - section * ChunkSize) * ColumnCount + local.y() * ChunkSize + local.x()] = Block::Chest;
-        }
-        for (const auto &tree : trees) {
-            const int crown = tree.ground + tree.height;
-            for (int dy = -2; dy <= 1; ++dy) {
-                const int y = crown + dy - section * ChunkSize;
-                if (y < 0 || y >= ChunkSize) { continue; }
-                const int radius = dy < 0 ? 2 : 1;
-                for (int dz = -radius; dz <= radius; ++dz) {
-                    for (int dx = -radius; dx <= radius; ++dx) {
-                        const int x = tree.x + dx, z = tree.z + dz;
-                        if (x < 0 || z < 0 || x >= ChunkSize || z >= ChunkSize ||
-                            (std::abs(dx) + std::abs(dz) > radius + 1)) { continue; }
-                        auto &block = states[y * ColumnCount + z * ChunkSize + x];
-                        if (block == Block::Air) { block = Block::OakLeaves; }
-                    }
-                }
-            }
-            if (tree.x >= 0 && tree.x < ChunkSize && tree.z >= 0 && tree.z < ChunkSize) {
-                const int first = std::max(tree.ground + 1 - section * ChunkSize, 0);
-                const int last = std::min(crown - section * ChunkSize, ChunkSize - 1);
-                for (int y = first; y <= last; ++y) {
-                    states[y * ColumnCount + tree.z * ChunkSize + tree.x] = Block::OakLog;
-                }
-            }
         }
     }
     return chunk;
@@ -4861,8 +4828,18 @@ static void exportDimension(const World &world, const World *ceiling, const QDir
         QString palette, name, id;
         const PlantLayer *plants = nullptr;
         const CustomObjectLayer *objects = nullptr;
+        // A built-in tree layer when neither plants nor objects are set.
+        Layer tree = Layer::Trees;
     };
     std::vector<FeatureLayer> featureLayers;
+    // The built-in tree layers export where they are painted, or everywhere when their settings set a minimum level.
+    for (int i = 0; i < int(TreeLayers.size()); ++i) {
+        const auto tree = TreeLayers[i];
+        const bool everywhere = world.treeSettings[i] && world.treeSettings[i]->minimumLevel > 0;
+        if (everywhere || std::any_of(world.cells.cbegin(), world.cells.cend(), [i](const Cell &cell) { return cell.forest[i] != 0; })) {
+            featureLayers.push_back({std::nullopt, treeLayerPriority(tree), QString(), QString::fromLatin1(name(tree)), QString(), nullptr, nullptr, tree});
+        }
+    }
     for (const auto &[id, layer] : plantLayers) { featureLayers.push_back({layer->exportIndex, 35, layer->palette, layer->name, id, layer, nullptr}); }
     for (auto it = world.objectLayers.cbegin(); it != world.objectLayers.cend(); ++it) {
         if (!it->exportLayer || it->painted.isEmpty() || it->painted.count('\0') == it->painted.size()) { continue; }
@@ -5228,6 +5205,7 @@ static void exportDimension(const World &world, const World *ceiling, const QDir
             const QRect regionArea(rx * 512 - 16, rz * 512 - 16, 544, 544), exportedArea(rx * 512, rz * 512, 512, 512);
             for (const auto &layer : featureLayers) {
                 if (layer.plants) { exportPlants(world, *layer.plants, target, tiles, seed, plantsRandom, pattern.bottomless()); }
+                else if (!layer.objects) { exportTrees(world, layer.tree, target, regionArea, seed, pattern.bottomless()); }
                 else {
                     auto fixups = exportCustomObjects(world, *layer.objects, target, regionArea, exportedArea, seed, pattern.bottomless());
                     std::move(fixups.begin(), fixups.end(), std::back_inserter(regionFixups));
@@ -5249,7 +5227,7 @@ static void exportDimension(const World &world, const World *ceiling, const QDir
         {
             const int maxHeight = (key == Overworld || oldHeight ? lastBuildHeight(settings.edition) : 255) + 1;
             CacheObjectWorld target(cache, catalog, minY, maxHeight, settings.edition != Edition::Java112 && settings.edition != Edition::McRegion);
-            if (std::any_of(featureLayers.cbegin(), featureLayers.cend(), [](const FeatureLayer &layer) { return layer.objects; })) {
+            if (std::any_of(featureLayers.cbegin(), featureLayers.cend(), [](const FeatureLayer &layer) { return !layer.plants; })) {
                 postProcessObjects(target, minX * ChunkSize, maxX * ChunkSize + 15, minZ * ChunkSize, maxZ * ChunkSize + 15);
             }
             removeUnsupportedPlants(target, minX * ChunkSize, maxX * ChunkSize + 15, minZ * ChunkSize, maxZ * ChunkSize + 15);

@@ -43,7 +43,9 @@ QColor surfaceColor(const World &world, const Cell &cell) {
     if (hasLayer(cell, Layer::Snow)) { return color(Layer::Snow); }
     if (hasLayer(cell, Layer::Frost)) { return interpolate(surface, color(Layer::Frost), 0.55); }
     if (hasLayer(cell, Layer::Sand)) { return color(Layer::Sand); }
-    if (hasLayer(cell, Layer::Trees)) { return interpolate(surface, color(Layer::Trees), 0.55); }
+    for (int i = 0; i < int(TreeLayers.size()); ++i) {
+        if (cell.forest[i]) { return interpolate(surface, color(TreeLayers[i]), 0.55); }
+    }
     return surface;
 }
 

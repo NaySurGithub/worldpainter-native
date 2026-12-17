@@ -51,8 +51,8 @@ wp::Project complexJavaProject() {
     surface.frostSettings = FrostSettings{.mode = FrostSettings::Mode::SmoothEverywhere, .everywhere = false, .underTrees = true};
     auto &changed = surface.at({-68, 51});
     changed = Cell{.height = 58.25, .water = 70, .terrain = Terrain::Terracotta, .biome = Biome::Badlands,
-        .layers = quint8(quint16(Layer::Lava) | quint16(Layer::Frost) | quint16(Layer::Trees)), .resourceLevel = 13,
-        .cavernLevel = 5, .chasmLevel = 7, .caveLevel = 9, .biomeExplicit = true, .selected = true};
+        .layers = quint8(quint16(Layer::Lava) | quint16(Layer::Frost)), .resourceLevel = 13,
+        .cavernLevel = 5, .chasmLevel = 7, .caveLevel = 9, .biomeExplicit = true, .selected = true, .forest = {15, 3, 0, 7}};
     for (int z = 32; z < 48; ++z) {
         for (int x = 48; x < 64; ++x) { surface.at({x, z}).readOnly = true; }
     }
@@ -109,7 +109,10 @@ void addJavaProjectLayers(const QString &source, const QString &path) {
     // Like Java's automatic biome, a lava-flooded column is not ocean.
     if (!world.at({9, 61}).biomeExplicit) { world.at({9, 61}).biome = Biome::Plains; }
     world.at({119, 87}).resourceLevel = 11;
-    world.at({19, 52}).layers |= quint8(Layer::Trees);
+    world.at({19, 52}).forest[0] = 15;
+    world.at({20, 52}).forest = {4, 9, 0, 0};
+    world.at({21, 53}).forest = {0, 0, 12, 0};
+    world.at({22, 54}).forest = {0, 0, 0, 6};
     world.at({64, 64}).biome = Biome::Badlands;
     world.at({64, 64}).biomeExplicit = true;
     writeLegacyCopy(imported.sourceBytes, world, path);
@@ -1705,7 +1708,7 @@ int main(int argc, char **argv) {
         }
         require(paintedProject.open(QIODevice::ReadOnly) &&
                 QCryptographicHash::hash(paintedProject.readAll(), QCryptographicHash::Sha256).toHex() ==
-                    "29fa51b2b4c3b1d8df5b7987400882c434d518c798d9a50c6d78036bc636a3d3",
+                    "a4db8f444b3f535ea577461aa3431e0cdb3c13b270d83590e25553d15859c146",
                 "Java project with added layers matches the complete Java reference file");
         if (argc > 2) { exportAnvil(world, QString::fromLocal8Bit(argv[2])); }
         std::cout << "Terrain editing, file workflows, and Java project imports passed.\n";
