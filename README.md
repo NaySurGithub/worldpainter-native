@@ -91,7 +91,8 @@ This is a work in progress. These features are not ported yet:
 
 - creating and editing Custom Objects layers is saved in `.wpnative`; Java `.world` copies keep only the paint of Custom Objects layers that came from Java
 - floor and roof layers of Custom Cave/Tunnel layers other than Plants, Ground Cover and Custom Objects
-- merging into saves older than 1.18, and recalculating light after a merge
+- merging into saves older than 1.18, recalculating light after a merge, and fixups for objects that cross regions during a merge
+- changing the build limits or target platform in Change height
 - Java scripts and plugins
 
 [docs/REFERENCE.md](docs/REFERENCE.md) has every feature in detail and how the byte-for-byte checks against Java WorldPainter work.
