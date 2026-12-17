@@ -1,0 +1,6 @@
+# A buried cache: a chest with loot under a stone slab
+Author: WorldPainter Native tests
+RotateRandomly: true
+Block(0,0,0,CHEST:3,loot.nbt)
+Block(0,1,0,STEP)
+Block(1,0,0,STONE)

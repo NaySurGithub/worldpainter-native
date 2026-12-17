@@ -29,6 +29,9 @@ struct ExportSettings {
     std::optional<qint64> clockMillis;
     // Seed for the shared random generator that picks plant facings and variations; random when absent.
     std::optional<qint64> plantSeed;
+    // Seed for the shared generator bo3 RandomBlock lines draw from; it keeps its state between exports when absent,
+    // like WorldPainter's.
+    std::optional<qint64> objectSeed;
 };
 
 // Return false from the progress callback to cancel before committing the destination.

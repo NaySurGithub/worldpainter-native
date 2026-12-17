@@ -20,7 +20,8 @@ namespace wp {
 
 // Object files and Java objects.
 CustomObject loadCustomObject(const QString &path);
-CustomObject loadCustomObject(const QString &name, const QString &suffix, const QByteArray &bytes);
+// directory: where a bo3 file's NBT files are; empty when unknown.
+CustomObject loadCustomObject(const QString &name, const QString &suffix, const QByteArray &bytes, const QString &directory = {});
 QStringList customObjectFileSuffixes();
 std::optional<CustomObject> readJavaCustomObject(const java::Object &object);
 bool isCustomObjectLayer(const java::Object &layer);
@@ -68,9 +69,15 @@ struct PlacedObject {
     QVector<TerrainMaterial> palette;
     // Block entities with positions relative to the object: x, y (height) and z.
     std::vector<nbt::Tag> blockEntities;
+    QVector<QVector<CustomObject::RandomChoice>> randomBlocks;
     ObjectVector offset() const { return attributes.offset.value_or(ObjectVector{}); }
     qint32 blockAt(int x, int y, int z) const { return blocks[(qsizetype(x) * size.y + y) * size.z + z]; }
+    // The palette index of a block value. A random block draws from WorldPainter's shared bo3 random generator, like
+    // Bo3BlockSpec.getMaterial does on every read.
+    qint32 material(qint32 value) const;
 };
+// Seed the shared generator bo3 RandomBlock lines draw from (Bo3BlockSpec.RANDOM).
+void seedBo3Random(qint64 seed);
 PlacedObject placeObject(const CustomObject &object);
 // mirror: 0 none, 1 in the X axis (mirrorYAxis false), 2 in the Y axis (mirrorYAxis true).
 PlacedObject transformObject(const PlacedObject &object, int mirror, int rotateSteps, bool nameBased);

@@ -6633,6 +6633,7 @@ void exportAnvil(const Project &project, const QString &destination, const Expor
     const auto &world = project.dimensions.constFind(Overworld).value();
     require(world.contains(world.spawn), "Place the spawn point on an existing terrain column before exporting.");
     require(!hasLayer(world.at(world.spawn), Layer::Void), "Place the spawn point outside the void before exporting.");
+    if (settings.objectSeed) { seedBo3Random(*settings.objectSeed); }
     const QFileInfo target(destination);
     auto parent = target.dir();
     require(parent.exists() && !target.exists(), "Choose a new world folder inside an existing directory.");

@@ -140,7 +140,7 @@ public final class ExportReference {
             case "controlledEndlessWater15" -> DefaultPlugin.JAVA_ANVIL_1_15;
             case "controlledEndlessVoid12" -> DefaultPlugin.JAVA_ANVIL;
             case "controlledEndlessVoidRegion" -> DefaultPlugin.JAVA_MCREGION;
-            case "controlledStoneMix12", "controlledCustom12", "controlledGroundCover12", "controlledPockets12", "controlledAnnotations12", "controlledPlants12", "controlledObjects12", "controlledObjectFiles12", "controlledSurface12", "controlledTerrains12", "controlledTrees12" -> DefaultPlugin.JAVA_ANVIL;
+            case "controlledStoneMix12", "controlledCustom12", "controlledGroundCover12", "controlledPockets12", "controlledAnnotations12", "controlledPlants12", "controlledObjects12", "controlledObjectFiles12", "controlledObjectRandom12", "controlledSurface12", "controlledTerrains12", "controlledTrees12" -> DefaultPlugin.JAVA_ANVIL;
             default -> DefaultPlugin.JAVA_ANVIL_1_21_11;
         };
         Configuration.setInstance(new Configuration());
@@ -180,6 +180,10 @@ public final class ExportReference {
             final var io = new WorldIO();
             try (var source = new FileInputStream(args[1])) { io.load(source); }
             final var world = io.getWorld();
+            // bo3 RandomBlock lines draw from this shared generator on every read; the native exporter seeds its own the same.
+            final var bo3Random = org.pepsoft.worldpainter.layers.bo2.Bo3BlockSpec.class.getDeclaredField("RANDOM");
+            bo3Random.setAccessible(true);
+            ((java.util.Random) bo3Random.get(null)).setSeed(FIXED_TIME);
             final var fluidRandom = MC118AnvilChunk.class.getDeclaredField("RANDOM");
             fluidRandom.setAccessible(true);
             ((java.util.Random) fluidRandom.get(null)).setSeed(FIXED_TIME);
@@ -789,6 +793,33 @@ public final class ExportReference {
                     if (x < 20 || x >= 108 || z < 20 || z >= 108) { continue; }
                     if (x < 68) { tile.setLayerValue(forest, x, z, 1 + (x * 5 + z * 3) % 15); }
                     if (x >= 60) { tile.setLayerValue(grove, x, z, 6 + (x + 2 * z) % 10); }
+                }
+            }
+        }
+        if (args[0].startsWith("controlledObjectRandom")) {
+            // bo3 objects with tile entities read from NBT files next to them. (WorldPainter 2.27.1 cannot load bo3 files
+            // with RandomBlock lines: Bo3BlockSpec passes a null material to Bo2BlockSpec, which throws.)
+            surface.setLayerSettings(Resources.INSTANCE, null);
+            world.setCreateGoodiesChest(false);
+            final var objects = Path.of(System.getProperty("wp.objects", "tests/fixtures/objects"));
+            final var list = new java.util.ArrayList<org.pepsoft.worldpainter.objects.WPObject>();
+            list.add(org.pepsoft.worldpainter.layers.bo2.Bo3Object.load(objects.resolve("cache.bo3").toFile()));
+            list.add(org.pepsoft.worldpainter.layers.bo2.Bo3Object.load(objects.resolve("shrine.bo3").toFile()));
+            for (final var object : list) { object.setAttribute(org.pepsoft.worldpainter.objects.WPObject.ATTRIBUTE_FILE, null); }
+            final var layer = new org.pepsoft.worldpainter.layers.Bo2Layer(
+                    new org.pepsoft.worldpainter.layers.bo2.Bo2ObjectTube("Altars", list), "Custom Altars objects", Color.MAGENTA);
+            final var id = org.pepsoft.worldpainter.layers.Layer.class.getDeclaredField("id");
+            id.setAccessible(true);
+            id.set(layer, "Reference objects altars");
+            layer.setDensity(4);
+            layer.setGridX(3);
+            layer.setGridY(3);
+            surface.setCustomLayers(new java.util.ArrayList<>(List.of(layer)));
+            for (int z = 0; z < 128; z++) {
+                for (int x = 0; x < 128; x++) {
+                    tile.setTerrain(x, z, Terrain.DIRT);
+                    tile.setHeight(x, z, 60 + (x * 3 + z) % 3 * 0.25f);
+                    if (x >= 12 && x < 116 && z >= 12 && z < 116) { tile.setLayerValue(layer, x, z, 9 + (x + z * 5) % 7); }
                 }
             }
         }

@@ -135,6 +135,23 @@ if(BUILD_TESTING)
     add_test(NAME objects_loaded_1_12 COMMAND object_checks --export
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/objects-1.12.world" 112 "${CMAKE_CURRENT_BINARY_DIR}/objects_loaded_1_12"
         7ede5c23de8728bea91eafb14a5e87a183c9dc18f6867be081a5a904be54107b "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/objects")
+    # bo3 objects with chests read from NBT files (Java export digests, from ExportReference.java controlledObjectRandom*)
+    set(OBJECT_TILES_12111 96563d40f81f92b30c7ecd9734eac3a043d965c5a71587436056f60d0c2a59b0)
+    # 1.12: Java's export of the project read from disk differs from its export of freshly loaded objects.
+    set(OBJECT_TILES_112 63af3da4e44998db66086be483dbe9516069f868553a4bffe67a2f131c20aec2)
+    set(OBJECT_TILES_LOADED_112 188b6676eaecd0f383e7819836411733eec045344b490b380e047c66b5f809fb)
+    set(OBJECT_TILES_LOADED_12111 ${OBJECT_TILES_12111})
+    foreach(version 12111 112)
+        add_test(NAME object_tiles_export_${version} COMMAND object_checks --export
+            "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/object-tiles-${version}.world" ${version} "${CMAKE_CURRENT_BINARY_DIR}/object-tiles-${version}"
+            ${OBJECT_TILES_${version}})
+        add_test(NAME object_tiles_loaded_${version} COMMAND object_checks --export
+            "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/object-tiles-${version}.world" ${version} "${CMAKE_CURRENT_BINARY_DIR}/object-tiles-loaded-${version}"
+            ${OBJECT_TILES_LOADED_${version}} "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/objects")
+    endforeach()
+    add_test(NAME object_random_bo3 COMMAND object_checks --random-bo3
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/object-tiles-12111.world" "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/objects"
+        "${CMAKE_CURRENT_BINARY_DIR}/object-random-bo3")
     add_executable(export_parity tests/export_parity.cpp)
     target_link_libraries(export_parity PRIVATE worldpainter_core)
     target_compile_definitions(export_parity PRIVATE WP_FIXTURES_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures")

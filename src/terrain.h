@@ -304,6 +304,16 @@ struct CustomObjectAttributes {
 
 struct CustomObject {
     enum class Kind : quint8 { Bo2, Bo3, Schematic, Schem, Structure };
+    // A bo3 RandomBlock alternative: a palette index and its chance in percent.
+    struct RandomChoice {
+        qint32 palette;
+        int chance;
+        bool operator==(const RandomChoice &) const = default;
+    };
+    // Block values from RandomBlock up select randomBlocks[value - RandomBlock]: WorldPainter picks one alternative
+    // each time it reads the block.
+    static constexpr qint32 RandomBlock = 1 << 28;
+    QVector<QVector<RandomChoice>> randomBlocks;
     Kind kind = Kind::Bo2;
     QString name;
     ObjectVector size;
@@ -325,6 +335,8 @@ struct CustomObject {
     QByteArray source;
     ObjectVector offset() const { return attributes.offset.value_or(ObjectVector{}); }
     qint32 blockAt(int x, int y, int z) const { return blocks[(qsizetype(x) * size.y + y) * size.z + z]; }
+    // The palette index of a block value without drawing: a random block's first alternative.
+    qint32 firstChoice(qint32 value) const { return value >= RandomBlock ? randomBlocks[value - RandomBlock].front().palette : value; }
     bool operator==(const CustomObject &) const = default;
 };
 
