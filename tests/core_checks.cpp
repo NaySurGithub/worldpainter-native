@@ -949,7 +949,10 @@ int main(int argc, char **argv) {
                 const auto project = imported.project();
                 const auto roof = project.dimensions.constFind(DimensionKey{.inverted = true});
                 require(roof != project.dimensions.cend() && ((roof->plantLayers.contains("Reference ceiling fungi") &&
-                        roof->objectLayers.contains("Reference ceiling grove")) || roof->tunnelLayers.contains("Reference ceiling tunnel")),
+                        roof->objectLayers.contains("Reference ceiling grove")) || roof->tunnelLayers.contains("Reference ceiling tunnel") ||
+                        (roof->tunnelLayers.contains("Reference ceiling floored") &&
+                         project.dimensions.contains(DimensionKey{.role = DimensionKey::Role::CaveFloor, .inverted = true, .layer = 0}) &&
+                         project.dimensions.contains(DimensionKey{.role = DimensionKey::Role::FloatingFloor, .inverted = true, .layer = 1}))),
                         "The ceiling's layers import from Java");
             } else if (floating && imported.world.tunnelLayers.contains("Reference tunnel floored")) {
                 const auto &layer = imported.world.tunnelLayers.value("Reference tunnel floored");

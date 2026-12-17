@@ -245,6 +245,12 @@ if(BUILD_TESTING)
     add_test(NAME cavefloor_cover_export_1_12 COMMAND worldpainter_checks --tunnels-floating-export
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/cavefloor-cover-112.world" 112 "${CMAKE_CURRENT_BINARY_DIR}/cavefloor-cover-1.12"
         faec54394fd1f51fb07cdef8f25f1ccf755e74ca2ea473dc927ad4e9292fdfa6)
+    add_test(NAME ceiling_floors_export_1_21_11 COMMAND worldpainter_checks --tunnels-floating-export
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/ceiling-floors-12111.world" 12111 "${CMAKE_CURRENT_BINARY_DIR}/ceiling-floors-1.21.11"
+        37dd69fefa808187bcdd65791a105c18762472fb472bd20423583dd87ecbfa25)
+    add_test(NAME ceiling_floors_export_1_12 COMMAND worldpainter_checks --tunnels-floating-export
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/ceiling-floors-112.world" 112 "${CMAKE_CURRENT_BINARY_DIR}/ceiling-floors-1.12"
+        1e31516de36660ed053b88e365be1b7751abe5c8f49850304fec99af54cca1cd)
     add_test(NAME ceiling_caves_export_1_21_11 COMMAND worldpainter_checks --tunnels-floating-export
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/ceiling-caves-12111.world" 12111 "${CMAKE_CURRENT_BINARY_DIR}/ceiling-caves-1.21.11"
         12da440e9dee56a154caeb341e2afc38d81fc26bb3f82008973c60075eb121d1)

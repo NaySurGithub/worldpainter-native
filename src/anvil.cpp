@@ -5612,7 +5612,8 @@ static void restoreInvertedCache(RenderCache &cache, RenderCache &flipped, Cache
 }
 
 static void exportDimension(const World &world, const World *ceiling, const QMap<int, const World *> &floatingFloors,
-                            const QMap<int, const World *> &caveFloors, const QDir &output,
+                            const QMap<int, const World *> &caveFloors, const QMap<int, const World *> &ceilingFloatingFloors,
+                            const QMap<int, const World *> &ceilingCaveFloors, const QDir &output,
                             DimensionKey key, bool separated, qint64 now,
                             const ExportSettings &settings, const std::optional<QRect> &selection, const Progress &progress) {
     const auto regionDirectory = regionPath(key, separated);
@@ -5696,8 +5697,7 @@ static void exportDimension(const World &world, const World *ceiling, const QMap
     std::optional<SurfaceObjectContext> surfaceContext;
     if (surfaceObjects) { surfaceContext.emplace(SurfaceObjectContext{*surfaceObjects, catalog, plantsRandom, dimensionSeed}); }
     // Floating Dimension layers (FloatingLayerExporter), in Layer.compareTo order like the other first pass exporters.
-    std::vector<FloatingIslands> floatingIslands;
-    {
+    const auto buildFloatingIslands = [&](const World &world, const QMap<int, const World *> &floatingFloors, std::vector<FloatingIslands> &floatingIslands) {
         std::vector<std::pair<QString, const TunnelLayer *>> ordered;
         for (auto it = world.tunnelLayers.cbegin(); it != world.tunnelLayers.cend(); ++it) {
             if (it->floating && it->exportLayer && !it->painted.isEmpty() && it->painted.count(true)) { ordered.emplace_back(it.key(), &it.value()); }
@@ -5734,9 +5734,13 @@ static void exportDimension(const World &world, const World *ceiling, const QMap
                                                       std::make_unique<SurfaceObjects>(floorSeed, nameBasedFormat), floorSeed});
             floatingIslands.back().pattern->shareStoneRandom(&stoneMixRandom);
         }
-    }
+    };
+    std::vector<FloatingIslands> floatingIslands, roofIslands;
+    buildFloatingIslands(world, floatingFloors, floatingIslands);
+    if (ceiling) { buildFloatingIslands(*ceiling, ceilingFloatingFloors, roofIslands); }
     // Cave floor dimensions of Custom Cave/Tunnel layers with a floor dimension.
     std::map<const TunnelLayer *, std::pair<const World *, std::unique_ptr<SurfacePattern>>> caveFloorPatterns;
+    const auto buildCaveFloors = [&](const World &world, const QMap<int, const World *> &caveFloors) {
     for (const auto &layer : world.tunnelLayers) {
         if (layer.floating || layer.floorMode != TunnelLayer::Mode::CustomDimension || !layer.floorDimensionId) { continue; }
         if (!layer.exportLayer || layer.painted.isEmpty() || !layer.painted.count(true)) { continue; }
@@ -5756,6 +5760,9 @@ static void exportDimension(const World &world, const World *ceiling, const QMap
         floorPattern->shareStoneRandom(&stoneMixRandom);
         caveFloorPatterns.emplace(&layer, std::pair{floor, std::move(floorPattern)});
     }
+    };
+    buildCaveFloors(world, caveFloors);
+    if (ceiling) { buildCaveFloors(*ceiling, ceilingCaveFloors); }
     const auto renderTerrain = [&](int x, int z, RenderedChunk *prefilled = nullptr) {
         if (selection && !selection->contains(x * ChunkSize, z * ChunkSize)) { return RenderedChunk{}; }
         auto surface = renderChunk(world, x, z, settings, key, pattern, surfaceContext ? &*surfaceContext : nullptr, false, prefilled);
@@ -5776,7 +5783,9 @@ static void exportDimension(const World &world, const World *ceiling, const QMap
         }
         for (const auto &island : floatingIslands) { renderFloating(surface, x, z, world, island, settings, catalog, plantsRandom); }
         if (ceiling) {
-            const auto roof = renderChunk(*ceiling, x, z, ceilingOptions, key, *ceilingPattern);
+            auto roof = renderChunk(*ceiling, x, z, ceilingOptions, key, *ceilingPattern);
+            // The ceiling's first pass includes its Floating Dimension layers, in the ceiling's own frame.
+            for (const auto &island : roofIslands) { renderFloating(roof, x, z, *ceiling, island, ceilingOptions, catalog, plantsRandom); }
             mergeCeiling(surface, roof, *ceiling, !pattern.bottomless());
         }
         return surface;
@@ -5835,9 +5844,7 @@ static void exportDimension(const World &world, const World *ceiling, const QMap
                 return x.name < y.name || (x.name == y.name && a.first < b.first);
             });
             for (const auto &[id, layer] : ordered) {
-                require(!layer->floating && layer->floorMode != TunnelLayer::Mode::CustomDimension,
-                        "Floating and floor dimension layers on a ceiling dimension are not supported by this exporter.");
-                plan.tunnelLayers.push_back(layer);
+                if (!layer->floating) { plan.tunnelLayers.push_back(layer); }
             }
         }
         plan.frostSettings = roof.frostSettings.value_or(FrostSettings{});
@@ -5977,9 +5984,9 @@ static void exportDimension(const World &world, const World *ceiling, const QMap
     };
     // The surface's Custom Cave/Tunnel and Floating Dimension layers in Layer.compareTo order, with the floor dimension
     // whose second pass layers their ADD_FEATURES stage runs.
-    std::vector<std::pair<const TunnelLayer *, const World *>> featureTunnels;
     std::map<const World *, FloorFeatures> floorFeatures;
-    {
+    const auto tunnelFeaturesOf = [&](const World &world, const std::vector<FloatingIslands> &floatingIslands) {
+        std::vector<std::pair<const TunnelLayer *, const World *>> featureTunnels;
         std::vector<std::pair<QString, const TunnelLayer *>> ordered;
         if (settings.includeCaverns) {
             for (auto it = world.tunnelLayers.cbegin(); it != world.tunnelLayers.cend(); ++it) {
@@ -6016,7 +6023,10 @@ static void exportDimension(const World &world, const World *ceiling, const QMap
             }
             featureTunnels.emplace_back(layer, floor);
         }
-    }
+        return featureTunnels;
+    };
+    const auto featureTunnels = tunnelFeaturesOf(world, floatingIslands);
+    const auto roofFeatureTunnels = ceiling ? tunnelFeaturesOf(*ceiling, roofIslands) : std::vector<std::pair<const TunnelLayer *, const World *>>{};
     // The ceiling's second pass (AbstractWorldExporter with an InvertedWorld): its Plants, tree and Custom Objects layers,
     // after the surface's. Java drops the ceiling's object fixups.
     std::vector<FeatureLayer> ceilingFeatures;
@@ -6488,16 +6498,15 @@ static void exportDimension(const World &world, const World *ceiling, const QMap
             CacheObjectWorld target(cache, catalog, minY, maxHeight, settings.edition != Edition::Java112 && settings.edition != Edition::McRegion);
             const int roofTop = std::clamp(ceiling->ceilingHeight.value_or(maxHeight), minY + 1, maxHeight) - 1;
             const int delta = maxHeight - 1 - roofTop;
-            if (roofCaves && (roofCaves->tunnels || roofCaves->decorateCaverns || roofCaves->decorateChasms || !roofCaves->tunnelLayers.empty())) {
+            if (roofCaves && (roofCaves->tunnels || roofCaves->decorateCaverns || roofCaves->decorateChasms || !roofCaves->tunnelLayers.empty() ||
+                              !roofFeatureTunnels.empty())) {
                 // The ceiling's carve stage, on an inverted copy of the region.
                 const int maxZ = maxHeight + minY - delta - 1;
                 auto flipped = invertedCache(cache, target, maxZ, minY, maxHeight);
                 decltype(job->fixups) dropped;
-                std::vector<std::pair<const TunnelLayer *, const World *>> roofTunnels;
-                for (const auto *layer : roofCaves->tunnelLayers) { roofTunnels.emplace_back(layer, nullptr); }
                 carveRegion(flipped, *ceiling, *ceilingPattern, roofCaves->tunnelLayers, roofCaves->tunnels, roofCaves->decorateTunnels,
                             roofCaves->decorateCaverns, roofCaves->decorateChasms, roofCaves->caves, roofCaves->caverns, roofCaves->chasms,
-                            roofTunnels, dropped);
+                            roofFeatureTunnels, dropped);
                 restoreInvertedCache(cache, flipped, target, maxZ, minY, maxHeight);
             }
             InvertedObjectWorld inverted(target, delta);
@@ -6687,20 +6696,22 @@ void exportAnvil(const Project &project, const QString &destination, const Expor
         const auto ceiling = project.dimensions.constFind(DimensionKey{.id = key.id, .inverted = true});
         const auto expandedCeiling = ceiling == project.dimensions.cend() ? std::optional<World>{} : expanded(ceiling.value());
         const auto *roof = expandedCeiling ? &*expandedCeiling : ceiling == project.dimensions.cend() ? nullptr : &ceiling.value();
-        QMap<int, const World *> floatingFloors, caveFloors;
+        QMap<int, const World *> floatingFloors, caveFloors, ceilingFloatingFloors, ceilingCaveFloors;
         std::list<World> extendedFloors;
         for (auto it = project.dimensions.cbegin(); it != project.dimensions.cend(); ++it) {
-            if (it.key().id != key.id || it.key().inverted) { continue; }
+            if (it.key().id != key.id) { continue; }
             if (it.key().role != DimensionKey::Role::FloatingFloor && it.key().role != DimensionKey::Role::CaveFloor) { continue; }
+            if (it.key().inverted && !roof) { continue; }
             const World *floor = &it.value();
-            if (auto extended = withFloorTiles(detail, it.value(), it.key(), project.legacySource)) {
+            if (auto extended = withFloorTiles(it.key().inverted ? *roof : detail, it.value(), it.key(), project.legacySource)) {
                 extendedFloors.push_back(std::move(*extended));
                 floor = &extendedFloors.back();
             }
-            if (it.key().role == DimensionKey::Role::FloatingFloor) { floatingFloors.insert(it.key().layer, floor); }
-            else { caveFloors.insert(it.key().layer, floor); }
+            auto &into = it.key().role == DimensionKey::Role::FloatingFloor ? (it.key().inverted ? ceilingFloatingFloors : floatingFloors)
+                                                                            : (it.key().inverted ? ceilingCaveFloors : caveFloors);
+            into.insert(it.key().layer, floor);
         }
-        exportDimension(detail, roof, floatingFloors, caveFloors, output, key, separated, now,
+        exportDimension(detail, roof, floatingFloors, caveFloors, ceilingFloatingFloors, ceilingCaveFloors, output, key, separated, now,
                         settings, selection, [&](int percent) {
             return !progress || progress((completed * 99 + percent) / count);
         });
