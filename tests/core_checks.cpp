@@ -932,24 +932,27 @@ int main(int argc, char **argv) {
             // --merge <project.world> <existing save> <output> <default|replace|clear|underground> [SHA-256 digest of the region]
             const auto imported = readLegacyWorld(arguments[2]);
             MergeOptions options;
-            if (arguments[5] == "default") {
+            const bool lit = arguments[5].endsWith("-lit");
+            const QString variant = lit ? arguments[5].chopped(4) : arguments[5];
+            if (variant == "default") {
                 options.mergeBlocksAboveGround = options.mergeBlocksUnderground = options.mergeBiomesAboveGround = true;
-            } else if (arguments[5] == "replace") {
+            } else if (variant == "replace") {
                 options.replaceChunks = true;
-            } else if (arguments[5] == "clear") {
+            } else if (variant == "clear") {
                 options.mergeBlocksAboveGround = options.mergeBiomesAboveGround = options.mergeBiomesUnderground = true;
                 options.clearTrees = options.clearVegetation = options.clearManMadeAboveGround = options.clearManMadeBelowGround = true;
                 options.clearResources = options.fillCaves = true;
                 options.surfaceMergeDepth = 3;
-            } else if (arguments[5] == "underground") {
+            } else if (variant == "underground") {
                 options.mergeBlocksUnderground = options.mergeBiomesUnderground = true;
             } else {
                 throw std::runtime_error("Unknown merge variant");
             }
-            const ExportSettings settings{.mode = ExportSettings::Mode::Survival, .allowCommands = false,
+            ExportSettings settings{.mode = ExportSettings::Mode::Survival, .allowCommands = false,
                 .edition = ExportSettings::Edition::Java12111, .layout = ExportSettings::Layout::WorldPainter,
                 .subsurface = ExportSettings::Subsurface::Project, .scheduleFluids = true, .clockMillis = 1700000000000LL,
                 .plantSeed = imported.world.seed};
+            settings.includeLighting = settings.calculateLeafDistances = lit;
             QDir(arguments[4]).removeRecursively();
             // Give the existing save another seed, so the merge must replace it with the project's.
             QTemporaryDir existingCopy;

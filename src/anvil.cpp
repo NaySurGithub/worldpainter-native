@@ -2339,17 +2339,45 @@ private:
 
 // WPObjectFixup.recalculateBlockProperties: WorldPainter's BlockPropertiesCalculator over a box around a fixup, with its
 // box first pass, its propagation passes until nothing changes and its final pass.
-class FixupBlockProperties {
+template <typename Access> class BlockPropertiesCalculator {
+    using Chunk = typename Access::Chunk;
+
 public:
-    FixupBlockProperties(FixupWorld &world, BlockCatalog &catalog, int minHeight, int maxHeight, bool light, bool leaves, int waterOpacity)
-        : world_(world), catalog_(catalog), minHeight_(minHeight), maxHeight_(maxHeight), light_(light), leaves_(leaves),
+    BlockPropertiesCalculator(Access access, BlockCatalog &catalog, int minHeight, int maxHeight, bool light, bool leaves, int waterOpacity)
+        : world_(std::move(access)), catalog_(catalog), minHeight_(minHeight), maxHeight_(maxHeight), light_(light), leaves_(leaves),
           waterOpacity_(waterOpacity) {}
 
     // Box in Minecraft coordinates, upper bounds exclusive.
     void run(int x1, int x2, int y1, int y2, int z1, int z2) {
         if (x2 <= x1 || y2 <= y1 || z2 <= z1) { return; }
+        setDirtyArea(x1, x2, y1, y2, z1, z2);
+        firstPass();
+        while (secondPass()) {}
+        finalise(y1, y2);
+    }
+
+    // AbstractWorldExporter.blockPropertiesPass over one region: the per-chunk first pass over the region and its ring of
+    // chunks, then propagation within the region extended by one chunk, and the final pass.
+    void runRegion(int rx, int rz) {
+        int low = std::numeric_limits<int>::max(), high = std::numeric_limits<int>::min();
+        for (int cx = (rx << 5) - 1; cx <= (rx << 5) + 32; ++cx) {
+            for (int cz = (rz << 5) - 1; cz <= (rz << 5) + 32; ++cz) {
+                auto *chunk = world_.loadChunk(cx, cz);
+                if (!chunk) { continue; }
+                const auto [chunkLow, chunkHigh] = chunkFirstPass(*chunk);
+                low = std::min(low, chunkLow);
+                high = std::max(high, chunkHigh);
+            }
+        }
+        if (low == std::numeric_limits<int>::max()) { return; }
+        setDirtyArea((rx << 9) - 16, ((rx + 1) << 9) + 16, low, high + 1, (rz << 9) - 16, ((rz + 1) << 9) + 16);
+        while (secondPass()) {}
+        finalise(low, high + 1);
+    }
+
+private:
+    void setDirtyArea(int x1, int x2, int y1, int y2, int z1, int z2) {
         dx1_ = x1; dx2_ = x2; dy1_ = y1; dy2_ = y2; dz1_ = z1; dz2_ = z2;
-        const int oy1 = y1, oy2 = y2;
         cx1_ = x1 >> 4; cz1_ = z1 >> 4; cx2_ = (x2 - 1) >> 4; cz2_ = (z2 - 1) >> 4;
         const int width = cx2_ - cx1_ + 1, depth = cz2_ - cz1_ + 1;
         maxHeights_.assign(std::size_t(width * depth), std::numeric_limits<int>::min());
@@ -2368,12 +2396,60 @@ public:
                 }
             }
         }
-        firstPass();
-        while (secondPass()) {}
-        finalise(oy1, oy2);
     }
 
-private:
+    // BlockPropertiesCalculator.firstPass(Chunk): returns the low and high marks of the volume that needs propagating.
+    std::pair<int, int> chunkFirstPass(Chunk &chunk) {
+        bool daylight[16][16];
+        for (auto &row : daylight) { std::fill(std::begin(row), std::end(row), true); }
+        int high = minHeight_, low = maxHeight_ - 1;
+        int maxY = std::clamp(highestNonAir(chunk), minHeight_ - 1, maxHeight_ - 1);
+        maxY = (((maxY >> 4) + 1) << 4) - 1;
+        for (int y = maxY; y >= minHeight_; --y) {
+            for (int xi = 0; xi < 16; ++xi) {
+                for (int zi = 0; zi < 16; ++zi) {
+                    const int x = chunkX(chunk) * 16 + xi, z = chunkZ(chunk) * 16 + zi;
+                    Block block = material(chunk, x, y, z);
+                    if (leaves_ && traits(block).leaf) {
+                        if (distanceOf(block)) {
+                            block = withDistance(block, std::nullopt);
+                            setMaterial(chunk, x, y, z, block);
+                        }
+                        low = std::min(low, y);
+                        high = std::max(high, y);
+                    }
+                    const auto &t = traits(block);
+                    if (light_) {
+                        const int current = Access::sky(chunk, x, y, z);
+                        int sky = 0;
+                        if (t.opacity != 15) {
+                            low = std::min(low, y);
+                            const int transparency = opacityOf(block);
+                            if (transparency == 0 && daylight[xi][zi]) { sky = 15; }
+                            else {
+                                if (transparency > 0) { high = std::max(high, y); }
+                                daylight[xi][zi] = false;
+                            }
+                        } else {
+                            high = std::max(high, y);
+                            daylight[xi][zi] = false;
+                        }
+                        if (sky != current) { Access::setSky(chunk, x, y, z, quint8(sky)); }
+                        const int currentBlock = Access::block(chunk, x, y, z);
+                        int blockLight = 0;
+                        if (t.light > 0) {
+                            high = std::max(high, y);
+                            low = std::min(low, y);
+                            blockLight = t.light;
+                        }
+                        if (blockLight != currentBlock) { Access::setBlock(chunk, x, y, z, quint8(blockLight)); }
+                    }
+                }
+            }
+        }
+        return {low, high};
+    }
+
     struct Traits { bool known = false; int opacity = 0; int light = 0; bool receives = false; bool leaf = false; bool sustains = false;
                     bool water = false; bool waterNamed = false; bool empty = false; bool air = false; };
 
@@ -2406,38 +2482,27 @@ private:
         return entry;
     }
     int opacityOf(Block block) { const auto &t = traits(block); return t.water ? waterOpacity_ : t.opacity; }
-    static Block &at(RenderedChunk &chunk, int x, int y, int z) {
-        return chunk.blocks[std::size_t(floorDiv(y, ChunkSize) - chunk.firstSection)][(y & 15) * ChunkColumns + (z & 15) * ChunkSize + (x & 15)];
-    }
-    static bool holds(const RenderedChunk &chunk, int y) {
-        const int section = floorDiv(y, ChunkSize) - chunk.firstSection;
-        return section >= 0 && section < int(chunk.blocks.size());
-    }
-    Block material(RenderedChunk &chunk, int x, int y, int z) { return holds(chunk, y) ? at(chunk, x, y, z) : Block::Air; }
-    int highestNonAir(const RenderedChunk &chunk) {
-        for (int section = int(chunk.blocks.size()) - 1; section >= 0; --section) {
-            const auto &states = chunk.blocks[std::size_t(section)];
-            for (int i = int(states.size()) - 1; i >= 0; --i) {
-                if (!traits(states[std::size_t(i)]).air) { return (chunk.firstSection + section) * ChunkSize + i / ChunkColumns; }
-            }
-        }
-        return std::numeric_limits<int>::min();
-    }
-    RenderedChunk *neighbor(int x, int z) { return world_.loadChunk(floorDiv(x, ChunkSize), floorDiv(z, ChunkSize)); }
-    int skyAt(RenderedChunk &chunk, int cx, int cz, int x, int y, int z) {
+    static bool holds(const Chunk &chunk, int y) { return Access::holds(chunk, y); }
+    Block material(Chunk &chunk, int x, int y, int z) { return holds(chunk, y) ? Access::get(chunk, x, y, z) : Block::Air; }
+    void setMaterial(Chunk &chunk, int x, int y, int z, Block block) { if (holds(chunk, y)) { Access::set(chunk, x, y, z, block); } }
+    int highestNonAir(const Chunk &chunk) { return Access::highestNonAir(chunk, [this](Block block) { return traits(block).air; }); }
+    int chunkX(const Chunk &chunk) const { return world_.chunkX(chunk); }
+    int chunkZ(const Chunk &chunk) const { return world_.chunkZ(chunk); }
+    Chunk *neighbor(int x, int z) { return world_.loadChunk(floorDiv(x, ChunkSize), floorDiv(z, ChunkSize)); }
+    int skyAt(Chunk &chunk, int cx, int cz, int x, int y, int z) {
         if (y < minHeight_) { return 0; }
         if (y >= maxHeight_) { return 15; }
-        if (floorDiv(x, ChunkSize) == cx && floorDiv(z, ChunkSize) == cz) { return FixupLight::sky(chunk, x, y, z); }
+        if (floorDiv(x, ChunkSize) == cx && floorDiv(z, ChunkSize) == cz) { return Access::sky(chunk, x, y, z); }
         const auto *other = neighbor(x, z);
-        return other ? FixupLight::sky(*other, x, y, z) : 0;
+        return other ? Access::sky(*other, x, y, z) : 0;
     }
-    int blockAt(RenderedChunk &chunk, int cx, int cz, int x, int y, int z) {
+    int blockAt(Chunk &chunk, int cx, int cz, int x, int y, int z) {
         if (y < minHeight_ || y >= maxHeight_) { return 0; }
-        if (floorDiv(x, ChunkSize) == cx && floorDiv(z, ChunkSize) == cz) { return FixupLight::block(chunk, x, y, z); }
+        if (floorDiv(x, ChunkSize) == cx && floorDiv(z, ChunkSize) == cz) { return Access::block(chunk, x, y, z); }
         const auto *other = neighbor(x, z);
-        return other ? FixupLight::block(*other, x, y, z) : 0;
+        return other ? Access::block(*other, x, y, z) : 0;
     }
-    Block materialAt(RenderedChunk &chunk, int cx, int cz, int x, int y, int z) {
+    Block materialAt(Chunk &chunk, int cx, int cz, int x, int y, int z) {
         if (floorDiv(x, ChunkSize) == cx && floorDiv(z, ChunkSize) == cz) { return material(chunk, x, y, z); }
         auto *other = neighbor(x, z);
         return other ? material(*other, x, y, z) : Block::Air;
@@ -2455,7 +2520,7 @@ private:
         else { material.properties.remove("distance"); }
         return catalog_.add(material);
     }
-    int leafDistanceTo(RenderedChunk &chunk, int cx, int cz, int x, int y, int z) {
+    int leafDistanceTo(Chunk &chunk, int cx, int cz, int x, int y, int z) {
         if (y < minHeight_ || y >= maxHeight_) { return 7; }
         const auto block = materialAt(chunk, cx, cz, x, y, z);
         const auto &t = traits(block);
@@ -2463,7 +2528,7 @@ private:
         if (t.leaf) { if (const auto distance = distanceOf(block)) { return *distance + 1; } }
         return 7;
     }
-    int calculateDistance(RenderedChunk &chunk, int cx, int cz, int x, int y, int z) {
+    int calculateDistance(Chunk &chunk, int cx, int cz, int x, int y, int z) {
         int distance = leafDistanceTo(chunk, cx, cz, x, y, z + 1);
         if (distance == 1) { return distance; }
         distance = std::min(distance, leafDistanceTo(chunk, cx, cz, x - 1, y, z));
@@ -2476,7 +2541,7 @@ private:
         if (distance == 1) { return distance; }
         return std::min(distance, leafDistanceTo(chunk, cx, cz, x, y, z - 1));
     }
-    int calculateSky(RenderedChunk &chunk, int cx, int cz, int x, int y, int z, Block block) {
+    int calculateSky(Chunk &chunk, int cx, int cz, int x, int y, int z, Block block) {
         int level = skyAt(chunk, cx, cz, x, y + 1, z);
         if (level == 15 && waterOpacity_ == 1 && traits(block).waterNamed &&
             (y >= maxHeight_ - 1 || traits(materialAt(chunk, cx, cz, x, y + 1, z)).empty)) { return 15; }
@@ -2487,7 +2552,7 @@ private:
         }
         return std::max(highest - std::max(opacityOf(block), 1), 0);
     }
-    int calculateBlockLight(RenderedChunk &chunk, int cx, int cz, int x, int y, int z) {
+    int calculateBlockLight(Chunk &chunk, int cx, int cz, int x, int y, int z) {
         const auto block = material(chunk, x, y, z);
         int highest = blockAt(chunk, cx, cz, x, y + 1, z);
         for (const auto &[dx, dy, dz] : {std::array{-1, 0, 0}, std::array{1, 0, 0}, std::array{0, 0, -1}, std::array{0, 0, 1}, std::array{0, -1, 0}}) {
@@ -2509,12 +2574,13 @@ private:
                         const int x = cx * 16 + xi, z = cz * 16 + zi;
                         int above = maxY >= maxHeight_ - 1 ? 15 : [&] {
                             const auto *at = neighbor(x, z);
-                            return at ? int(FixupLight::sky(*at, x, maxY + 1, z)) : 0;
+                            return at ? int(Access::sky(*at, x, maxY + 1, z)) : 0;
                         }();
                         for (int y = maxY; y >= dy1_; --y) {
                             Block block = material(*chunk, x, y, z);
                             if (leaves_ && traits(block).leaf && distanceOf(block) && holds(*chunk, y)) {
-                                block = at(*chunk, x, y, z) = withDistance(block, std::nullopt);
+                                block = withDistance(block, std::nullopt);
+                                setMaterial(*chunk, x, y, z, block);
                             }
                             if (light_) {
                                 const auto &t = traits(block);
@@ -2524,8 +2590,8 @@ private:
                                     sky = transparency == 0 && above == 15 ? 15 : std::max(above - std::max(transparency, 1), 0);
                                 }
                                 above = sky;
-                                if (sky != FixupLight::sky(*chunk, x, y, z)) { FixupLight::setSky(*chunk, x, y, z, quint8(sky)); }
-                                if (t.light != FixupLight::block(*chunk, x, y, z)) { FixupLight::setBlock(*chunk, x, y, z, quint8(t.light)); }
+                                if (sky != Access::sky(*chunk, x, y, z)) { Access::setSky(*chunk, x, y, z, quint8(sky)); }
+                                if (t.light != Access::block(*chunk, x, y, z)) { Access::setBlock(*chunk, x, y, z, quint8(t.light)); }
                             }
                         }
                     }
@@ -2554,18 +2620,18 @@ private:
                                 const int distance = std::min(current, calculateDistance(*chunk, cx, cz, x, y, z));
                                 if (distance != current) {
                                     block = withDistance(block, distance);
-                                    if (holds(*chunk, y)) { at(*chunk, x, y, z) = block; }
+                                    setMaterial(*chunk, x, y, z, block);
                                     changedBlock = true;
                                 }
                             }
                             if (light_) {
-                                const int currentSky = FixupLight::sky(*chunk, x, y, z);
+                                const int currentSky = Access::sky(*chunk, x, y, z);
                                 const int newSky = t.opacity == 15 ? 0 : currentSky < 15 ? calculateSky(*chunk, cx, cz, x, y, z, block) : 15;
-                                if (newSky != currentSky) { FixupLight::setSky(*chunk, x, y, z, quint8(newSky)); changedBlock = true; }
-                                const int currentBlock = FixupLight::block(*chunk, x, y, z);
+                                if (newSky != currentSky) { Access::setSky(*chunk, x, y, z, quint8(newSky)); changedBlock = true; }
+                                const int currentBlock = Access::block(*chunk, x, y, z);
                                 const int newBlock = t.opacity == 15 ? (t.light > 0 ? currentBlock : 0)
                                                                      : std::max(currentBlock, calculateBlockLight(*chunk, cx, cz, x, y, z));
-                                if (newBlock != currentBlock) { FixupLight::setBlock(*chunk, x, y, z, quint8(newBlock)); changedBlock = true; }
+                                if (newBlock != currentBlock) { Access::setBlock(*chunk, x, y, z, quint8(newBlock)); changedBlock = true; }
                             }
                             if (changedBlock) {
                                 changed = true;
@@ -2596,8 +2662,8 @@ private:
                         const int x = cx * 16 + xi, z = cz * 16 + zi;
                         for (int y = maxY; y >= y1; --y) {
                             if (!traits(material(*chunk, x, y, z)).receives) { continue; }
-                            const int above = y < maxHeight_ - 1 ? FixupLight::sky(*chunk, x, y + 1, z) : 15;
-                            FixupLight::setSky(*chunk, x, y, z, quint8(above == 15 ? 15 : std::max(above - 1, 0)));
+                            const int above = y < maxHeight_ - 1 ? Access::sky(*chunk, x, y + 1, z) : 15;
+                            Access::setSky(*chunk, x, y, z, quint8(above == 15 ? 15 : std::max(above - 1, 0)));
                         }
                     }
                 }
@@ -2605,7 +2671,7 @@ private:
         }
     }
 
-    FixupWorld &world_;
+    Access world_;
     BlockCatalog &catalog_;
     const int minHeight_, maxHeight_;
     const bool light_, leaves_;
@@ -2615,6 +2681,39 @@ private:
     std::vector<int> maxHeights_;
     std::vector<Traits> traits_;
 };
+
+// Chunk access for BlockPropertiesCalculator over the export cache of a fixup.
+struct FixupChunkAccess {
+    using Chunk = RenderedChunk;
+    FixupWorld *world;
+    Chunk *loadChunk(int x, int z) { return world->loadChunk(x, z); }
+    Chunk *editChunk(int x, int z) { return world->editChunk(x, z); }
+    static int chunkX(const Chunk &) { return 0; }
+    static int chunkZ(const Chunk &) { return 0; }
+    static bool holds(const Chunk &chunk, int y) {
+        const int section = floorDiv(y, ChunkSize) - chunk.firstSection;
+        return section >= 0 && section < int(chunk.blocks.size());
+    }
+    static Block &at(Chunk &chunk, int x, int y, int z) {
+        return chunk.blocks[std::size_t(floorDiv(y, ChunkSize) - chunk.firstSection)][(y & 15) * ChunkColumns + (z & 15) * ChunkSize + (x & 15)];
+    }
+    static Block get(Chunk &chunk, int x, int y, int z) { return at(chunk, x, y, z); }
+    static void set(Chunk &chunk, int x, int y, int z, Block block) { at(chunk, x, y, z) = block; }
+    template <typename IsAir> static int highestNonAir(const Chunk &chunk, IsAir air) {
+        for (int section = int(chunk.blocks.size()) - 1; section >= 0; --section) {
+            const auto &states = chunk.blocks[std::size_t(section)];
+            for (int i = int(states.size()) - 1; i >= 0; --i) {
+                if (!air(states[std::size_t(i)])) { return (chunk.firstSection + section) * ChunkSize + i / ChunkColumns; }
+            }
+        }
+        return std::numeric_limits<int>::min();
+    }
+    static quint8 sky(const Chunk &chunk, int x, int y, int z) { return FixupLight::sky(chunk, x, y, z); }
+    static quint8 block(const Chunk &chunk, int x, int y, int z) { return FixupLight::block(chunk, x, y, z); }
+    static void setSky(Chunk &chunk, int x, int y, int z, quint8 value) { FixupLight::setSky(chunk, x, y, z, value); }
+    static void setBlock(Chunk &chunk, int x, int y, int z, quint8 value) { FixupLight::setBlock(chunk, x, y, z, value); }
+};
+using FixupBlockProperties = BlockPropertiesCalculator<FixupChunkAccess>;
 
 void markFluidUpdates(FixupWorld &world, int x1, int x2, int y1, int y2, int minZ, int maxZ, JavaRandom &random) {
     const int worldMin = world.minHeight(), worldMax = world.maxHeight() - 1;
@@ -6386,7 +6485,7 @@ static void exportDimension(const World &world, const World *ceiling, const QMap
         JavaRandom fixupFrostRandom(now);
         std::optional<FixupBlockProperties> fixupProperties;
         if ((settings.includeLighting || leafDistances) && settings.edition != Edition::McRegion) {
-            fixupProperties.emplace(target, catalog, fixupMinHeight, fixupMaxHeight, settings.includeLighting, leafDistances,
+            fixupProperties.emplace(FixupChunkAccess{&target}, catalog, fixupMinHeight, fixupMaxHeight, settings.includeLighting, leafDistances,
                                     settings.edition == Edition::Java112 ? 3 : 1);
         }
         for (const auto &[region, fixups] : batches) {
@@ -7383,6 +7482,7 @@ public:
 
     int x() const { return x_; }
     int z() const { return z_; }
+    bool holds(int y) const { const int index = (y >> 4) + under_; return index >= 0 && index < int(sections_.size()); }
     int minHeight() const { return -(under_ << 4); }
     int maxHeight() const { return maxHeight_; }
     bool fresh() const { return fresh_; }
@@ -7776,6 +7876,27 @@ public:
 private:
     MergeMaterials &materials_;
     int minHeight_, maxHeight_;
+};
+
+// Chunk access for BlockPropertiesCalculator over a merged region (MC118AnvilChunk in a WorldRegion).
+struct MergeChunkAccess {
+    using Chunk = Chunk118;
+    MergeRegion *region;
+    Chunk *loadChunk(int x, int z) {
+        const auto found = region->chunks.find({x, z});
+        return found == region->chunks.end() ? nullptr : found->second;
+    }
+    Chunk *editChunk(int x, int z) { return loadChunk(x, z); }
+    static int chunkX(const Chunk &chunk) { return chunk.x(); }
+    static int chunkZ(const Chunk &chunk) { return chunk.z(); }
+    static bool holds(const Chunk &chunk, int y) { return chunk.holds(y); }
+    static Block get(Chunk &chunk, int x, int y, int z) { return chunk.block(x & 15, y, z & 15); }
+    static void set(Chunk &chunk, int x, int y, int z, Block block) { chunk.setBlock(x & 15, y, z & 15, block); }
+    template <typename IsAir> static int highestNonAir(const Chunk &chunk, IsAir) { return chunk.highestNonAir(); }
+    static quint8 sky(const Chunk &chunk, int x, int y, int z) { return quint8(chunk.skyLight(x & 15, y, z & 15)); }
+    static quint8 block(const Chunk &chunk, int x, int y, int z) { return quint8(chunk.blockLight(x & 15, y, z & 15)); }
+    static void setSky(Chunk &chunk, int x, int y, int z, quint8 value) { chunk.setSkyLight(x & 15, y, z & 15, value); }
+    static void setBlock(Chunk &chunk, int x, int y, int z, quint8 value) { chunk.setBlockLight(x & 15, y, z & 15, value); }
 };
 
 // Java1_15PostProcessor with WorldPainter's default Java export settings (blocks left floating, fluids dropped and
@@ -8614,6 +8735,12 @@ MergeResult mergeAnvil(const Project &project, const QString &source, const QStr
             }
             if (blockMerge) {
                 javaPostProcess(region, materials, QRect(rx * 512, rz * 512, 512, 512), !settings.calculateLeafDistances, fluidRandom);
+                // AbstractWorldExporter.blockPropertiesPass: lighting and leaf distances over the merged region.
+                if (settings.includeLighting || settings.calculateLeafDistances) {
+                    BlockPropertiesCalculator<MergeChunkAccess>(MergeChunkAccess{&region}, materials.catalog(), minHeight, maxHeight,
+                                                                settings.includeLighting, settings.calculateLeafDistances, 1)
+                        .runRegion(rx, rz);
+                }
             }
             RegionWriter regionFile(merged.filePath("region/" + name), quint32(now / 1000));
             std::optional<RegionWriter> entityFile;

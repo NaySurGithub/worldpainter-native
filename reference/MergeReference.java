@@ -32,6 +32,9 @@ public class MergeReference {
     private static final long FIXED_TIME = 1700000000000L;
     private static final Set<WorldExportSettings.Step> SKIPPED = Set.of(WorldExportSettings.Step.CAVES,
             WorldExportSettings.Step.LIGHTING, WorldExportSettings.Step.LEAVES, WorldExportSettings.Step.RESOURCES);
+    // Variants ending in "-lit" keep lighting and leaf distances.
+    private static final Set<WorldExportSettings.Step> SKIPPED_LIT = Set.of(WorldExportSettings.Step.CAVES,
+            WorldExportSettings.Step.RESOURCES);
 
     public static void main(String[] args) throws Exception {
         Configuration.setInstance(new Configuration());
@@ -77,8 +80,10 @@ public class MergeReference {
             case "merge" -> {
                 final File save = new File(args[2]);
                 final File backup = new File(save.getParentFile(), save.getName() + ".backup");
-                final var merger = new JavaWorldMerger(world, new WorldExportSettings(null, null, SKIPPED), save, world.getPlatform());
-                switch (args[3]) {
+                final boolean lit = args[3].endsWith("-lit");
+                final String variant = lit ? args[3].substring(0, args[3].length() - 4) : args[3];
+                final var merger = new JavaWorldMerger(world, new WorldExportSettings(null, null, lit ? SKIPPED_LIT : SKIPPED), save, world.getPlatform());
+                switch (variant) {
                     case "default" -> {
                         merger.setMergeBlocksAboveGround(true);
                         merger.setMergeBlocksUnderground(true);
