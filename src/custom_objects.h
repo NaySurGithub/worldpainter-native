@@ -1,6 +1,7 @@
 #pragma once
 
 #include <limits>
+#include <functional>
 #include <memory>
 
 #include "java_random.h"
@@ -54,6 +55,8 @@ struct ObjectPlacementFixup {
     int x, y, z;
     bool floating;
     std::shared_ptr<const PlacedObject> object;
+    // Terrain heights of the dimension the object was placed in (a tunnel floor); the world's own heights when empty.
+    std::function<int(int x, int y)> heights = {};
     // Box with exclusive upper bounds (WPObjectExporter.getBounds).
     int x1() const { return x + object->offset().x; }
     int x2() const { return x1() + object->size.x; }
@@ -71,6 +74,12 @@ bool applyObjectFixup(const World &world, const ObjectPlacementFixup &fixup, Obj
 // objects that do not fit in the exported region are returned as fixups like WorldPainter's WPObjectFixup.
 std::vector<ObjectPlacementFixup> exportCustomObjects(const World &world, const CustomObjectLayer &layer, ObjectWorld &target,
                                                       QRect area, QRect exported, qint64 seed, bool bottomless);
+
+// Bo2LayerExporter.apply (IncidentalLayerExporter): possibly places one object at x, y, z for an intensity of 0 to 100,
+// measuring terrain with heights (the tunnel floor). Returns a fixup when the object extends past the exported area.
+std::optional<ObjectPlacementFixup> applyCustomObject(const World &world, const CustomObjectLayer &layer, qint32 layerHash,
+                                                      ObjectWorld &target, int x, int y, int z, int intensity, qint64 seed,
+                                                      QRect exported, bool bottomless, std::function<int(int x, int y)> heights);
 
 // Native project storage of a world's Custom Objects layers.
 QByteArray encodeObjectLayers(const QMap<QString, CustomObjectLayer> &layers);

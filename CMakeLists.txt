@@ -181,6 +181,12 @@ if(BUILD_TESTING)
     add_test(NAME tunnels_export_1_21_11 COMMAND worldpainter_checks --tunnels-export
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/tunnels-12111.world" 12111 "${CMAKE_CURRENT_BINARY_DIR}/tunnels-1.21.11"
         e71f629a501dfb3ce1f8a0adb3f53d2d3daace5b9d8d7fd4ab568f5852dc9600)
+    add_test(NAME tunnels_objects_export_1_21_11 COMMAND worldpainter_checks --tunnels-objects-export
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/tunnels-objects-12111.world" 12111 "${CMAKE_CURRENT_BINARY_DIR}/tunnels-objects-1.21.11"
+        30d731112bf1fcd4aabbef8472f3d96a72537692db84ed2db309c54702f49206)
+    add_test(NAME tunnels_objects_export_1_12 COMMAND worldpainter_checks --tunnels-objects-export
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/tunnels-objects-112.world" 112 "${CMAKE_CURRENT_BINARY_DIR}/tunnels-objects-1.12"
+        b554e5e6707b662cc84e12dc0ffbb58f6e603e9d06eaa03b0b82d5c5104bd36e)
     add_test(NAME tunnels_export_1_12 COMMAND worldpainter_checks --tunnels-export
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/tunnels-112.world" 112 "${CMAKE_CURRENT_BINARY_DIR}/tunnels-1.12"
         1028547212c972aaf7a6e5750b981f9f378ca131bf0760cbc566c32539b20cc7)

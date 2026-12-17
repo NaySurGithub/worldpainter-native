@@ -1006,7 +1006,9 @@ struct ExportContext {
     ObjectWorld &target;
     bool bottomless;
     QSet<QString> deserialized;
+    std::function<int(int x, int y)> heights = {};
     int terrainHeight(int x, int y) const {
+        if (heights) { return heights(x, y); }
         const QPoint point(x, y);
         return world.contains(point) ? blockHeight(world.at(point)) : std::numeric_limits<int>::min();
     }
@@ -1237,8 +1239,64 @@ std::vector<ObjectPlacementFixup> exportCustomObjects(const World &world, const 
     return fixups;
 }
 
+QSet<QString> deserializedMaterials(const World &world) {
+    QSet<QString> result;
+    for (const auto &objects : world.objectLayers) {
+        for (const auto &object : objects.objects) {
+            for (int i = 0; i < object.palette.size() && i < object.deserializedNames.size(); ++i) {
+                if (object.deserializedNames[i]) { result.insert(materialKey(object.palette[i])); }
+            }
+        }
+    }
+    return result;
+}
+
+std::optional<ObjectPlacementFixup> applyCustomObject(const World &world, const CustomObjectLayer &layer, qint32 layerHash,
+                                                      ObjectWorld &target, int x, int y, int z, int intensity, qint64 seed,
+                                                      QRect exported, bool bottomless, std::function<int(int x, int y)> heights) {
+    ObjectProvider provider(layer);
+    if (provider.empty() || intensity <= 0) { return std::nullopt; }
+    const qint64 pointSeed = qint64(quint64(seed) + quint64(qint64(x)) + quint64(qint64(y) * 4099) + quint64(qint64(z) * 65537) +
+                                    quint64(qint64(layerHash)));
+    JavaRandom random(pointSeed);
+    if (random.nextInt(layer.density * 20) > intensity * intensity / 225) { return std::nullopt; }
+    provider.setSeed(qint64(quint64(pointSeed) + 1));
+    const int index = provider.next();
+    const auto &base = layer.objects[index].attributes;
+    const int minHeight = target.minHeight(), maxHeight = target.maxHeight();
+    const int variation = base.yVariation;
+    const int height = int(qint32(qint64(base.heightMode == CustomObjectAttributes::HeightTerrain ? z : 0) + base.verticalOffset +
+                                  (variation > 0 ? random.nextInt(variation + 1) - ((variation + 1) / 2) : 0)));
+    if (height < minHeight || height >= maxHeight) { return std::nullopt; }
+    const auto existing = target.blockAt(x, y, height);
+    const auto below = height > minHeight ? target.blockAt(x, y, height - 1) : describeBlock(resolveTerrainMaterial("minecraft:air", {}));
+    if (!((base.spawnInLava && existing.named(u"minecraft:lava")) || (base.spawnInWater && existing.named(u"minecraft:water")) ||
+          (base.spawnOnLand && !below.info.veryInsubstantial) || (!base.needsFoundation && below.info.veryInsubstantial))) {
+        return std::nullopt;
+    }
+    const bool rotateAndMirror = base.randomRotation;
+    int mirror = 0, steps = 0;
+    if ((rotateAndMirror || base.randomMirroringOnly) && random.nextBoolean()) {
+        mirror = (!rotateAndMirror && random.nextBoolean()) ? 2 : 1;
+    }
+    if (rotateAndMirror || base.randomRotationOnly) { steps = random.nextInt(4); }
+    auto shared = std::make_shared<const PlacedObject>(transformObject(placeObject(layer.objects[index]), mirror, steps, target.nameBased()));
+    const auto &object = *shared;
+    const auto dims = object.size;
+    const auto offset = object.offset();
+    if (qint64(height) + offset.z >= maxHeight || qint64(height) + dims.z - 1 + offset.z < minHeight) { return std::nullopt; }
+    ExportContext context{world, target, bottomless, deserializedMaterials(world), heights};
+    if (!isRoom(context, object, x, y, height, false)) { return std::nullopt; }
+    if (x + offset.x < exported.left() || x + offset.x + dims.x - 1 > exported.right() || y + offset.y < exported.top() ||
+        y + offset.y + dims.y - 1 > exported.bottom()) {
+        return ObjectPlacementFixup{x, y, height, false, std::move(shared), std::move(heights)};
+    }
+    render(context, object, x, y, height);
+    return std::nullopt;
+}
+
 bool applyObjectFixup(const World &world, const ObjectPlacementFixup &fixup, ObjectWorld &target, bool bottomless) {
-    ExportContext context{world, target, bottomless, {}};
+    ExportContext context{world, target, bottomless, {}, fixup.heights};
     for (const auto &objects : world.objectLayers) {
         for (const auto &object : objects.objects) {
             for (int i = 0; i < object.palette.size() && i < object.deserializedNames.size(); ++i) {

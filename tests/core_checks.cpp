@@ -938,11 +938,24 @@ int main(int argc, char **argv) {
             std::cout << digest.constData() << '\n';
             return 0;
         }
-        if ((arguments.size() == 5 || arguments.size() == 6) && arguments[1] == "--tunnels-export") {
+        if ((arguments.size() == 5 || arguments.size() == 6) && (arguments[1] == "--tunnels-export" || arguments[1] == "--tunnels-objects-export")) {
+            const bool objectsOnly = arguments[1] == "--tunnels-objects-export";
             // --tunnels-export <project.world> <12111|112> <output> [Java region or SHA-256 digest]
             const auto imported = readLegacyWorld(arguments[2]);
             require(imported.world.tunnelLayers.size() == 3, "The tunnel fixture has its Custom Cave/Tunnel layers");
-            if (arguments[3] == "12111") {
+            if (objectsOnly) {
+                const auto &floor = imported.world.tunnelLayers.value("Reference tunnel cave").floorLayers;
+                require(floor.size() == 2 && floor[1].objects && floor[1].objects->objects.size() == 2,
+                        "The cave floor carries its Custom Objects layer");
+                QTemporaryDir directory;
+                require(directory.isValid(), "Could not create a tunnel test directory");
+                Document document;
+                document.replace(imported.project());
+                const auto workspace = directory.filePath("objects.wpnative");
+                writeWorkspace(document.project(), workspace);
+                require(readWorkspace(workspace).dimensions.constFind(Overworld)->tunnelLayers == imported.world.tunnelLayers,
+                        "Native projects keep Custom Objects cave floor layers");
+            } else if (arguments[3] == "12111") {
                 QTemporaryDir directory;
                 require(directory.isValid(), "Could not create a tunnel test directory");
                 const QString cave = "Reference tunnel cave";

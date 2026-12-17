@@ -385,6 +385,7 @@ struct TunnelLayer {
         std::optional<Noise> variation;
         std::optional<PlantLayer> plants;
         std::optional<GroundCoverSettings> groundCover;
+        std::optional<CustomObjectLayer> objects;
         bool operator==(const LayerSettings &) const = default;
     };
     QVector<LayerSettings> floorLayers, roofLayers;

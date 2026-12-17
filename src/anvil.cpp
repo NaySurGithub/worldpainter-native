@@ -3543,15 +3543,16 @@ void carveTunnelLayer(RenderCache &chunks, const World &world, const TunnelLayer
 
 // AbstractTunnelLayerExporter.addFeatures without a floor dimension: the floor layers (TunnelLayer.LayerSettings), applied
 // to the column above the floor through their IncidentalLayerExporter.
-void tunnelFloorLayers(RenderCache &chunks, const World &world, const TunnelLayer &layer, QRect area, int minZ, int maxZ, qint64 seed,
-                       ObjectWorld &target, JavaRandom &plantsRandom, bool bottomless, BlockCatalog &catalog) {
+void tunnelFloorLayers(RenderCache &chunks, const World &world, const TunnelLayer &layer, QRect area, QRect exported, int minZ, int maxZ,
+                       qint64 seed, ObjectWorld &target, JavaRandom &plantsRandom, bool bottomless, BlockCatalog &catalog,
+                       std::vector<ObjectPlacementFixup> &fixups) {
     if (layer.floorLayers.isEmpty() && layer.roofLayers.isEmpty()) { return; }
     if (!layer.roofLayers.isEmpty()) { throw std::runtime_error("Roof layers of Custom Cave/Tunnel layers are not supported by this exporter yet."); }
     std::vector<std::optional<CustomTerrainPattern>> covers;
     std::vector<std::optional<NoiseHeight>> coverNoise;
     for (const auto &entry : layer.floorLayers) {
-        if (!entry.plants && !entry.groundCover) {
-            throw std::runtime_error("Only Plants and Ground Cover layers are supported as Custom Cave/Tunnel floor layers by this exporter yet.");
+        if (!entry.plants && !entry.groundCover && !entry.objects) {
+            throw std::runtime_error("Only Plants, Ground Cover and Custom Objects layers are supported as Custom Cave/Tunnel floor layers by this exporter yet.");
         }
         covers.push_back(entry.groundCover ? std::optional<CustomTerrainPattern>(std::in_place, entry.groundCover->material, catalog, seed) : std::nullopt);
         coverNoise.push_back(entry.groundCover && entry.groundCover->variation
@@ -3584,14 +3585,17 @@ void tunnelFloorLayers(RenderCache &chunks, const World &world, const TunnelLaye
             }
         }
     };
-    const TunnelHelper helper(world, layer, seed);
+    const auto shared = std::make_shared<const TunnelHelper>(world, layer, seed);
+    const TunnelHelper &helper = *shared;
     std::vector<std::optional<NoiseHeight>> noise;
     for (int i = 0; i < int(layer.floorLayers.size()); ++i) {
         const auto &variation = layer.floorLayers[i].variation;
         noise.push_back(variation ? std::optional<NoiseHeight>(std::in_place, *variation, seed, qint64(i)) : std::nullopt);
     }
     // TunnelFloorDimension: inside the tunnel the terrain is the tunnel floor.
-    const auto floorHeight = [&](int x, int y) {
+    // Kept by object fixups, which run after this region is written.
+    const std::function<int(int, int)> floorHeight = [&world, shared, minZ, maxZ](int x, int y) {
+        const TunnelHelper &helper = *shared;
         if (!world.contains({x, y})) { return std::numeric_limits<int>::min(); }
         const float height = world.at({x, y}).height;
         if (!helper.distances().set(x, y)) { return javaRound(height); }
@@ -3615,6 +3619,12 @@ void tunnelFloorLayers(RenderCache &chunks, const World &world, const TunnelLaye
                 : entry.intensity;
             if (intensity > 0) {
                 if (entry.groundCover) { applyCover(i, column.x, column.y, z); }
+                else if (entry.objects) {
+                    if (auto fixup = applyCustomObject(world, *entry.objects, hashes[i], target, column.x, column.y, z, intensity, seed, exported,
+                                                       bottomless, floorHeight)) {
+                        fixups.push_back(std::move(*fixup));
+                    }
+                }
                 else { applyIncidentalPlant(*entry.plants, hashes[i], target, column.x, column.y, z, intensity, seed, plantsRandom, floorHeight, bottomless); }
             }
         }
@@ -5599,8 +5609,8 @@ static void exportDimension(const World &world, const World *ceiling, const QDir
             CacheObjectWorld target(cache, catalog, minY, maxHeight, settings.edition != Edition::Java112 && settings.edition != Edition::McRegion);
             const auto seed = world.surfaceSettings ? world.surfaceSettings->terrainSeed : world.seed;
             for (const auto *layer : tunnelLayers) {
-                tunnelFloorLayers(cache, world, *layer, area, pattern.bottomless() ? minY : minY + 1, maxY, seed, target, plantsRandom,
-                                  pattern.bottomless(), catalog);
+                tunnelFloorLayers(cache, world, *layer, area, core, pattern.bottomless() ? minY : minY + 1, maxY, seed, target, plantsRandom,
+                                  pattern.bottomless(), catalog, regionFixups);
             }
         }
         if (decorateTunnels) {

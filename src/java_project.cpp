@@ -464,7 +464,7 @@ private:
             std::vector<const Object *> items;
             for (const auto &entry : entries) {
                 if (!entry.plants && !entry.groundCover) {
-                    throw std::runtime_error("Only Plants and Ground Cover floor layers of Custom Cave/Tunnel layers can be saved to Java projects for now.");
+                    throw std::runtime_error("Only Plants and Ground Cover floor layers of Custom Cave/Tunnel layers can be saved to new Java projects for now.");
                 }
                 if (!entryPrototype) { throw std::runtime_error("The Java project schema has no tunnel layer settings."); }
                 auto &item = clone(*entryPrototype);

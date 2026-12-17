@@ -55,7 +55,8 @@ public final class TunnelsReference {
         Configuration.setInstance(new Configuration());
         WPPluginManager.initialise(UUID.fromString("315a64a1-1458-4b13-8a01-f4d95eae057c"), WPContext.INSTANCE);
         switch (args[0]) {
-            case "world" -> build(args[1].equals("112"), new File(args[2]));
+            case "world" -> build(args[1].equals("112"), new File(args[2]), false);
+            case "objects-world" -> build(args[1].equals("112"), new File(args[2]), true);
             case "export" -> export(load(args[1]), new File(args[2]));
             case "preset" -> {
                 final var layer = find(load(args[1]).getDimension(Dimension.Anchor.NORMAL_DETAIL), args[2]);
@@ -117,7 +118,7 @@ public final class TunnelsReference {
         return layer;
     }
 
-    private static void build(boolean legacy, File file) throws Exception {
+    private static void build(boolean legacy, File file, boolean objects) throws Exception {
         final var platform = legacy ? DefaultPlugin.JAVA_ANVIL : DefaultPlugin.JAVA_ANVIL_1_21_11;
         final int minHeight = legacy ? 0 : -64, maxHeight = legacy ? 256 : 320;
         final var factory = TileFactoryFactory.createFlatTileFactory(123L, Terrain.STONE, minHeight, maxHeight, 58, minHeight, false, false);
@@ -181,7 +182,31 @@ public final class TunnelsReference {
         floorSettings.setLayer(fungi);
         floorSettings.setIntensity(40);
         floorSettings.setVariation(new NoiseSettings(3L, 20, 1, 1.0f));
-        cave.setFloorLayers(new ArrayList<>(List.of(floorSettings)));
+        if (objects) {
+            // Custom Objects on the cave floor (Bo2LayerExporter.apply measured against the tunnel floor).
+            final var folder = java.nio.file.Path.of(System.getProperty("wp.objects", "tests/fixtures/objects"));
+            final var holly = org.pepsoft.worldpainter.layers.bo2.Bo2Object.load(folder.resolve("holly.bo2").toFile());
+            final var candelabra = org.pepsoft.worldpainter.layers.bo2.Bo2Object.load(folder.resolve("candelabra.bo2").toFile());
+            for (final var object : List.of(holly, candelabra)) {
+                object.setAttribute(org.pepsoft.worldpainter.objects.WPObject.ATTRIBUTE_FILE, null);
+            }
+            holly.setAttribute(org.pepsoft.worldpainter.objects.WPObject.ATTRIBUTE_RANDOM_ROTATION, true);
+            candelabra.setAttribute(org.pepsoft.worldpainter.objects.WPObject.ATTRIBUTE_RANDOM_ROTATION, false);
+            candelabra.setAttribute(org.pepsoft.worldpainter.objects.WPObject.ATTRIBUTE_RANDOM_MIRRORING_ONLY, true);
+            candelabra.setAttribute(org.pepsoft.worldpainter.objects.WPObject.ATTRIBUTE_Y_VARIATION, 2);
+            candelabra.setAttribute(org.pepsoft.worldpainter.objects.WPObject.ATTRIBUTE_SPAWN_IN_WATER, true);
+            final var grove = new org.pepsoft.worldpainter.layers.Bo2Layer(
+                    new org.pepsoft.worldpainter.layers.bo2.Bo2ObjectTube("Cave grove", new ArrayList<>(List.of(holly, candelabra))),
+                    "Cave grove objects", Color.GREEN);
+            plantId.set(grove, "Reference tunnel grove");
+            grove.setDensity(1);
+            final var objectSettings = new TunnelLayer.LayerSettings(minHeight, maxHeight - 1);
+            objectSettings.setLayer(grove);
+            objectSettings.setIntensity(80);
+            cave.setFloorLayers(new ArrayList<>(List.of(floorSettings, objectSettings)));
+        } else {
+            cave.setFloorLayers(new ArrayList<>(List.of(floorSettings)));
+        }
 
         final var lava = layer("Reference tunnel lava", "Lava tube", Color.RED);
         lava.setFloorMode(TunnelLayer.Mode.CONSTANT_DEPTH);

@@ -1,4 +1,5 @@
 // Storage of WorldPainter's Custom Cave/Tunnel layers (TunnelLayer) in native projects.
+#include "custom_objects.h"
 #include "custom_terrain.h"
 #include "terrain.h"
 
@@ -10,7 +11,7 @@ namespace wp {
 
 namespace {
 
-constexpr quint16 TunnelStorageVersion = 1;
+constexpr quint16 TunnelStorageVersion = 2;
 
 void require(bool condition, const char *message) {
     if (!condition) { throw std::runtime_error(message); }
@@ -174,9 +175,11 @@ void writeSettings(QDataStream &stream, const TunnelLayer::LayerSettings &entry)
     if (entry.plants) { writePlants(stream, *entry.plants); }
     stream << quint8(entry.groundCover.has_value());
     if (entry.groundCover) { writeCover(stream, *entry.groundCover); }
+    stream << quint8(entry.objects.has_value());
+    if (entry.objects) { writeBytes(stream, encodeObjectLayers({{entry.id, *entry.objects}})); }
 }
 
-TunnelLayer::LayerSettings readSettings(QDataStream &stream) {
+TunnelLayer::LayerSettings readSettings(QDataStream &stream, quint16 version) {
     TunnelLayer::LayerSettings entry;
     entry.id = QString::fromUtf8(readBytes(stream));
     qint32 intensity, minimum, maximum;
@@ -192,6 +195,15 @@ TunnelLayer::LayerSettings readSettings(QDataStream &stream) {
     quint8 cover;
     stream >> cover;
     if (cover) { entry.groundCover = readCover(stream); }
+    if (version >= 2) {
+        quint8 objects;
+        stream >> objects;
+        if (objects) {
+            const auto decoded = decodeObjectLayers(readBytes(stream), 0);
+            require(decoded.size() == 1, "Invalid Custom Objects layer on a Custom Cave/Tunnel floor.");
+            entry.objects = decoded.first();
+        }
+    }
     return entry;
 }
 
@@ -242,7 +254,7 @@ QMap<QString, TunnelLayer> decodeTunnelLayers(const QByteArray &bytes, qsizetype
     quint16 version;
     quint32 count;
     stream >> version >> count;
-    require(stream.status() == QDataStream::Ok && version == TunnelStorageVersion && count <= 1024, "Unsupported Custom Cave/Tunnel layer data.");
+    require(stream.status() == QDataStream::Ok && version >= 1 && version <= TunnelStorageVersion && count <= 1024, "Unsupported Custom Cave/Tunnel layer data.");
     QMap<QString, TunnelLayer> layers;
     for (quint32 i = 0; i < count; ++i) {
         TunnelLayer layer;
@@ -291,7 +303,7 @@ QMap<QString, TunnelLayer> decodeTunnelLayers(const QByteArray &bytes, qsizetype
             quint32 entries;
             stream >> entries;
             require(stream.status() == QDataStream::Ok && entries <= 1024, "Invalid Custom Cave/Tunnel floor or roof layers.");
-            for (quint32 j = 0; j < entries; ++j) { list->push_back(readSettings(stream)); }
+            for (quint32 j = 0; j < entries; ++j) { list->push_back(readSettings(stream, version)); }
         }
         layer.tunnelBiome = readOptional(stream);
         layer.floorDimensionId = readOptional(stream);

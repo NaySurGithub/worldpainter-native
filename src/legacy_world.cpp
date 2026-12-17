@@ -383,6 +383,9 @@ std::optional<TunnelLayer> readTunnelLayer(const Object &layer) {
         } else if (isGroundCover(*component)) {
             result.groundCover = readGroundCover(*component);
             if (!result.groundCover) { return std::nullopt; }
+        } else if (isCustomObjectLayer(*component)) {
+            result.objects = readCustomObjectLayer(*component);
+            if (!result.objects) { return std::nullopt; }
         }
         return result;
     };
