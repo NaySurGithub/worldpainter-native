@@ -28,6 +28,7 @@ import org.pepsoft.worldpainter.exporting.JavaWorldExporter;
 import org.pepsoft.worldpainter.exporting.WorldExportSettings;
 import org.pepsoft.worldpainter.layers.Bo2Layer;
 import org.pepsoft.worldpainter.layers.Caverns;
+import org.pepsoft.worldpainter.layers.DeciduousForest;
 import org.pepsoft.worldpainter.layers.Frost;
 import org.pepsoft.worldpainter.layers.Caves;
 import org.pepsoft.worldpainter.layers.Layer;
@@ -41,7 +42,7 @@ import org.pepsoft.worldpainter.plugins.WPPluginManager;
 /**
  * Benchmark harness for Java WorldPainter 2.27.1.
  *   build <tiles> <out.world>                  a tiles×tiles (128-block tiles) hills map with mixed terrain, water,
- *                                              caverns, caves, resources, a Plants layer and a Custom Objects layer
+ *                                              caverns, caves, resources, tree layers, a Plants layer and a Custom Objects layer
  *                                              (-Dbench.platform=1.12 for Minecraft 1.12, -Dbench.frost=true for a Frost cross)
  *   export <world> <outDir> <full|fullparity|parity>      load + export to Minecraft 1.21.11; prints load and export seconds
  *   opensave <world> <out.world>               load + save; prints load and save seconds
@@ -148,6 +149,15 @@ public final class BenchReference {
                 if (mix[cell] == Terrain.GRASS) {
                     if (((x >> 4) + (z >> 4)) % 3 == 0) { surface.setBitLayerValueAt(meadow, x, z, true); }
                     else if (((x >> 4) * 5 + (z >> 4)) % 4 == 0) { surface.setLayerValueAt(forest, x, z, 6); }
+                    else if (!frost) {
+                        // The built-in tree layers: deciduous, jungle and swamp patches on Grass.
+                        final int patch = ((x >> 5) * 11 + (z >> 5) * 5) % 6;
+                        if (patch < 3) { surface.setLayerValueAt(DeciduousForest.INSTANCE, x, z, 4 + patch * 4); }
+                        else if (patch == 3) { surface.setLayerValueAt(org.pepsoft.worldpainter.layers.Jungle.INSTANCE, x, z, 12); }
+                        else if (patch == 4) { surface.setLayerValueAt(org.pepsoft.worldpainter.layers.SwampLand.INSTANCE, x, z, 10); }
+                    }
+                } else if (!frost && (mix[cell] == Terrain.PODZOL || mix[cell] == Terrain.SNOW)) {
+                    surface.setLayerValueAt(org.pepsoft.worldpainter.layers.PineForest.INSTANCE, x, z, mix[cell] == Terrain.PODZOL ? 9 : 5);
                 }
             }
         }
