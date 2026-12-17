@@ -5640,6 +5640,44 @@ static void exportDimension(const World &world, const World *ceiling, const QMap
         if (a.palette.isNull() != b.palette.isNull()) { return !a.palette.isNull(); }
         return a.name < b.name || (a.name == b.name && a.id < b.id);
     });
+    // The ceiling's second pass (AbstractWorldExporter with an InvertedWorld): its Plants, tree and Custom Objects layers,
+    // after the surface's. Java drops the ceiling's object fixups.
+    std::vector<FeatureLayer> ceilingFeatures;
+    if (ceiling) {
+        const auto &roof = *ceiling;
+        require(roof.tunnelLayers.isEmpty() &&
+                std::none_of(roof.cells.cbegin(), roof.cells.cend(), [](const Cell &cell) {
+                    return cell.present && (cell.cavernLevel || cell.chasmLevel || cell.caveLevel || hasLayer(cell, Layer::Frost));
+                }) && !(roof.frostSettings && roof.frostSettings->everywhere),
+                "Caves, Custom Cave/Tunnel layers and Frost on a ceiling dimension are not supported by this exporter yet.");
+        for (int i = 0; i < int(TreeLayers.size()); ++i) {
+            const auto tree = TreeLayers[i];
+            const bool everywhere = roof.treeSettings[i] && roof.treeSettings[i]->minimumLevel > 0;
+            if (everywhere || std::any_of(roof.cells.cbegin(), roof.cells.cend(), [i](const Cell &cell) { return cell.forest[i] != 0; })) {
+                ceilingFeatures.push_back({std::nullopt, treeLayerPriority(tree), QString(), QString::fromLatin1(name(tree)), QString(), nullptr, nullptr, tree});
+            }
+        }
+        for (auto it = roof.plantLayers.cbegin(); it != roof.plantLayers.cend(); ++it) {
+            if (it->exportLayer && !it->painted.isEmpty() && it->painted.count(true)) {
+                ceilingFeatures.push_back({it->exportIndex, 35, it->palette, it->name, it.key(), &it.value(), nullptr});
+            }
+        }
+        for (auto it = roof.objectLayers.cbegin(); it != roof.objectLayers.cend(); ++it) {
+            if (!it->exportLayer || it->painted.isEmpty() || it->painted.count('\0') == it->painted.size()) { continue; }
+            ceilingFeatures.push_back({it->exportIndex, 50, it->palette, it->name, it.key(), nullptr, &it.value()});
+        }
+        std::stable_sort(ceilingFeatures.begin(), ceilingFeatures.end(), [](const FeatureLayer &a, const FeatureLayer &b) {
+            if (a.exportIndex || b.exportIndex) {
+                if (a.exportIndex && b.exportIndex) { return *a.exportIndex < *b.exportIndex; }
+                return a.exportIndex.has_value();
+            }
+            if (a.priority != b.priority) { return a.priority < b.priority; }
+            if (a.plants && b.plants) { return plantLayerOrder(*a.plants, a.id, *b.plants, b.id); }
+            if (!a.palette.isNull() && !b.palette.isNull() && a.palette != b.palette) { return a.palette < b.palette; }
+            if (a.palette.isNull() != b.palette.isNull()) { return !a.palette.isNull(); }
+            return a.name < b.name || (a.name == b.name && a.id < b.id);
+        });
+    }
     const bool legacyFlow = settings.scheduleFluids && (settings.edition == Edition::Java112 || settings.edition == Edition::McRegion);
     // Java post processes every export, so every region is rendered into a cache first.
     const bool cacheRegion = true;
@@ -6026,6 +6064,21 @@ static void exportDimension(const World &world, const World *ceiling, const QMap
                 if (chunk.blocks.empty()) { continue; }
                 const int x = position.first * ChunkSize, z = position.second * ChunkSize;
                 frostColumns(target, world, x, x + 15, z, z + 15, frostSettings, frostRandom);
+            }
+        }
+        if (!ceilingFeatures.empty()) {
+            const int maxHeight = (key == Overworld || oldHeight ? lastBuildHeight(settings.edition) : 255) + 1;
+            CacheObjectWorld target(cache, catalog, minY, maxHeight, settings.edition != Edition::Java112 && settings.edition != Edition::McRegion);
+            const int roofTop = std::clamp(ceiling->ceilingHeight.value_or(maxHeight), minY + 1, maxHeight) - 1;
+            InvertedObjectWorld inverted(target, maxHeight - 1 - roofTop);
+            const PlantExportArea tiles{rx * 4, rx * 4 + 3, rz * 4, rz * 4 + 3};
+            const auto roofSeed = ceiling->surfaceSettings ? ceiling->surfaceSettings->terrainSeed : ceiling->seed;
+            const bool roofBottomless = ceilingPattern->bottomless();
+            const QRect regionArea(rx * 512 - 16, rz * 512 - 16, 544, 544), exportedArea(rx * 512, rz * 512, 512, 512);
+            for (const auto &layer : ceilingFeatures) {
+                if (layer.plants) { exportPlants(*ceiling, *layer.plants, inverted, tiles, roofSeed, plantsRandom, roofBottomless); }
+                else if (!layer.objects) { exportTrees(*ceiling, layer.tree, inverted, regionArea, roofSeed, roofBottomless); }
+                else { exportCustomObjects(*ceiling, *layer.objects, inverted, regionArea, exportedArea, roofSeed, roofBottomless); }
             }
         }
         for (auto &[position, chunk] : cache) { addFeatures(chunk, position.first, position.second); }

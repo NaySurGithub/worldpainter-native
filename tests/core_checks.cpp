@@ -945,7 +945,12 @@ int main(int argc, char **argv) {
             // --tunnels-export <project.world> <12111|112> <output> [Java region or SHA-256 digest]
             const auto imported = readLegacyWorld(arguments[2]);
             require(floating || imported.world.tunnelLayers.size() == 3, "The tunnel fixture has its Custom Cave/Tunnel layers");
-            if (floating && imported.world.tunnelLayers.contains("Reference tunnel floored")) {
+            if (floating && imported.world.tunnelLayers.isEmpty()) {
+                const auto project = imported.project();
+                const auto roof = project.dimensions.constFind(DimensionKey{.inverted = true});
+                require(roof != project.dimensions.cend() && roof->plantLayers.contains("Reference ceiling fungi") &&
+                        roof->objectLayers.contains("Reference ceiling grove"), "The ceiling's layers import from Java");
+            } else if (floating && imported.world.tunnelLayers.contains("Reference tunnel floored")) {
                 const auto &layer = imported.world.tunnelLayers.value("Reference tunnel floored");
                 require(layer.floorMode == TunnelLayer::Mode::CustomDimension && layer.floorDimensionId == 0 &&
                         imported.project().dimensions.contains(DimensionKey{.role = DimensionKey::Role::CaveFloor, .layer = 0}),

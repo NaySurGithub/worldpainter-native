@@ -57,6 +57,7 @@ public final class TunnelsReference {
         switch (args[0]) {
             case "world" -> build(args[1].equals("112"), new File(args[2]), false, false);
             case "objects-world" -> build(args[1].equals("112"), new File(args[2]), true, false);
+            case "ceiling-world" -> buildCeiling(args[1].equals("112"), new File(args[2]));
             case "cavefloor-world" -> buildCaveFloor(args[1].equals("112"), new File(args[2]));
             case "floating-world" -> buildFloating(args[1].equals("112"), new File(args[2]));
             case "roof-world" -> build(args[1].equals("112"), new File(args[2]), true, true);
@@ -294,6 +295,68 @@ public final class TunnelsReference {
                 }
             }
         }
+        final var method = WorldIO.class.getDeclaredMethod("getMetadata");
+        method.setAccessible(true);
+        @SuppressWarnings("unchecked")
+        final var metadata = (Map<String, Object>) method.invoke(new WorldIO(world));
+        metadata.put(World2.METADATA_KEY_TIMESTAMP, new Date(FIXED_TIME));
+        try (var out = new ObjectOutputStream(new GZIPOutputStream(new FileOutputStream(file)))) {
+            out.writeObject(metadata);
+            out.writeObject(world);
+        }
+    }
+
+    // A ceiling dimension with Plants and Custom Objects layers, exported upside down through Java's InvertedWorld.
+    private static void buildCeiling(boolean legacy, File file) throws Exception {
+        final var platform = legacy ? DefaultPlugin.JAVA_ANVIL : DefaultPlugin.JAVA_ANVIL_1_21_11;
+        final int minHeight = legacy ? 0 : -64, maxHeight = legacy ? 256 : 320;
+        final var factory = TileFactoryFactory.createFlatTileFactory(123L, Terrain.STONE, minHeight, maxHeight, 58, minHeight, false, false);
+        factory.setTheme(org.pepsoft.worldpainter.themes.SimpleTheme.createSingleTerrain(Terrain.STONE, minHeight, maxHeight, minHeight));
+        final var world = new World2(platform, 123L, factory);
+        world.setName("Controlled Tunnels");
+        world.setSpawnPoint(new Point(64, 64));
+        world.setMapFeatures(false);
+        world.setCreateGoodiesChest(false);
+        final var surface = world.getDimension(Dimension.Anchor.NORMAL_DETAIL);
+        surface.setSubsurfaceMaterial(Terrain.STONE);
+        surface.setLayerSettings(Resources.INSTANCE, null);
+        surface.addTile(factory.createTile(0, 0));
+        final var roofFactory = TileFactoryFactory.createFlatTileFactory(123L, Terrain.GRASS, minHeight, maxHeight, minHeight + 17, minHeight, false, false);
+        final var roof = new Dimension(world, "Overworld Ceiling", 123L, roofFactory, Dimension.Anchor.NORMAL_DETAIL_CEILING);
+        roof.setSubsurfaceMaterial(Terrain.STONE);
+        roof.setTopLayerMinDepth(3);
+        roof.setTopLayerVariation(0);
+        roof.setLayerSettings(Resources.INSTANCE, null);
+        roof.setCeilingHeight(legacy ? 230 : 281);
+        final Tile roofTile = roofFactory.createTile(0, 0);
+        roof.addTile(roofTile);
+        final var plantId = Layer.class.getDeclaredField("id");
+        plantId.setAccessible(true);
+        final var fungi = new org.pepsoft.worldpainter.layers.plants.PlantLayer("Ceiling fungi", "Mushrooms and grass", Color.RED);
+        plantId.set(fungi, "Reference ceiling fungi");
+        fungi.setOnlyOnValidBlocks(false);
+        plant(fungi, 25, 5, 1, 1);
+        plant(fungi, 26, 5, 1, 1);
+        plant(fungi, 0, 3, 1, 1);
+        final var folder = java.nio.file.Path.of(System.getProperty("wp.objects", "tests/fixtures/objects"));
+        final var holly = org.pepsoft.worldpainter.layers.bo2.Bo2Object.load(folder.resolve("holly.bo2").toFile());
+        holly.setAttribute(org.pepsoft.worldpainter.objects.WPObject.ATTRIBUTE_FILE, null);
+        holly.setAttribute(org.pepsoft.worldpainter.objects.WPObject.ATTRIBUTE_RANDOM_ROTATION, true);
+        final var grove = new org.pepsoft.worldpainter.layers.Bo2Layer(
+                new org.pepsoft.worldpainter.layers.bo2.Bo2ObjectTube("Ceiling grove", new ArrayList<>(List.of(holly))), "Ceiling grove objects", Color.GREEN);
+        plantId.set(grove, "Reference ceiling grove");
+        grove.setDensity(4);
+        roof.setCustomLayers(new ArrayList<>(List.of(fungi, grove)));
+        for (int x = 0; x < 128; x++) {
+            for (int z = 0; z < 128; z++) {
+                roofTile.setHeight(x, z, minHeight + 17 + (x * 5 + z * 3) % 7);
+                if (x >= 16 && x < 112 && z >= 16 && z < 112) {
+                    if ((x + z) % 3 != 0) { roofTile.setBitLayerValue(fungi, x, z, true); }
+                    if (x < 64) { roofTile.setLayerValue(grove, x, z, 6 + (x + z) % 10); }
+                }
+            }
+        }
+        world.addDimension(roof);
         final var method = WorldIO.class.getDeclaredMethod("getMetadata");
         method.setAccessible(true);
         @SuppressWarnings("unchecked")

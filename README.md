@@ -90,7 +90,7 @@ This is a work in progress. These features are not ported yet:
 - creating and editing Custom Objects layers is saved in `.wpnative`; Java `.world` copies keep only the paint of Custom Objects layers that came from Java
 - layers painted on cave floor and floating dimensions, and floating island biomes
 - floor and roof layers of Custom Cave/Tunnel layers other than Plants, Ground Cover and Custom Objects
-- caves, layers and objects on ceiling dimensions (only the ceiling's terrain is exported)
+- caves, Custom Cave/Tunnel layers and Frost on ceiling dimensions (their Plants, tree and Custom Objects layers are exported)
 - Java scripts and plugins
 
 [docs/REFERENCE.md](docs/REFERENCE.md) has every feature in detail and how the byte-for-byte checks against Java WorldPainter work.
