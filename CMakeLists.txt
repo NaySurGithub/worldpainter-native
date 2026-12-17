@@ -149,6 +149,19 @@ if(BUILD_TESTING)
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/object-tiles-${version}.world" ${version} "${CMAKE_CURRENT_BINARY_DIR}/object-tiles-loaded-${version}"
             ${OBJECT_TILES_LOADED_${version}} "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/objects")
     endforeach()
+    # Objects with entities (ExportReference.java controlledObjectEntities*; Java digests of objects-copy with pinned UUIDs)
+    set(OBJECT_ENTITIES_12111 1db19ee1d5a5e852c8f0fdcaf8a53286b25169ea3c79de7952bfb58ab4d51939)
+    set(OBJECT_ENTITIES_112 4ea1d98c8bcf87dfbf6d06007d9301c914e65eaf6ec80debc6b489f682fdfb00)
+    foreach(version 12111 112)
+        add_test(NAME object_entities_export_${version} COMMAND object_checks --export
+            "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/object-entities-${version}.world" ${version} "${CMAKE_CURRENT_BINARY_DIR}/object-entities-${version}"
+            ${OBJECT_ENTITIES_${version}})
+        add_test(NAME object_entities_loaded_${version} COMMAND object_checks --export
+            "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/object-entities-${version}.world" ${version} "${CMAKE_CURRENT_BINARY_DIR}/object-entities-loaded-${version}"
+            ${OBJECT_ENTITIES_${version}} "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/objects")
+    endforeach()
+    set_tests_properties(object_entities_export_12111 object_entities_loaded_12111 PROPERTIES
+        ENVIRONMENT WP_ENTITIES_DIGEST=997e37e4a35521c1daf21dba5dbe7e9ac060e698e32e3b0ac96de37122e6b617)
     add_test(NAME object_random_bo3 COMMAND object_checks --random-bo3
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/object-tiles-12111.world" "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/objects"
         "${CMAKE_CURRENT_BINARY_DIR}/object-random-bo3")

@@ -302,6 +302,16 @@ struct CustomObjectAttributes {
     bool operator==(const CustomObjectAttributes &) const = default;
 };
 
+// An entity in a custom object (org.pepsoft.minecraft.Entity): its NBT compound, keys in the order WorldPainter holds
+// them at rest, and its position relative to the object in Minecraft coordinates (x, height, z).
+struct ObjectEntity {
+    QByteArray nbt;
+    std::array<double, 3> relPos{};
+    // The compound came from a deserialized Java object (HashMap.readObject) rather than a file (new HashMap(map)).
+    bool deserialized = false;
+    bool operator==(const ObjectEntity &) const = default;
+};
+
 struct CustomObject {
     enum class Kind : quint8 { Bo2, Bo3, Schematic, Schem, Structure };
     // A bo3 RandomBlock alternative: a palette index and its chance in percent.
@@ -324,6 +334,7 @@ struct CustomObject {
     // Block entities as NBT compounds (keys in the order WorldPainter holds them) with x, y (height) and z relative to
     // the object.
     QVector<QByteArray> blockEntities;
+    QVector<ObjectEntity> entities;
     // Structure objects (Structure.ignoreAir): leave explicit air blocks out.
     bool ignoreAir = false;
     // Per palette entry: the material was first created by reading a Java project, so WorldPainter holds its block

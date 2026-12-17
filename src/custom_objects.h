@@ -52,6 +52,7 @@ public:
     bool nameBased() const override { return world_.nameBased(); }
     bool waterloggedLeaves() const override { return world_.waterloggedLeaves(); }
     void addBlockEntity(int x, int y, const QByteArray &compound) override;
+    void addEntity(double x, double y, double height, const QByteArray &compound) override;
 
 private:
     bool inside(int z) const { return maxZ_ - z >= minHeight() && maxZ_ - z < maxHeight(); }
@@ -70,6 +71,19 @@ struct PlacedObject {
     // Block entities with positions relative to the object: x, y (height) and z.
     std::vector<nbt::Tag> blockEntities;
     QVector<QVector<CustomObject::RandomChoice>> randomBlocks;
+    // Entities with their position relative to the object (Minecraft x, height, z). cloned: the compound is a clone
+    // (CompoundTag.clone, a default HashMap) rather than the object's own map.
+    // ops: the transformations applied since the object's own entity, in order: {0, axis} a mirror (Entity.mirror,
+    // axis 1 is the Y axis), {1, steps} a rotation (Entity.rotate). Each one clones the compound.
+    struct Entity {
+        nbt::Tag tag;
+        std::array<double, 3> relPos{};
+        bool deserialized = false;
+        std::vector<std::pair<int, int>> ops;
+        const void *origin = nullptr;
+        int index = 0;
+    };
+    std::vector<Entity> entities;
     ObjectVector offset() const { return attributes.offset.value_or(ObjectVector{}); }
     qint32 blockAt(int x, int y, int z) const { return blocks[(qsizetype(x) * size.y + y) * size.z + z]; }
     // The palette index of a block value. A random block draws from WorldPainter's shared bo3 random generator, like
@@ -78,6 +92,9 @@ struct PlacedObject {
 };
 // Seed the shared generator bo3 RandomBlock lines draw from (Bo3BlockSpec.RANDOM).
 void seedBo3Random(qint64 seed);
+// The UUIDs given to entities placed from objects (UUID.randomUUID): from a java.util.Random with this seed filling
+// the random bytes, or truly random without a seed.
+void seedEntityUuids(std::optional<qint64> seed);
 PlacedObject placeObject(const CustomObject &object);
 // mirror: 0 none, 1 in the X axis (mirrorYAxis false), 2 in the Y axis (mirrorYAxis true).
 PlacedObject transformObject(const PlacedObject &object, int mirror, int rotateSteps, bool nameBased);

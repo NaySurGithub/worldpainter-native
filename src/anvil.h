@@ -38,6 +38,8 @@ struct ExportSettings {
     // Seed for the shared generator bo3 RandomBlock lines draw from; it keeps its state between exports when absent,
     // like WorldPainter's.
     std::optional<qint64> objectSeed;
+    // Seed for the UUIDs of entities placed from objects (java.util.Random filling UUID.randomUUID's bytes).
+    std::optional<qint64> entityUuidSeed;
 };
 
 // The export settings a project asks for (WorldPainter's export dialog defaults).

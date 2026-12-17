@@ -55,6 +55,10 @@ public:
     virtual bool waterloggedLeaves() const { return nameBased(); }
     // Adds a block entity (an NBT compound with its absolute x, y and z already set) to the chunk holding x, y.
     virtual void addBlockEntity(int x, int y, const QByteArray &compound) { Q_UNUSED(x) Q_UNUSED(y) Q_UNUSED(compound) }
+    // Adds an entity (an NBT compound whose Pos is already set) to the chunk holding x, y (MinecraftWorld.addEntity).
+    virtual void addEntity(double x, double y, double height, const QByteArray &compound) {
+        Q_UNUSED(x) Q_UNUSED(y) Q_UNUSED(height) Q_UNUSED(compound)
+    }
 };
 
 struct ObjectShape {

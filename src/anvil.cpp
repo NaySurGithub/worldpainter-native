@@ -1122,7 +1122,7 @@ QByteArray legacyChunkData(int x, int z, Edition edition, qint64 now, const std:
                            const std::array<int, ChunkColumns> &ground, std::span<SectionBlocks> sections, Tag::List blockEntities,
                            bool covered, std::optional<Biome> undergroundBiome, int undergroundTop, const BlockCatalog &catalog,
                            const ChunkLight &lighting, const std::vector<BiomeSection> &caveBiomes, Tag::List liquidTicks,
-                           const std::vector<int> *rereadSections = nullptr) {
+                           const std::vector<int> *rereadSections = nullptr, Tag::List entityList = {}) {
     const int top = lastBuildHeight(edition);
     // A fixup rewrites the sections that Java read back into hash maps; sections it added keep their own order.
     const auto reread = [&](int level) {
@@ -1138,7 +1138,7 @@ QByteArray legacyChunkData(int x, int z, Edition edition, qint64 now, const std:
         if (lighting.heights) { heights[i] = (*lighting.heights)[i]; }
         biomes2D[i] = char(legacyBiome(cell.biome));
     }
-    const auto entities = list(Type::Compound);
+    const auto entities = list(Type::Compound, std::move(entityList));
     const auto tileEntities = list(Type::Compound, std::move(blockEntities));
     if (edition == Edition::McRegion) {
         QByteArray blocks(128 * ChunkColumns, '\0'), data(blocks.size() / 2, '\0'), heightBytes(ChunkColumns, '\0');
@@ -1376,6 +1376,9 @@ struct RenderedChunk {
     std::vector<SectionBlocks> blocks;
     std::vector<BiomeSection> caveBiomes;
     Tag::List blockEntities;
+    // Entities placed from objects: the chunk's Entities list, or its chunk in the entities region files (1.18 and up).
+    Tag::List entities;
+    std::size_t diskEntities = 0;
     Tag::List fluidTicks;
     int firstSection = 0;
     bool covered = false;
@@ -1891,6 +1894,14 @@ public:
         found->second.blockEntities.push_back(nbt::read(compound));
     }
 
+    // WorldRegion.addEntity: the chunk holding the floored position.
+    void addEntity(double x, double y, double height, const QByteArray &compound) override {
+        Q_UNUSED(height)
+        const auto found = chunks_.find({floorDiv(int(std::floor(x)), ChunkSize), floorDiv(int(std::floor(y)), ChunkSize)});
+        if (found == chunks_.end() || found->second.blocks.empty()) { return; }
+        found->second.entities.push_back(nbt::read(compound));
+    }
+
 private:
     // The last chunk looked up, like Java's CachingMinecraftWorld.cachedChunk; chunks are never removed from the cache
     // while this world exists.
@@ -2147,6 +2158,11 @@ public:
     }
     void addBlockEntity(int x, int y, const QByteArray &compound) override {
         if (editing(floorDiv(x, ChunkSize), floorDiv(y, ChunkSize))) { CacheObjectWorld::addBlockEntity(x, y, compound); }
+    }
+    void addEntity(double x, double y, double height, const QByteArray &compound) override {
+        if (editing(floorDiv(int(std::floor(x)), ChunkSize), floorDiv(int(std::floor(y)), ChunkSize))) {
+            CacheObjectWorld::addEntity(x, y, height, compound);
+        }
     }
     // MinecraftWorld.markForUpdateWorld with MC118AnvilChunk.addFluidTick.
     void markForUpdate(int x, int y, int z, bool lava, JavaRandom &random) {
@@ -4734,10 +4750,14 @@ QByteArray chunkData(RenderedChunk &chunk, int chunkX, int chunkZ, qint64 now, c
         for (std::size_t i = 0; i < std::min(chunk.diskBlockEntities, blockEntities.size()); ++i) { applyJavaReread(blockEntities[i]); }
     }
     if (usesOldBuildHeight(settings.edition)) {
+        auto entities = chunk.entities;
+        if (chunk.reread) {
+            for (std::size_t i = 0; i < std::min(chunk.diskEntities, entities.size()); ++i) { applyJavaReread(entities[i]); }
+        }
         return legacyChunkData(chunkX, chunkZ, settings.edition, now, chunk.columns, chunk.ground, chunk.blocks,
                               std::move(blockEntities), chunk.covered, chunk.undergroundBiome, chunk.undergroundTop, catalog, lighting,
                               chunk.caveBiomes, Tag::List(chunk.fluidTicks),
-                              chunk.reread ? &chunk.diskSections : nullptr);
+                              chunk.reread ? &chunk.diskSections : nullptr, std::move(entities));
     }
     const int firstSection = chunk.firstSection;
     const bool referenceFormat = usesWorldPainterCodec(settings);
@@ -4855,6 +4875,25 @@ QByteArray chunkData(RenderedChunk &chunk, int chunkX, int chunkZ, qint64 now, c
         {"fluid_ticks", list(Type::Compound, chunk.fluidTicks)}, {"block_entities", list(Type::Compound, std::move(blockEntities))},
         {"structures", compound({{"starts", compound({})}, {"References", compound({})}})}
     })));
+}
+
+// MC118AnvilChunk's ENTITIES data: the chunk in the entities region files, written only when the chunk has entities.
+// Its compound is a HashMap filled with Entities, DataVersion and Position; a fixup that read it back keeps Java's
+// reread order.
+QByteArray entityChunkData(const RenderedChunk &chunk, int chunkX, int chunkZ, const ExportSettings &settings) {
+    if (chunk.entities.empty() || usesOldBuildHeight(settings.edition)) { return {}; }
+    auto entities = chunk.entities;
+    const bool reread = chunk.reread && chunk.diskEntities > 0;
+    if (reread) {
+        for (std::size_t i = 0; i < std::min(chunk.diskEntities, entities.size()); ++i) { applyJavaReread(entities[i]); }
+    }
+    const bool referenceFormat = usesWorldPainterCodec(settings);
+    const int version = referenceFormat ? DataVersion118 : settings.edition == ExportSettings::Edition::Java261 ? DataVersion261 : DataVersion12111;
+    auto root = compound({{"Entities", list(Type::Compound, std::move(entities))}, {"DataVersion", integer(version)},
+                          {"Position", intArray({chunkX, chunkZ})}});
+    root.keyOrder = javaIterationOrder({"Entities", "DataVersion", "Position"}, 16);
+    if (reread) { root.keyOrder = javaRereadOrder(root.keyOrder); }
+    return zip(write(root));
 }
 
 struct FlatBorder {
@@ -6138,6 +6177,13 @@ static void exportDimension(const World &world, const World *ceiling, const QMap
     JavaPointMap<std::vector<ObjectPlacementFixup>> pendingFixups;
     const int fixupMinHeight = key == Overworld && !usesOldBuildHeight(settings.edition) ? MinY : 0;
     const int fixupMaxHeight = (key == Overworld || usesOldBuildHeight(settings.edition) ? lastBuildHeight(settings.edition) : 255) + 1;
+    // MC118AnvilChunk entities go into region files of their own, next to the region directory.
+    const QString entityDirectory = QFileInfo(regionDirectory).path() == u"." ? QStringLiteral("entities")
+                                                                           : QFileInfo(regionDirectory).path() + QStringLiteral("/entities");
+    const auto entityRegionFile = [&](int chunkX, int chunkZ) {
+        require(output.mkpath(entityDirectory), "Could not create the entities directory.");
+        return output.filePath(QStringLiteral("%1/r.%2.%3.mca").arg(entityDirectory).arg(floorDiv(chunkX, RegionSize)).arg(floorDiv(chunkZ, RegionSize)));
+    };
     const auto regionFile = [&](int chunkX, int chunkZ) {
         const auto extension = settings.edition == Edition::McRegion ? "mcr" : "mca";
         return output.filePath(QStringLiteral("%1/r.%2.%3.%4").arg(regionDirectory).arg(floorDiv(chunkX, RegionSize))
@@ -6156,6 +6202,13 @@ static void exportDimension(const World &world, const World *ceiling, const QMap
             auto &file = files[regionFile(position.x(), position.y())];
             if (!file) { file = std::make_unique<JavaRegionFile>(regionFile(position.x(), position.y())); }
             file->write(position.x(), position.y(), data, quint32(now / 1000));
+            if (const auto entityData = entityChunkData(chunk, position.x(), position.y(), settings); !entityData.isEmpty()) {
+                const auto path = entityRegionFile(position.x(), position.y());
+                auto &entityFile = files[path];
+                if (!entityFile) { entityFile = std::make_unique<JavaRegionFile>(path); }
+                entityFile->write(position.x(), position.y(), entityData, quint32(now / 1000));
+            }
+            chunk.diskEntities = chunk.entities.size();
         });
         JavaRandom fixupFrostRandom(now);
         std::optional<FixupBlockProperties> fixupProperties;
@@ -6319,12 +6372,19 @@ static void exportDimension(const World &world, const World *ceiling, const QMap
         const auto extension = settings.edition == Edition::McRegion ? "mcr" : "mca";
         RegionWriter region(output.filePath(QStringLiteral("%1/r.%2.%3.%4").arg(regionDirectory).arg(job.rx).arg(job.rz).arg(extension)),
                             now / 1000);
+        std::optional<RegionWriter> entityRegion;
         for (std::size_t index = 0; index < job.writeOrder.size(); ++index) {
             const auto [x, z] = job.writeOrder[index];
             report(progress, 99 * done / count);
             auto &center = job.cache.at({x, z});
             const auto &data = job.bytes[index];
             region.add(x, z, data);
+            if (!data.isEmpty() && !center.entities.empty()) {
+                if (const auto entityData = entityChunkData(center, x, z, settings); !entityData.isEmpty()) {
+                    if (!entityRegion) { entityRegion.emplace(entityRegionFile(x, z), now / 1000); }
+                    entityRegion->add(x, z, entityData);
+                }
+            }
             if (objectFixups && !data.isEmpty()) {
                 written.insert({x, z});
                 const int localX = x - job.rx * RegionSize, localZ = z - job.rz * RegionSize;
@@ -6360,12 +6420,14 @@ static void exportDimension(const World &world, const World *ceiling, const QMap
                         }
                     }
                     center.diskBlockEntities = center.blockEntities.size();
+                    center.diskEntities = center.entities.size();
                     retained[{x, z}] = center;
                 }
             }
             ++done;
         }
         region.finish();
+        if (entityRegion) { entityRegion->finish(); }
         phase("fixups");
         if (objectFixups) {
             if (!job.fixups.empty()) { pendingFixups[QPoint(job.rx, job.rz)] = std::move(job.fixups); }
@@ -6701,6 +6763,7 @@ void exportAnvil(const Project &project, const QString &destination, const Expor
     require(world.contains(world.spawn), "Place the spawn point on an existing terrain column before exporting.");
     require(!hasLayer(world.at(world.spawn), Layer::Void), "Place the spawn point outside the void before exporting.");
     if (settings.objectSeed) { seedBo3Random(*settings.objectSeed); }
+    seedEntityUuids(settings.entityUuidSeed);
     const QFileInfo target(destination);
     auto parent = target.dir();
     require(parent.exists() && !target.exists(), "Choose a new world folder inside an existing directory.");

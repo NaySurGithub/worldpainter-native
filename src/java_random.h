@@ -1,5 +1,7 @@
 #pragma once
 
+#include <algorithm>
+
 #include <QtTypes>
 #include <cmath>
 
@@ -19,6 +21,13 @@ public:
         return qint64((quint64(high) << 32) + quint64(low));
     }
     bool nextBoolean() { return next(1) != 0; }
+    qint32 nextInt() { return qint32(next(32)); }
+    // Random.nextBytes: four bytes per nextInt, least significant first.
+    void nextBytes(quint8 *bytes, int count) {
+        for (int i = 0; i < count;) {
+            for (qint32 value = nextInt(), n = std::min(count - i, 4); n-- > 0; value >>= 8) { bytes[i++] = quint8(value); }
+        }
+    }
     float nextFloat() { return next(24) / 16777216.0f; }
     double nextDouble() {
         const quint64 high = next(26);

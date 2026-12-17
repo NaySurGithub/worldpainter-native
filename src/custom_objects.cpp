@@ -1,3 +1,4 @@
+#include <set>
 #include <QDir>
 #include "java_random.h"
 #include <QRandomGenerator>
@@ -455,6 +456,28 @@ void readBlockEntities(const Object *list, CustomObject &object) {
     }
 }
 
+// org.pepsoft.minecraft.Entity objects: their tag and relPos.
+void readEntities(const Object *list, CustomObject &object) {
+    const auto *items = listItems(list);
+    if (!items) { return; }
+    const auto *elements = items->get("elements") ? items->get("elements") : items;
+    for (const auto *item : elements->children) {
+        if (!item) { continue; }
+        auto tag = jnbt(item->get("tag"));
+        if (!tag || tag->type != nbt::Type::Compound) { continue; }
+        ObjectEntity entity;
+        entity.nbt = nbt::write(*tag);
+        entity.deserialized = true;
+        if (const auto *relPos = item->get("relPos")) {
+            const auto values = relPos->primitiveArray();
+            if (values.size() == 24) {
+                for (int i = 0; i < 3; ++i) { entity.relPos[i] = std::bit_cast<double>(qFromBigEndian<quint64>(values.data() + 8 * i)); }
+            }
+        }
+        object.entities.append(entity);
+    }
+}
+
 ObjectVector guessOffset(const CustomObject &object, const std::function<bool(int, int, int)> &mask) {
     int offsetZ = INT_MIN, lowX = 0, highX = 0, lowY = 0, highY = 0;
     for (int z = 0; z < object.size.z && offsetZ == INT_MIN; ++z) {
@@ -510,6 +533,7 @@ std::optional<CustomObject> readSchematic(const Object &value) {
     }
     if (value.number("version") < 1 && !value.get("attributes")) { return std::nullopt; }
     readBlockEntities(value.get("tileEntities"), object);
+    readEntities(value.get("entities"), object);
     return object;
 }
 
@@ -574,6 +598,7 @@ std::optional<CustomObject> readStructure(const Object &value) {
         }
     }
     readBlockEntities(value.get("tileEntities"), object);
+    readEntities(value.get("entities"), object);
     return object;
 }
 
@@ -708,6 +733,10 @@ int InvertedObjectWorld::highestNonAirBlock(int x, int y) {
     return maxZ_ - highest;
 }
 
+void InvertedObjectWorld::addEntity(double x, double y, double height, const QByteArray &compound) {
+    world_.addEntity(x, y, maxZ_ - height, compound);
+}
+
 void InvertedObjectWorld::addBlockEntity(int x, int y, const QByteArray &compound) {
     auto tag = nbt::read(compound);
     const auto found = tag.fields.find("y");
@@ -738,6 +767,39 @@ JavaRandom &bo3Random() {
 }
 } // namespace
 
+namespace {
+std::mutex uuidLock;
+std::optional<JavaRandom> uuidRandom;
+// The entities whose own compound WorldPainter has given a UUID during this export: setUUID changes the object's map,
+// and later clones of it carry the keys.
+std::set<std::pair<const void *, int>> mutatedEntities;
+} // namespace
+
+void seedEntityUuids(std::optional<qint64> seed) {
+    std::lock_guard lock(uuidLock);
+    uuidRandom = seed ? std::optional(JavaRandom(*seed)) : std::nullopt;
+    mutatedEntities.clear();
+}
+
+// UUID.randomUUID: 16 random bytes with the version 4 and IETF variant bits set; most and least significant halves.
+std::pair<qint64, qint64> nextEntityUuid() {
+    std::array<quint8, 16> bytes{};
+    {
+        std::lock_guard lock(uuidLock);
+        if (uuidRandom) {
+            uuidRandom->nextBytes(bytes.data(), int(bytes.size()));
+        } else {
+            QRandomGenerator::system()->fillRange(reinterpret_cast<quint32 *>(bytes.data()), 4);
+        }
+    }
+    bytes[6] = quint8((bytes[6] & 0x0f) | 0x40);
+    bytes[8] = quint8((bytes[8] & 0x3f) | 0x80);
+    quint64 most = 0, least = 0;
+    for (int i = 0; i < 8; ++i) { most = (most << 8) | bytes[i]; }
+    for (int i = 8; i < 16; ++i) { least = (least << 8) | bytes[i]; }
+    return {qint64(most), qint64(least)};
+}
+
 void seedBo3Random(qint64 seed) {
     std::lock_guard lock(bo3RandomLock);
     bo3Random() = JavaRandom(seed);
@@ -761,6 +823,10 @@ PlacedObject placeObject(const CustomObject &object) {
         }
     }
     for (const auto &entity : object.blockEntities) { placed.blockEntities.push_back(nbt::read(entity)); }
+    for (int i = 0; i < object.entities.size(); ++i) {
+        const auto &entity = object.entities[i];
+        placed.entities.push_back({nbt::read(entity.nbt), entity.relPos, entity.deserialized, {}, &object, i});
+    }
     return placed;
 }
 
@@ -782,6 +848,114 @@ int intField(const nbt::Tag &tag, const char *key) {
     return found == tag.fields.end() ? 0 : int(found->second.number);
 }
 
+// --- Entities (org.pepsoft.minecraft.Entity) ---------------------------------------------------------------------
+
+// How WorldPainter holds an entity's compound: its own map (new HashMap(map) for a file, HashMap.readObject for a
+// project) or a clone (CompoundTag.clone, a default HashMap).
+enum class MapState { Loaded, Deserialized, Cloned };
+
+JavaStringMap mapOf(const nbt::Tag &tag, MapState state) {
+    switch (state) {
+        case MapState::Loaded: return JavaStringMap::copyOf(tag.keyOrder);
+        case MapState::Deserialized: return JavaStringMap::deserialized(tag.keyOrder);
+        case MapState::Cloned: break;
+    }
+    auto map = JavaStringMap::empty();
+    for (const auto &key : tag.keyOrder) { map.put(key); }
+    return map;
+}
+
+void putEntityKey(nbt::Tag &tag, MapState state, const QString &key, nbt::Tag value) {
+    if (!tag.fields.contains(key)) {
+        auto map = mapOf(tag, state);
+        map.put(key);
+        tag.keyOrder = map.keys();
+    }
+    tag.fields[key] = std::move(value);
+}
+
+void removeEntityKey(nbt::Tag &tag, const QString &key) {
+    if (tag.fields.erase(key)) { tag.keyOrder.removeAll(key); }
+}
+
+// MathUtils.mod(float, float).
+float javaMod(float a, float b) {
+    if (a < 0) { return a + float(std::ceil(double(-a / b))) * b; }
+    if (a >= b) { return a - float(std::floor(double(a / b))) * b; }
+    return a;
+}
+
+std::array<float, 2> rotationOf(const nbt::Tag &tag) {
+    std::array<float, 2> rotation{};
+    if (const auto found = tag.fields.find("Rotation"); found != tag.fields.end() && found->second.type == nbt::Type::List) {
+        for (int i = 0; i < 2 && i < int(found->second.children.size()); ++i) { rotation[i] = float(found->second.children[i].real); }
+    }
+    return rotation;
+}
+
+nbt::Tag floatList(std::initializer_list<float> values) {
+    nbt::Tag::List children;
+    for (const float value : values) { children.push_back(nbt::floating(value)); }
+    return nbt::list(nbt::Type::Float, std::move(children));
+}
+
+nbt::Tag doubleList(std::initializer_list<double> values) {
+    nbt::Tag::List children;
+    for (const double value : values) { children.push_back(nbt::decimal(value)); }
+    return nbt::list(nbt::Type::Double, std::move(children));
+}
+
+std::optional<int> byteField(const nbt::Tag &tag, const char *key) {
+    const auto found = tag.fields.find(key);
+    if (found == tag.fields.end()) { return std::nullopt; }
+    return int(qint8(found->second.number));
+}
+
+// Entity.rotate on a clone.
+void rotateEntity(nbt::Tag &tag, int steps) {
+    auto rotation = rotationOf(tag);
+    rotation[0] = javaMod(rotation[0] + float(steps) * 90.0f, 360.0f);
+    putEntityKey(tag, MapState::Cloned, "Rotation", floatList({rotation[0], rotation[1]}));
+    if (const auto facing = byteField(tag, "facing"); facing && *facing >= 0 && *facing <= 3) {
+        putEntityKey(tag, MapState::Cloned, "facing", nbt::byte(qint8((*facing + steps) & 3)));
+    }
+    if (const auto facing = byteField(tag, "Facing"); facing && *facing >= 2 && *facing <= 5) {
+        static constexpr int Values[]{3, 4, 2, 5};
+        const int index = int(std::find(std::begin(Values), std::end(Values), *facing) - std::begin(Values));
+        putEntityKey(tag, MapState::Cloned, "Facing", nbt::byte(qint8(Values[(index + steps) & 3])));
+    }
+}
+
+// Entity.mirror on a clone.
+void mirrorEntity(nbt::Tag &tag, bool yAxis) {
+    std::array<double, 3> velocity{};
+    if (const auto found = tag.fields.find("Motion"); found != tag.fields.end() && found->second.type == nbt::Type::List) {
+        for (int i = 0; i < 3 && i < int(found->second.children.size()); ++i) { velocity[i] = found->second.children[i].real; }
+    }
+    if (yAxis) { velocity[2] = -velocity[2]; } else { velocity[0] = -velocity[0]; }
+    putEntityKey(tag, MapState::Cloned, "Motion", doubleList({velocity[0], velocity[1], velocity[2]}));
+    auto rotation = rotationOf(tag);
+    rotation[0] = yAxis ? javaMod(180.0f - rotation[0], 360.0f) : javaMod(-rotation[0], 360.0f);
+    putEntityKey(tag, MapState::Cloned, "Rotation", floatList({rotation[0], rotation[1]}));
+    if (const auto facing = byteField(tag, "facing")) {
+        int value = *facing;
+        if (yAxis) { value = value == 0 ? 2 : value == 2 ? 0 : value; } else { value = value == 1 ? 3 : value == 3 ? 1 : value; }
+        putEntityKey(tag, MapState::Cloned, "facing", nbt::byte(qint8(value)));
+    }
+    if (const auto facing = byteField(tag, "Facing")) {
+        int value = *facing;
+        if (yAxis) { value = value == 2 ? 3 : value == 3 ? 2 : value; } else { value = value == 4 ? 5 : value == 5 ? 4 : value; }
+        putEntityKey(tag, MapState::Cloned, "Facing", nbt::byte(qint8(value)));
+    }
+}
+
+// Entity.setUUID.
+void setEntityUuid(nbt::Tag &tag, MapState state, std::pair<qint64, qint64> uuid) {
+    putEntityKey(tag, state, "UUIDMost", nbt::longInt(uuid.first));
+    putEntityKey(tag, state, "UUIDLeast", nbt::longInt(uuid.second));
+    removeEntityKey(tag, "UUID");
+}
+
 } // namespace
 
 PlacedObject transformObject(const PlacedObject &object, int mirror, int rotateSteps, bool nameBased) {
@@ -797,6 +971,12 @@ PlacedObject transformObject(const PlacedObject &object, int mirror, int rotateS
             cloneOrder(entity);
             if (yAxis) { setInt(entity, "z", dims.y - intField(entity, "z") - 1); }
             else { setInt(entity, "x", dims.x - intField(entity, "x") - 1); }
+        }
+        // MirroredObject.getEntities.
+        next.entities = current.entities;
+        for (auto &entity : next.entities) {
+            entity.ops.emplace_back(0, yAxis ? 1 : 0);
+            if (yAxis) { entity.relPos[2] = dims.y - entity.relPos[2]; } else { entity.relPos[0] = dims.x - entity.relPos[0]; }
         }
         const auto offset = current.offset();
         setOffset(next.attributes, yAxis ? ObjectVector{offset.x, -(dims.y - (-offset.y) - 1), offset.z}
@@ -824,6 +1004,17 @@ PlacedObject transformObject(const PlacedObject &object, int mirror, int rotateS
         }
         PlacedObject next{dims, current.attributes, QVector<qint32>(current.blocks.size()), current.palette, current.blockEntities, current.randomBlocks};
         setOffset(next.attributes, offset);
+        // RotatedObject.getEntities.
+        next.entities = current.entities;
+        for (auto &entity : next.entities) {
+            entity.ops.emplace_back(1, steps);
+            const auto orig = entity.relPos;
+            switch (steps) {
+                case 1: entity.relPos[0] = dims.x - orig[2]; entity.relPos[2] = orig[0]; break;
+                case 2: entity.relPos[0] = dims.x - orig[0]; entity.relPos[2] = dims.y - orig[2]; break;
+                case 3: entity.relPos[0] = orig[2]; entity.relPos[2] = dims.y - orig[0]; break;
+            }
+        }
         for (auto &entity : next.blockEntities) {
             cloneOrder(entity);
             const int ex = intField(entity, "x"), ez = intField(entity, "z");
@@ -1229,6 +1420,39 @@ void render(ExportContext &context, const PlacedObject &object, int x, int y, in
     shape.leafDecay = attributes.leafDecay;
     renderObject(context.target, shape, x, y, z, [&](int px, int py) { return context.terrainHeight(px, py); }, context.bottomless);
     const int minHeight = context.target.minHeight(), maxHeight = context.target.maxHeight();
+    // WPObjectExporter.renderObject: each entity gets a new UUID, then the world adds a clone at its position.
+    for (const auto &entity : object.entities) {
+        const double entityX = double(x) + entity.relPos[0] + offset.x, entityY = double(y) + entity.relPos[2] + offset.y;
+        const double entityZ = double(z) + entity.relPos[1] + offset.z;
+        if (entityZ < minHeight || entityZ >= maxHeight) { continue; }
+        auto tag = entity.tag;
+        auto state = entity.deserialized ? MapState::Deserialized : MapState::Loaded;
+        const std::pair key(entity.origin, entity.index);
+        bool mutated;
+        {
+            std::lock_guard lock(uuidLock);
+            mutated = mutatedEntities.contains(key);
+        }
+        if (mutated) { setEntityUuid(tag, state, {}); }
+        for (const auto &[op, value] : entity.ops) {
+            cloneOrder(tag);
+            state = MapState::Cloned;
+            if (op == 0) { mirrorEntity(tag, value == 1); } else { rotateEntity(tag, value); }
+        }
+        setEntityUuid(tag, state, nextEntityUuid());
+        if (entity.ops.empty()) {
+            std::lock_guard lock(uuidLock);
+            mutatedEntities.insert(key);
+        }
+        cloneOrder(tag);
+        putEntityKey(tag, MapState::Cloned, "Pos", doubleList({entityX, entityZ, entityY}));
+        if (tag.fields.contains("TileX")) {
+            putEntityKey(tag, MapState::Cloned, "TileX", nbt::integer(int(std::floor(entityX))));
+            putEntityKey(tag, MapState::Cloned, "TileY", nbt::integer(int(std::floor(entityZ))));
+            putEntityKey(tag, MapState::Cloned, "TileZ", nbt::integer(int(std::floor(entityY))));
+        }
+        context.target.addEntity(entityX, entityY, entityZ, nbt::write(tag));
+    }
     for (const auto &entity : object.blockEntities) {
         const int entityX = x + intField(entity, "x") + offset.x, entityY = y + intField(entity, "z") + offset.y;
         const int entityZ = z + intField(entity, "y") + offset.z;
@@ -1507,7 +1731,7 @@ TerrainMaterial readMaterial(QDataStream &stream) {
 }
 
 // 2 adds bo3 RandomBlock alternatives.
-constexpr quint32 ObjectStorageVersion = 2;
+constexpr quint32 ObjectStorageVersion = 3;
 
 } // namespace
 
@@ -1548,6 +1772,10 @@ QByteArray encodeObjectLayers(const QMap<QString, CustomObjectLayer> &layers) {
             for (const auto &choices : object.randomBlocks) {
                 stream << quint32(choices.size());
                 for (const auto &choice : choices) { stream << qint32(choice.palette) << qint32(choice.chance); }
+            }
+            stream << quint32(object.entities.size());
+            for (const auto &entity : object.entities) {
+                stream << entity.nbt << entity.relPos[0] << entity.relPos[1] << entity.relPos[2] << quint8(entity.deserialized);
             }
         }
     }
@@ -1640,6 +1868,19 @@ QMap<QString, CustomObjectLayer> decodeObjectLayers(const QByteArray &bytes, qsi
                     }
                     object.randomBlocks.append(choices);
                 }
+            }
+            if (version >= 3) {
+                quint32 entities;
+                stream >> entities;
+                if (stream.status() != QDataStream::Ok || entities > 1 << 20) { throw std::runtime_error("Invalid custom object entities."); }
+                for (quint32 k = 0; k < entities; ++k) {
+                    ObjectEntity entity;
+                    quint8 deserialized;
+                    stream >> entity.nbt >> entity.relPos[0] >> entity.relPos[1] >> entity.relPos[2] >> deserialized;
+                    entity.deserialized = deserialized != 0;
+                    object.entities.append(entity);
+                }
+                if (stream.status() != QDataStream::Ok) { throw std::runtime_error("Invalid custom object entities."); }
             }
             for (const auto block : object.blocks) {
                 if (block >= CustomObject::RandomBlock && block - CustomObject::RandomBlock >= object.randomBlocks.size()) {
@@ -1769,6 +2010,17 @@ CustomObject loadSchematic(const QString &name, const QByteArray &bytes) {
     finishOffset(object, offset);
     if (const auto *entities = child(root, "TileEntities")) {
         for (const auto &entity : entities->children) { if (entity.type == nbt::Type::Compound) { object.blockEntities.append(nbt::write(entity)); } }
+    }
+    // Schematic: an entity's relative position is its Pos.
+    if (const auto *entities = child(root, "Entities")) {
+        for (const auto &entity : entities->children) {
+            const auto *pos = entity.type == nbt::Type::Compound ? child(entity, "Pos") : nullptr;
+            if (!pos || pos->children.size() != 3) { continue; }
+            ObjectEntity loaded;
+            loaded.nbt = nbt::write(entity);
+            for (int i = 0; i < 3; ++i) { loaded.relPos[i] = pos->children[i].real; }
+            object.entities.append(loaded);
+        }
     }
     object.attributes.connectBlocks = guessConnectBlocks(object);
     return object;
@@ -1916,6 +2168,19 @@ CustomObject loadStructure(const QString &name, const QByteArray &bytes) {
             setIntKey(entity, "y", z);
             setIntKey(entity, "z", y);
             object.blockEntities.append(nbt::write(entity));
+        }
+    }
+    // Structure entities: the relative position is the entry's pos, the entity its nbt compound.
+    if (const auto *entities = child(root, "entities")) {
+        for (const auto &entry : entities->children) {
+            if (entry.type != nbt::Type::Compound) { continue; }
+            ObjectEntity loaded;
+            if (const auto *pos = child(entry, "pos"); pos && pos->type == nbt::Type::List && pos->children.size() == 3) {
+                for (int i = 0; i < 3; ++i) { loaded.relPos[i] = pos->children[i].real; }
+            }
+            const auto *data = child(entry, "nbt");
+            loaded.nbt = nbt::write(data && data->type == nbt::Type::Compound ? *data : entry);
+            object.entities.append(loaded);
         }
     }
     finishOffset(object, guessOffset(object, [&](int x, int y, int z) {
