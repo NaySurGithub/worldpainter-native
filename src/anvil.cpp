@@ -23,6 +23,7 @@
 #include "nbt.h"
 #include "perlin_noise.h"
 #include "upstream_terrain.h"
+#include "legacy_world.h"
 
 #include <QDateTime>
 #include <QDir>
@@ -6524,6 +6525,62 @@ void exportAnvil(const World &world, const QString &destination, const ExportSet
     exportAnvil(Project{{{Overworld, world}}}, destination, settings, progress);
 }
 
+// TunnelLayer.updateFloorDimensionTiles, which Java runs before exporting: every tile where a Custom Cave/Tunnel or
+// Floating Dimension layer is painted gets a floor dimension tile, made by that dimension's tile factory.
+static std::optional<World> withFloorTiles(const World &detail, const World &floor, DimensionKey floorKey, QByteArrayView legacySource) {
+    const bool floating = floorKey.role == DimensionKey::Role::FloatingFloor;
+    std::set<std::pair<int, int>> painted;
+    for (const auto &layer : detail.tunnelLayers) {
+        if (layer.floating != floating || !layer.floorDimensionId || *layer.floorDimensionId != floorKey.layer) { continue; }
+        if (!floating && layer.floorMode != TunnelLayer::Mode::CustomDimension) { continue; }
+        if (layer.painted.isEmpty()) { continue; }
+        for (qsizetype i = 0; i < layer.painted.size(); ++i) {
+            if (!layer.painted.testBit(i)) { continue; }
+            const QPoint point(detail.bounds.left() + int(i % detail.bounds.width()), detail.bounds.top() + int(i / detail.bounds.width()));
+            painted.insert({point.x() >> 7, point.y() >> 7});
+        }
+    }
+    const auto hasTile = [&](int tileX, int tileY) {
+        const QRect tile = QRect(tileX * TileSize, tileY * TileSize, TileSize, TileSize).intersected(floor.bounds);
+        for (int z = tile.top(); z <= tile.bottom(); ++z) {
+            for (int x = tile.left(); x <= tile.right(); ++x) {
+                const auto &cell = floor.at({x, z});
+                if (cell.present || cell.hasHiddenHeightSample) { return true; }
+            }
+        }
+        return false;
+    };
+    std::set<std::pair<int, int>> missing;
+    for (const auto &[x, y] : painted) { if (!hasTile(x, y)) { missing.insert({x, y}); } }
+    if (missing.empty()) { return std::nullopt; }
+    QRect bounds = floor.bounds;
+    for (const auto &[x, y] : missing) { bounds |= QRect(x * TileSize, y * TileSize, TileSize, TileSize); }
+    World next = floor;
+    next.bounds = bounds;
+    next.cells.assign(qsizetype(bounds.width()) * bounds.height(), Cell{.present = false});
+    bool filled = false;
+    if (next.tileFactory) {
+        fillUpstreamTileFactory(next);
+        filled = true;
+    } else if (!legacySource.isEmpty()) {
+        filled = fillLegacyFactoryTerrain(legacySource, floorKey, next, {});
+    }
+    require(filled, "A Custom Cave/Tunnel or Floating Dimension layer is painted beyond its floor dimension, whose terrain generator this exporter cannot reproduce. Paint the layer only over existing floor dimension tiles.");
+    for (int z = bounds.top(); z <= bounds.bottom(); ++z) {
+        for (int x = bounds.left(); x <= bounds.right(); ++x) {
+            const QPoint point(x, z);
+            auto &cell = next.at(point);
+            if (missing.contains({x >> 7, z >> 7})) {
+                cell.present = true;
+                cell.hasHiddenHeightSample = false;
+            } else {
+                cell = floor.bounds.contains(point) ? floor.at(point) : Cell{.present = false};
+            }
+        }
+    }
+    return next;
+}
+
 void exportAnvil(const Project &project, const QString &destination, const ExportSettings &settings, const Progress &progress) {
     require(project.dimensions.contains(Overworld), "The project needs an Overworld detail dimension.");
     const auto &world = project.dimensions.constFind(Overworld).value();
@@ -6584,10 +6641,17 @@ void exportAnvil(const Project &project, const QString &destination, const Expor
         const auto expandedCeiling = ceiling == project.dimensions.cend() ? std::optional<World>{} : expanded(ceiling.value());
         const auto *roof = expandedCeiling ? &*expandedCeiling : ceiling == project.dimensions.cend() ? nullptr : &ceiling.value();
         QMap<int, const World *> floatingFloors, caveFloors;
+        std::list<World> extendedFloors;
         for (auto it = project.dimensions.cbegin(); it != project.dimensions.cend(); ++it) {
             if (it.key().id != key.id || it.key().inverted) { continue; }
-            if (it.key().role == DimensionKey::Role::FloatingFloor) { floatingFloors.insert(it.key().layer, &it.value()); }
-            if (it.key().role == DimensionKey::Role::CaveFloor) { caveFloors.insert(it.key().layer, &it.value()); }
+            if (it.key().role != DimensionKey::Role::FloatingFloor && it.key().role != DimensionKey::Role::CaveFloor) { continue; }
+            const World *floor = &it.value();
+            if (auto extended = withFloorTiles(detail, it.value(), it.key(), project.legacySource)) {
+                extendedFloors.push_back(std::move(*extended));
+                floor = &extendedFloors.back();
+            }
+            if (it.key().role == DimensionKey::Role::FloatingFloor) { floatingFloors.insert(it.key().layer, floor); }
+            else { caveFloors.insert(it.key().layer, floor); }
         }
         exportDimension(detail, roof, floatingFloors, caveFloors, output, key, separated, now,
                         settings, selection, [&](int percent) {

@@ -65,7 +65,7 @@ public final class TunnelsReference {
             case "ceiling-caves-world" -> buildCeilingCaves(args[1].equals("112"), new File(args[2]), args.length < 4 || !args[3].equals("tunnels-only"));
             case "cavefloor-world" -> buildCaveFloor(args[1].equals("112"), new File(args[2]), args.length > 3 && args[3].equals("layers"));
             case "floating-world" -> buildFloating(args[1].equals("112"), new File(args[2]), args.length > 3 && args[3].equals("layers"),
-                    args.length > 3 && args[3].equals("biomes"));
+                    args.length > 3 && args[3].equals("biomes"), args.length > 3 && args[3].equals("beyond"));
             case "roof-world" -> build(args[1].equals("112"), new File(args[2]), true, true);
             case "export" -> export(load(args[1]), new File(args[2]));
             case "preset" -> {
@@ -494,7 +494,7 @@ public final class TunnelsReference {
     }
 
     // A Floating Dimension layer: grass islands with flowers above the surface, built from their own dimension.
-    private static void buildFloating(boolean legacy, File file, boolean floorLayers, boolean biomes) throws Exception {
+    private static void buildFloating(boolean legacy, File file, boolean floorLayers, boolean biomes, boolean beyond) throws Exception {
         final var platform = legacy ? DefaultPlugin.JAVA_ANVIL : DefaultPlugin.JAVA_ANVIL_1_21_11;
         final int minHeight = legacy ? 0 : -64, maxHeight = legacy ? 256 : 320;
         final var factory = TileFactoryFactory.createFlatTileFactory(123L, Terrain.STONE, minHeight, maxHeight, 58, minHeight, false, false);
@@ -558,6 +558,14 @@ public final class TunnelsReference {
             }
         }
         for (TunnelLayer layer : layers) { layer.updateFloorDimension(surface, layer.getName() + " Floor"); }
+        if (beyond) {
+            // A surface tile added after the floating dimension was made: Java creates the island's floor tile at export.
+            final Tile third = factory.createTile(0, 1);
+            surface.addTile(third);
+            for (int x = 20; x < 100; x++) {
+                for (int z = 0; z < 40; z++) { third.setBitLayerValue(layers.get(0), x, z, true); }
+            }
+        }
         if (biomes) {
             // Explicit biomes on the first island's dimension, including the chunk at the origin that Java's biome
             // pass reads; the second keeps automatic biomes with an underground biome.
