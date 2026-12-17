@@ -28,8 +28,9 @@ Run the tests with `ctest --test-dir build --output-on-failure`.
 
 | | |
 |---|---|
-| 🏔️ **Sculpt** | Raise, lower, smooth and flatten terrain, and carve rivers |
-| 🎨 **Paint** | Materials, biomes, custom terrain mixes, Ground Cover, Plants, Underground Pockets, Combined Layers, annotations |
+| 🏔️ **Sculpt** | Raise, lower, smooth and flatten terrain, carve rivers, and rotate or shift a dimension |
+| 🎨 **Paint** | Spray Paint or Pencil: materials, biomes, custom terrain mixes, Ground Cover, Plants, Underground Pockets, Combined Layers, annotations and custom annotation layers |
+| 🌲 **Forests** | WorldPainter's Deciduous, Pine, Swamp and Jungle tree layers, with their settings |
 | 🕳️ **Underground** | Caverns, chasms, caves, ores, lush and dripstone caves |
 | ✂️ **Select** | Copy areas with edge blending and fill connected regions |
 | 🖼️ **Reference images** | Trace over imported images |
