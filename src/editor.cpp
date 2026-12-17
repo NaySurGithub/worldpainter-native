@@ -681,6 +681,27 @@ void Editor::buildMenus() {
         try { document_.scaleWorld(percent); }
         catch (const std::exception &error) { showError(QString::fromUtf8(error.what())); }
     })->setObjectName("ScaleDimensionAction");
+    edit->addAction("Change height…", this, [this] {
+        QDialog dialog(this);
+        dialog.setWindowTitle("Change height");
+        auto *form = new QFormLayout(&dialog);
+        auto *scale = new QSpinBox(&dialog);
+        scale->setRange(1, 1000);
+        scale->setValue(100);
+        scale->setSuffix(" %");
+        auto *shift = new QSpinBox(&dialog);
+        shift->setRange(-1024, 1024);
+        shift->setSuffix(" blocks");
+        form->addRow("Scale heights", scale);
+        form->addRow("Then shift by", shift);
+        auto *buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog);
+        connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
+        connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+        form->addRow(buttons);
+        if (dialog.exec() != QDialog::Accepted) { return; }
+        try { document_.changeHeight(scale->value(), shift->value()); }
+        catch (const std::exception &error) { showError(QString::fromUtf8(error.what())); }
+    })->setObjectName("ChangeHeightAction");
     edit->addAction("Place text…", QKeySequence(QStringLiteral("X")), this, &Editor::placeText)->setObjectName("PlaceTextAction");
     auto *exportAnnotations = edit->addAction("Export annotations as wool");
     exportAnnotations->setCheckable(true);

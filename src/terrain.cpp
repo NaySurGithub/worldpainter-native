@@ -1627,6 +1627,31 @@ void Document::scaleWorld(int percent) {
     history_.push(new ResizeCommand(*this, scaledWorld(percent), QStringLiteral("Scale dimension")));
 }
 
+// WorldUtils.resizeWorld with unchanged build limits: Tile.setMinMaxHeight applies the HeightTransform (scale, then
+// translate) to every column's elevation and water level, clamped to the dimension's limits.
+World heightTransformedWorld(const World &world, int percent, int translate) {
+    auto next = world;
+    const float factor = float(percent) / 100.0f;
+    const int lowest = world.heightMapBase, highest = world.heightMapBase < 0 ? MaxY : 255;
+    for (auto &cell : next.cells) {
+        if (!cell.present && !cell.hasHiddenHeightSample) { continue; }
+        float height = cell.height * factor + float(translate);
+        height = height < float(lowest) ? float(lowest) : height > float(highest) ? float(highest) : height;
+        cell.rawHeightOverride = Cell::NoRawOverride;
+        cell.setRawHeight(qint32((height - float(MinY)) * 256.0f));
+        const int water = int(std::floor(float(cell.water) * factor + float(translate) + 0.5f));
+        cell.water = qint16(std::clamp(water, lowest, highest));
+    }
+    return next;
+}
+
+void Document::changeHeight(int percent, int translate) {
+    endStroke();
+    require(percent >= 1 && percent <= 1000 && std::abs(translate) <= 1024, "Scale heights by 1% to 1000% and shift by at most 1024 blocks.");
+    if (percent == 100 && translate == 0) { return; }
+    history_.push(new ResizeCommand(*this, heightTransformedWorld(world_, percent, translate), QStringLiteral("Change height")));
+}
+
 void Document::transformWorld(int degrees, QPoint shift) {
     endStroke();
     shift = QPoint(int(std::floor(shift.x() / 128.0)) * 128, int(std::floor(shift.y() / 128.0)) * 128);

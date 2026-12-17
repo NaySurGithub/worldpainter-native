@@ -1192,6 +1192,22 @@ int main(int argc, char **argv) {
                     "Custom annotation layers do not change the export");
             return 0;
         }
+        if (arguments.size() == 6 && arguments[1] == "--change-height") {
+            // --change-height <project.world> <out.world> <percent> <translate>
+            using namespace wp;
+            const auto imported = readLegacyWorld(arguments[2]);
+            Document document;
+            document.replace(imported.project());
+            const auto before = document.world();
+            document.changeHeight(arguments[4].toInt(), arguments[5].toInt());
+            const auto after = document.world();
+            document.history().undo();
+            require(document.world().cells == before.cells, "Undo restores the heights");
+            document.history().redo();
+            require(document.world().cells == after.cells, "Redo changes the heights again");
+            writeLegacyCopy(imported.sourceBytes, document.project(), arguments[3]);
+            return 0;
+        }
         if (arguments.size() == 5 && arguments[1] == "--scale") {
             // --scale <project.world> <out.world> <percent>: scale the surface, then save a Java copy.
             using namespace wp;

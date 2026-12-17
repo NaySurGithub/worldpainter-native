@@ -781,6 +781,14 @@ public final class ProjectReference {
                             + Integer.toHexString(colour.getInt(layer)) + " export=" + ((org.pepsoft.worldpainter.layers.CustomLayer) layer).isExport() + " painted=" + painted);
                 }
             }
+            case "change-height" -> {
+                // World → Change height with unchanged limits: scale heights by args[3] percent, then shift by args[4].
+                final var world = load(args[1]);
+                final var surface = world.getDimension(Dimension.Anchor.NORMAL_DETAIL);
+                org.pepsoft.worldpainter.util.WorldUtils.resizeDimension(surface, surface.getMinHeight(), surface.getMaxHeight(),
+                        org.pepsoft.worldpainter.HeightTransform.get(Integer.parseInt(args[3]), Integer.parseInt(args[4])), false, null);
+                write(args[2], world, null);
+            }
             case "scale" -> {
                 // Scales the surface by args[3] percent, as World → Scale does, then saves the project.
                 final var world = load(args[1]);
@@ -857,6 +865,7 @@ public final class ProjectReference {
                         for (int z = 0; z < 128; z++) {
                             final java.util.List<String> diff = new java.util.ArrayList<>();
                             if (tile.getTerrain(x, z) != other.getTerrain(x, z)) { diff.add("terrain " + tile.getTerrain(x, z) + "/" + other.getTerrain(x, z)); }
+                            if (tile.getWaterLevel(x, z) != other.getWaterLevel(x, z)) { diff.add("water " + tile.getWaterLevel(x, z) + "/" + other.getWaterLevel(x, z)); }
                             if (tile.getRawHeight(x, z) != other.getRawHeight(x, z)) { diff.add("height " + tile.getRawHeight(x, z) + "/" + other.getRawHeight(x, z)); }
                             for (final var layer : layers.values()) {
                                 final var left = layer.getDataSize().maxValue == 1 ? (tile.getBitLayerValue(layer, x, z) ? 1 : 0) : tile.getLayerValue(layer, x, z);

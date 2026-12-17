@@ -163,6 +163,8 @@ if(BUILD_TESTING)
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/combined-layers.world" "${CMAKE_CURRENT_BINARY_DIR}/combined-scaled.world" 150)
     add_test(NAME dimension_scale_down COMMAND worldpainter_checks --scale
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/trees-1.21.11.world" "${CMAKE_CURRENT_BINARY_DIR}/trees-scaled.world" 33)
+    add_test(NAME change_height COMMAND worldpainter_checks --change-height
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/trees-1.12.world" "${CMAKE_CURRENT_BINARY_DIR}/trees-heights.world" 150 -20)
     add_test(NAME dimension_transform COMMAND worldpainter_checks --transform
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/trees-1.21.11.world" "${CMAKE_CURRENT_BINARY_DIR}/trees-rotated.world" 90 256 -128)
     add_test(NAME tree_settings COMMAND worldpainter_checks --tree-settings "${CMAKE_CURRENT_BINARY_DIR}/tree-settings")
