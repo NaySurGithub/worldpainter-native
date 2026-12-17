@@ -78,6 +78,24 @@ public final class ExportReference {
         throw new IllegalStateException(tag + " was not written");
     }
 
+    // UUID.randomUUID draws from UUID.Holder.numberGenerator; replace it with a java.util.Random filling the bytes, so
+    // the UUIDs of entities placed from objects are reproducible. The native exporter uses the same generator.
+    private static void pinUuids(long seed) throws Exception {
+        // A fresh Configuration draws a UUID of its own; create it first, as an installed WorldPainter has one.
+        if (org.pepsoft.worldpainter.Configuration.getInstance() == null) {
+            org.pepsoft.worldpainter.Configuration.setInstance(new org.pepsoft.worldpainter.Configuration());
+        }
+        final var unsafeField = sun.misc.Unsafe.class.getDeclaredField("theUnsafe");
+        unsafeField.setAccessible(true);
+        final var unsafe = (sun.misc.Unsafe) unsafeField.get(null);
+        final var holder = Class.forName("java.util.UUID$Holder", true, null);
+        final var field = holder.getDeclaredField("numberGenerator");
+        final var random = new java.util.Random(seed);
+        unsafe.putObject(unsafe.staticFieldBase(field), unsafe.staticFieldOffset(field), new java.security.SecureRandom() {
+            @Override public void nextBytes(byte[] bytes) { random.nextBytes(bytes); }
+        });
+    }
+
     private static void normalizeClock(Path world) throws Exception {
         final Path path = world.resolve("level.dat");
         final byte[] level;
@@ -131,7 +149,11 @@ public final class ExportReference {
             case "controlled12", "controlledLegacyLights12" -> DefaultPlugin.JAVA_ANVIL;
             case "controlled15", "controlledLegacyLights15", "controlledTerrains15" -> DefaultPlugin.JAVA_ANVIL_1_15;
             case "controlledTerrains17", "controlledLevel17", "controlledLevelHardcore17" -> DefaultPlugin.JAVA_ANVIL_1_17;
-            case "controlledLevel12", "controlledLevelHardcore12", "controlledLevelLarge12", "controlledLevelAmplified12" -> DefaultPlugin.JAVA_ANVIL;
+            case "controlledLevel12", "controlledLevelHardcore12", "controlledLevelLarge12", "controlledLevelAmplified12",
+                 "controlledLevelFlat12", "controlledLevelCustom12" -> DefaultPlugin.JAVA_ANVIL;
+            case "controlledLevelFlat15", "controlledLevelCustom15" -> DefaultPlugin.JAVA_ANVIL_1_15;
+            case "controlledLevelFlat17" -> DefaultPlugin.JAVA_ANVIL_1_17;
+            case "controlledLevelFlatRegion", "controlledLevelCustomRegion" -> DefaultPlugin.JAVA_MCREGION;
             case "controlledLevelLarge17", "controlledLevelAmplified17" -> DefaultPlugin.JAVA_ANVIL_1_17;
             case "controlledLevelLarge15", "controlledLevelAmplified15" -> DefaultPlugin.JAVA_ANVIL_1_15;
             case "controlledLevel15", "controlledLevelHardcore15" -> DefaultPlugin.JAVA_ANVIL_1_15;
@@ -145,7 +167,7 @@ public final class ExportReference {
             case "controlledEndlessWater15" -> DefaultPlugin.JAVA_ANVIL_1_15;
             case "controlledEndlessVoid12" -> DefaultPlugin.JAVA_ANVIL;
             case "controlledEndlessVoidRegion" -> DefaultPlugin.JAVA_MCREGION;
-            case "controlledStoneMix12", "controlledCustom12", "controlledGroundCover12", "controlledPockets12", "controlledAnnotations12", "controlledPlants12", "controlledObjects12", "controlledObjectFiles12", "controlledObjectRandom12", "controlledSurface12", "controlledTerrains12", "controlledTrees12" -> DefaultPlugin.JAVA_ANVIL;
+            case "controlledStoneMix12", "controlledCustom12", "controlledGroundCover12", "controlledPockets12", "controlledAnnotations12", "controlledPlants12", "controlledObjects12", "controlledObjectFiles12", "controlledObjectRandom12", "controlledObjectEntities12", "controlledSurface12", "controlledTerrains12", "controlledTrees12" -> DefaultPlugin.JAVA_ANVIL;
             default -> DefaultPlugin.JAVA_ANVIL_1_21_11;
         };
         Configuration.setInstance(new Configuration());
@@ -189,6 +211,7 @@ public final class ExportReference {
             final var bo3Random = org.pepsoft.worldpainter.layers.bo2.Bo3BlockSpec.class.getDeclaredField("RANDOM");
             bo3Random.setAccessible(true);
             ((java.util.Random) bo3Random.get(null)).setSeed(FIXED_TIME);
+            pinUuids(FIXED_TIME);
             final var fluidRandom = MC118AnvilChunk.class.getDeclaredField("RANDOM");
             fluidRandom.setAccessible(true);
             ((java.util.Random) fluidRandom.get(null)).setSeed(FIXED_TIME);
@@ -813,6 +836,23 @@ public final class ExportReference {
                 surface.setGenerator(new org.pepsoft.minecraft.SeededGenerator(org.pepsoft.worldpainter.Generator.LARGE_BIOMES, surface.getMinecraftSeed()));
             } else if (args[0].startsWith("controlledLevelAmplified")) {
                 surface.setGenerator(new org.pepsoft.minecraft.SeededGenerator(org.pepsoft.worldpainter.Generator.AMPLIFIED, surface.getMinecraftSeed()));
+            } else if (args[0].startsWith("controlledLevelFlat")) {
+                // A Superflat preset with a legacy biome ID, one structure with attributes, features and lakes.
+                final var preset = org.pepsoft.minecraft.SuperflatPreset.builder(4, org.pepsoft.minecraft.SuperflatPreset.Structure.VILLAGE)
+                        .addLayer("minecraft:bedrock", 1).addLayer("minecraft:stone", 3).addLayer("minecraft:grass_block", 1).build();
+                final var structures = new java.util.HashMap<org.pepsoft.minecraft.SuperflatPreset.Structure, Map<String, String>>();
+                structures.put(org.pepsoft.minecraft.SuperflatPreset.Structure.VILLAGE, new java.util.HashMap<>(Map.of("distance", "9", "size", "2")));
+                preset.setStructures(structures);
+                preset.setFeatures(true);
+                preset.setLakes(true);
+                surface.setGenerator(new org.pepsoft.minecraft.SuperflatGenerator(preset));
+            } else if (args[0].startsWith("controlledLevelCustom")) {
+                // A generator WorldPainter knows only by name, with settings for the level.
+                final var biomeSource = new org.jnbt.CompoundTag("biome_source", new java.util.HashMap<>(Map.of(
+                        "type", new org.jnbt.StringTag("type", "minecraft:fixed"), "biome", new org.jnbt.StringTag("biome", "minecraft:desert"))));
+                surface.setGenerator(new org.pepsoft.minecraft.CustomGenerator("modded_noise", new org.jnbt.CompoundTag("settings", new java.util.HashMap<>(Map.of(
+                        "type", new org.jnbt.StringTag("type", "minecraft:noise"), "settings", new org.jnbt.StringTag("settings", "minecraft:caves"),
+                        "biome_source", biomeSource)))));
             }
             else { world.setGameType(org.pepsoft.worldpainter.GameType.ADVENTURE); }
             final var worldBorder = world.getBorderSettings();
@@ -852,6 +892,38 @@ public final class ExportReference {
                     if (x >= 12 && x < 116 && z >= 12 && z < 116) { tile.setLayerValue(layer, x, z, 9 + (x + z * 5) % 7); }
                 }
             }
+        }
+        if (args[0].startsWith("controlledObjectEntities")) {
+            // Objects with entities: a schematic (random rotation and mirroring) and, from 1.13, a structure that is never
+            // rotated, so its entities keep their own map when WorldPainter gives them a UUID.
+            surface.setLayerSettings(Resources.INSTANCE, null);
+            world.setCreateGoodiesChest(false);
+            final var objects = Path.of(System.getProperty("wp.objects", "tests/fixtures/objects"));
+            final var list = new java.util.ArrayList<org.pepsoft.worldpainter.objects.WPObject>();
+            list.add(org.pepsoft.worldpainter.layers.bo2.Schematic.load(objects.resolve("menagerie.schematic").toFile()));
+            list.get(0).setAttribute(org.pepsoft.worldpainter.objects.WPObject.ATTRIBUTE_RANDOM_ROTATION, true);
+            if (!legacy) {
+                list.add(org.pepsoft.worldpainter.layers.bo2.Structure.load(objects.resolve("camp.nbt").toFile()));
+                list.get(1).setAttribute(org.pepsoft.worldpainter.objects.WPObject.ATTRIBUTE_RANDOM_ROTATION, false);
+            }
+            for (final var object : list) { object.setAttribute(org.pepsoft.worldpainter.objects.WPObject.ATTRIBUTE_FILE, null); }
+            final var layer = new org.pepsoft.worldpainter.layers.Bo2Layer(
+                    new org.pepsoft.worldpainter.layers.bo2.Bo2ObjectTube("Menagerie", list), "Custom Menagerie objects", Color.PINK);
+            final var id = org.pepsoft.worldpainter.layers.Layer.class.getDeclaredField("id");
+            id.setAccessible(true);
+            id.set(layer, "Reference objects entities");
+            layer.setDensity(3);
+            layer.setGridX(4);
+            layer.setGridY(4);
+            surface.setCustomLayers(new java.util.ArrayList<>(List.of(layer)));
+            for (int z = 0; z < 128; z++) {
+                for (int x = 0; x < 128; x++) {
+                    tile.setTerrain(x, z, Terrain.DIRT);
+                    tile.setHeight(x, z, 59 + (x * 5 + z) % 3 * 0.25f);
+                    if (x >= 10 && x < 118 && z >= 10 && z < 118) { tile.setLayerValue(layer, x, z, 7 + (x + z * 3) % 9); }
+                }
+            }
+            pinUuids(FIXED_TIME);
         }
         if (args[0].startsWith("controlledObjectFiles")) {
             surface.setLayerSettings(Resources.INSTANCE, null);

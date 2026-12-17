@@ -2433,7 +2433,13 @@ void Editor::exportMinecraftArea(std::optional<QRect> selectedTiles) {
     auto *commands = new QCheckBox("Enable commands", &dialog);
     auto *generator = new QComboBox(&dialog);
     generator->addItems({"Default", "Large Biomes", "Amplified"});
-    generator->setCurrentIndex(int(stored.generator));
+    // Generators the editor cannot configure stay available when the project already uses one.
+    if (int(stored.generator) > int(WorldOptions::Generator::Amplified)) {
+        static const char *names[]{"", "", "", "Superflat (from the project)", "Custom (from the project)", "Buffet (from the project)",
+                                   "Customized (from the project)"};
+        generator->addItem(QString::fromLatin1(names[int(stored.generator)]));
+    }
+    generator->setCurrentIndex(std::min(int(stored.generator), generator->count() - 1));
     generator->setToolTip("How Minecraft generates the land beyond the painted area");
     auto *structures = new QCheckBox("Generate structures beyond painted chunks", &dialog);
     structures->setChecked(stored.mapFeatures);
@@ -2517,9 +2523,16 @@ void Editor::exportMinecraftArea(std::optional<QRect> selectedTiles) {
     if (!accept(dialog, layout, "Export world")) { return; }
     const auto path = QDir(folder).filePath(safeFolderName(title->text()));
     // Like WorldPainter, the project remembers the choices for its next export and saves them.
-    WorldOptions chosen{.gameType = WorldOptions::GameType(mode->currentIndex()), .difficulty = difficulty->currentIndex(),
-                        .allowCheats = commands->isChecked(), .mapFeatures = structures->isChecked(), .starterChest = starter->isChecked(),
-                        .generator = WorldOptions::Generator(generator->currentIndex())};
+    // Start from the stored options so the data packs and generator settings are kept.
+    WorldOptions chosen = stored;
+    chosen.gameType = WorldOptions::GameType(mode->currentIndex());
+    chosen.difficulty = difficulty->currentIndex();
+    chosen.allowCheats = commands->isChecked();
+    chosen.mapFeatures = structures->isChecked();
+    chosen.starterChest = starter->isChecked();
+    chosen.generator = generator->currentIndex() > int(WorldOptions::Generator::Amplified) ? stored.generator
+                                                                                          : WorldOptions::Generator(generator->currentIndex());
+    chosen.border = WorldBorderSettings{};
     if (borderBox->isChecked()) {
         chosen.border = {borderX->value(), borderZ->value(), borderSize->value(), safeZone->value(), warningBlocks->value(),
                          warningTime->value(), lerpTarget->value(), lerpTime->value(), float(damage->value())};
@@ -2527,7 +2540,10 @@ void Editor::exportMinecraftArea(std::optional<QRect> selectedTiles) {
     document_.setOptions(chosen);
     auto base = exportSettingsFor(chosen);
     const ExportSettings options{.mode = base.mode, .hardcore = base.hardcore, .difficulty = base.difficulty, .border = base.border,
-                                 .generator = base.generator,
+                                 .generator = base.generator, .superflat = base.superflat,
+                                 .customGeneratorName = base.customGeneratorName, .customGeneratorSettings = base.customGeneratorSettings,
+                                 .customGeneratorSettingsName = base.customGeneratorSettingsName,
+                                 .dataPacks = base.dataPacks,
                                  .structures = structures->isChecked(),
                                  .allowCommands = base.allowCommands, .edition = ExportSettings::Edition(edition->currentIndex()),
                                  .layout = (compatible->isEnabled() && compatible->isChecked()) ? ExportSettings::Layout::WorldPainter

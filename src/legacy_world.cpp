@@ -1231,9 +1231,11 @@ void patchWorldOptions(java::Stream &graph, Object &root, const WorldOptions &op
     if (auto *surface = const_cast<Object *>(findDimensions(root).value(Overworld))) {
         auto *generator = const_cast<Object *>(surface->get("generator"));
         const auto *type = generator ? generator->get("type") : nullptr;
-        const char *wanted = options.generator == WorldOptions::Generator::LargeBiomes ? "LARGE_BIOMES"
-                           : options.generator == WorldOptions::Generator::Amplified ? "AMPLIFIED" : "DEFAULT";
+        static const char *names[]{"DEFAULT", "LARGE_BIOMES", "AMPLIFIED", "FLAT", "CUSTOM", "BUFFET", "CUSTOMIZED"};
+        const char *wanted = names[int(options.generator)];
         if (type && type->kind == Object::Kind::Enum && type->text != QLatin1String(wanted)) {
+            require(int(options.generator) <= int(WorldOptions::Generator::Amplified),
+                    "The native editor can switch a Java project between the Default, Large Biomes and Amplified generators only.");
             require(type->text == u"DEFAULT" || type->text == u"LARGE_BIOMES" || type->text == u"AMPLIFIED",
                     "This Java project uses a Minecraft generator the native editor cannot change.");
             auto &value = graph.create(Object::Kind::Enum);
@@ -1273,11 +1275,68 @@ WorldOptions readWorldOptions(const Object &root) {
     options.allowCheats = root.number("allowCheats");
     options.mapFeatures = root.number("mapFeatures", 1);
     options.starterChest = root.number("createGoodiesChest", 1);
+    if (const auto *packs = root.get("dataPacks")) {
+        const auto *items = packs->get("elements") ? packs->get("elements") : packs;
+        for (const auto *file : items->children) {
+            if (const auto *path = file ? file->get("path") : nullptr) { options.dataPacks.append(path->text); }
+        }
+    }
     if (const auto *surface = findDimensions(root).value(Overworld)) {
         const auto *generator = surface->get("generator");
         const auto *type = generator ? generator->get("type") : nullptr;
         if (type && type->text == u"LARGE_BIOMES") { options.generator = WorldOptions::Generator::LargeBiomes; }
         if (type && type->text == u"AMPLIFIED") { options.generator = WorldOptions::Generator::Amplified; }
+        if (type && type->text == u"BUFFET") { options.generator = WorldOptions::Generator::Buffet; }
+        if (type && type->text == u"CUSTOMIZED") { options.generator = WorldOptions::Generator::Customized; }
+        if (type && type->text == u"CUSTOM") {
+            // CustomGenerator: a generator name and its settings tag.
+            options.generator = WorldOptions::Generator::Custom;
+            if (const auto *name = generator->get("name")) { options.customName = name->text; }
+            if (const auto tag = readJavaNbtTag(generator->get("settings"))) {
+                options.customSettings = nbt::write(*tag);
+                if (const auto *name = generator->get("settings")->get("name")) { options.customSettingsName = name->text; }
+            }
+        }
+        if (type && type->text == u"FLAT") {
+            // SuperflatGenerator with its SuperflatPreset (none: WorldPainter's default preset, not stored).
+            options.generator = WorldOptions::Generator::Flat;
+            if (const auto *preset = generator->get("settings")) {
+                auto &flat = options.superflat;
+                flat.biome = int(preset->number("biome", -1));
+                if (const auto *name = preset->get("biomeName")) { flat.biomeName = name->text; }
+                flat.features = preset->number("features");
+                flat.lakes = preset->number("lakes");
+                if (const auto *layers = preset->get("layers")) {
+                    const auto *items = layers->get("elements") ? layers->get("elements") : layers;
+                    for (const auto *layer : items->children) {
+                        if (!layer) { continue; }
+                        const auto *block = layer->get("materialName");
+                        flat.layers.append({block ? block->text : QString(), int(layer->number("thickness"))});
+                    }
+                }
+                const auto pairs = [](const Object *map) {
+                    QVector<std::pair<const Object *, const Object *>> entries;
+                    if (!map) { return entries; }
+                    for (std::size_t i = 1; i < map->children.size(); i += 2) { entries.append(std::pair(map->children[i - 1], map->children[i])); }
+                    return entries;
+                };
+                if (const auto *structures = preset->get("structuresMap")) {
+                    for (const auto &[key, value] : pairs(structures)) {
+                        if (!key) { continue; }
+                        QVector<std::pair<QString, QString>> attributes;
+                        for (const auto &[name, text] : pairs(value)) {
+                            if (name && text) { attributes.append({name->text, text->text}); }
+                        }
+                        flat.structures.append({key->text.toLower(), attributes});
+                    }
+                } else if (const auto *structures = preset->get("structures")) {
+                    const auto *items = structures->get("map") ? structures->get("map") : structures;
+                    for (std::size_t i = 0; i < items->children.size(); i += items->get("map") ? 2 : 1) {
+                        if (const auto *key = items->children[i]) { flat.structures.append({key->text.toLower(), {}}); }
+                    }
+                }
+            }
+        }
     }
     if (const auto *border = root.get("borderSettings")) {
         auto &b = options.border;
@@ -1420,7 +1479,9 @@ void writeLegacyCopy(QByteArrayView source, const Project &project, const QStrin
     QSaveFile file(path);
     if (!file.open(QIODevice::WriteOnly)) { throw std::runtime_error(file.errorString().toStdString()); }
     bool altered = !materialEdits.empty();
-    const bool optionsChanged = readWorldOptions(*root) != project.options;
+    const auto originalOptions = readWorldOptions(*root);
+    const bool optionsChanged = originalOptions != project.options;
+    const bool dataPacksChanged = originalOptions.dataPacks != project.options.dataPacks;
     altered |= optionsChanged;
     auto data = stream.bytes;
     auto *writable = data.data();
@@ -1864,7 +1925,8 @@ void writeLegacyCopy(QByteArrayView source, const Project &project, const QStrin
         std::vector<JavaFactoryTransformEdit> factoryTransforms;
         for (const auto &[key, transforms] : factoryEdits) { factoryTransforms.push_back({structuralDimensions.value(key), transforms}); }
         patchJavaProject(graph, *structuralRoot, std::move(updates), tileMaps, newDimensions, materialEdits, terrainLayers, customLayers, combinedLayers,
-                         annotations, cavePatches, trees, factoryTransforms);
+                         annotations, cavePatches, trees,
+                         dataPacksChanged ? std::optional(project.options.dataPacks) : std::nullopt, factoryTransforms);
         data = java::write(graph);
     }
     const auto compressed = altered ? nbt::zip(data, true) : QByteArray{};

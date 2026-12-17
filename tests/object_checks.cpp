@@ -56,7 +56,7 @@ int exportProject(const QStringList &arguments) {
     const ExportSettings options{.mode = ExportSettings::Mode::Survival, .allowCommands = false, .edition = edition,
         .layout = ExportSettings::Layout::WorldPainter, .subsurface = ExportSettings::Subsurface::Project,
         .scheduleFluids = true, .clockMillis = 1700000000000LL, .plantSeed = imported.world.seed,
-        .objectSeed = 1700000000000LL};
+        .objectSeed = 1700000000000LL, .entityUuidSeed = 1700000000000LL};
     QDir(arguments[4]).removeRecursively();
     exportAnvil(arguments.size() == 7 ? withLoadedObjects(imported, arguments[6]) : imported.project(), arguments[4], options);
     const auto bytes = readFile(QDir(arguments[4]).filePath("region/r.0.0.mca"));
@@ -69,6 +69,13 @@ int exportProject(const QStringList &arguments) {
         }
     }
     std::cout << digest.constData() << '\n';
+    // WP_ENTITIES_DIGEST: the SHA-256 digest of Java's entities region file (Minecraft 1.18 and later).
+    if (const auto expected = qEnvironmentVariable("WP_ENTITIES_DIGEST"); !expected.isEmpty()) {
+        const auto entities = readFile(QDir(arguments[4]).filePath("entities/r.0.0.mca"));
+        const auto entityDigest = QCryptographicHash::hash(entities, QCryptographicHash::Sha256).toHex();
+        require(entityDigest == expected.toLatin1(), "The entities region digest differs from the Java reference");
+        std::cout << entityDigest.constData() << '\n';
+    }
     return 0;
 }
 

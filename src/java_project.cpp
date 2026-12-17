@@ -318,6 +318,7 @@ private:
         scalar(root, "allowCheats", options.allowCheats);
         scalar(root, "mapFeatures", options.mapFeatures);
         scalar(root, "createGoodiesChest", options.starterChest);
+        root.fields["dataPacks"] = options.dataPacks.isEmpty() ? nullptr : &dataPacks(options.dataPacks);
         const auto *border = root.get("borderSettings");
         if (!border) { return; }
         const auto &b = options.border;
@@ -329,6 +330,17 @@ private:
         auto &copy = clone(*border);
         for (const auto &[name, value] : values) { copy.scalars[name] = value; }
         root.fields["borderSettings"] = &copy;
+    }
+
+    // World2.dataPacks: an ArrayList of java.io.File, as ExportWorldDialog stores it.
+    Object &dataPacks(const QStringList &paths) {
+        std::vector<const Object *> files;
+        for (const auto &path : paths) {
+            auto &file = clone(field(type("overlay"), "file"));
+            file.fields["path"] = &string(path);
+            files.push_back(&file);
+        }
+        return list(type("overlays"), files);
     }
 
     Object &string(QString text) {
@@ -1193,6 +1205,10 @@ private:
                 key.id == End.id ? &type("endGenerator") : dimension_->get("generator");
             auto &value = clone(*generator);
             value.scalars["seed"] = world.seed;
+            if (key == Overworld && overworldGenerator_ != WorldOptions::Generator::Default &&
+                overworldGenerator_ != WorldOptions::Generator::LargeBiomes && overworldGenerator_ != WorldOptions::Generator::Amplified) {
+                throw std::runtime_error("New Java projects support the Default, Large Biomes and Amplified generators only.");
+            }
             if (key == Overworld && overworldGenerator_ != WorldOptions::Generator::Default) {
                 // SeededGenerator.type: the Generator enum constant.
                 if (const auto *kind = value.get("type")) {
@@ -1380,6 +1396,12 @@ public:
                 existingMaterials_.emplace_back(readJavaMaterial(*value), value.get());
             }
         }
+    }
+
+    // World2.dataPacks of an existing project: null for none.
+    void setDataPacks(const Object &root, const QStringList &paths) {
+        auto &world = const_cast<Object &>(root);
+        world.fields["dataPacks"] = paths.isEmpty() ? nullptr : transplant(&builder_.dataPacks(paths));
     }
 
     void put(JavaTileLayerBuffer buffer) {
@@ -2086,9 +2108,10 @@ void patchJavaProject(java::Stream &graph, const java::Object &root, std::vector
                       const std::vector<JavaTerrainLayerEdit> &terrainLayers, const std::vector<JavaCustomLayerEdit> &customLayers,
                       const std::vector<JavaCombinedLayerEdit> &combinedLayers,
                       const std::vector<JavaAnnotationEdit> &annotations, const std::vector<JavaCavePatchEdit> &cavePatches,
-                      const std::vector<JavaTreeSettingsEdit> &treeSettings,
+                      const std::vector<JavaTreeSettingsEdit> &treeSettings, const std::optional<QStringList> &dataPacks,
                       const std::vector<JavaFactoryTransformEdit> &factoryTransforms) {
     ProjectEditor editor(graph);
+    if (dataPacks) { editor.setDataPacks(root, *dataPacks); }
     for (const auto &edit : factoryTransforms) { editor.addFactoryTransforms(edit); }
     for (const auto &layer : customLayers) { editor.updateCustomLayer(layer); }
     for (const auto &layer : combinedLayers) { editor.updateCombinedLayers(layer); }

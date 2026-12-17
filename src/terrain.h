@@ -302,6 +302,16 @@ struct CustomObjectAttributes {
     bool operator==(const CustomObjectAttributes &) const = default;
 };
 
+// An entity in a custom object (org.pepsoft.minecraft.Entity): its NBT compound, keys in the order WorldPainter holds
+// them at rest, and its position relative to the object in Minecraft coordinates (x, height, z).
+struct ObjectEntity {
+    QByteArray nbt;
+    std::array<double, 3> relPos{};
+    // The compound came from a deserialized Java object (HashMap.readObject) rather than a file (new HashMap(map)).
+    bool deserialized = false;
+    bool operator==(const ObjectEntity &) const = default;
+};
+
 struct CustomObject {
     enum class Kind : quint8 { Bo2, Bo3, Schematic, Schem, Structure };
     // A bo3 RandomBlock alternative: a palette index and its chance in percent.
@@ -324,6 +334,7 @@ struct CustomObject {
     // Block entities as NBT compounds (keys in the order WorldPainter holds them) with x, y (height) and z relative to
     // the object.
     QVector<QByteArray> blockEntities;
+    QVector<ObjectEntity> entities;
     // Structure objects (Structure.ignoreAir): leave explicit air blocks out.
     bool ignoreAir = false;
     // Per palette entry: the material was first created by reading a Java project, so WorldPainter holds its block
@@ -680,6 +691,17 @@ struct WorldBorderSettings {
 };
 
 // The World2 settings WorldPainter keeps with a project and applies when it exports.
+// org.pepsoft.minecraft.SuperflatPreset: the layers bottom up, a legacy biome ID or a biome name, structures with
+// their attributes (in the order WorldPainter holds them), and the 1.18 features and lakes flags.
+struct SuperflatSettings {
+    int biome = -1;
+    QString biomeName;
+    QVector<std::pair<QString, int>> layers;
+    QVector<std::pair<QString, QVector<std::pair<QString, QString>>>> structures;
+    bool features = false, lakes = false;
+    bool operator==(const SuperflatSettings &) const = default;
+};
+
 struct WorldOptions {
     enum class GameType : quint8 { Survival, Creative, Adventure, Hardcore };
     GameType gameType = GameType::Survival;
@@ -690,8 +712,16 @@ struct WorldOptions {
     bool starterChest = true;
     WorldBorderSettings border;
     // The Overworld's Minecraft generator beyond the painted land (Dimension.generator).
-    enum class Generator : quint8 { Default, LargeBiomes, Amplified };
+    enum class Generator : quint8 { Default, LargeBiomes, Amplified, Flat, Custom, Buffet, Customized };
     Generator generator = Generator::Default;
+    // Flat: the Superflat preset. Custom: the generator name and its settings (an NBT tag, empty for none).
+    SuperflatSettings superflat;
+    QString customName;
+    QByteArray customSettings;
+    // The settings tag's own name: jnbt writes a tag under its own name, whatever key holds it.
+    QString customSettingsName;
+    // World2.dataPacks: files copied into the save's datapacks folder on export.
+    QStringList dataPacks;
     bool operator==(const WorldOptions &) const = default;
 };
 

@@ -1122,7 +1122,7 @@ QByteArray legacyChunkData(int x, int z, Edition edition, qint64 now, const std:
                            const std::array<int, ChunkColumns> &ground, std::span<SectionBlocks> sections, Tag::List blockEntities,
                            bool covered, std::optional<Biome> undergroundBiome, int undergroundTop, const BlockCatalog &catalog,
                            const ChunkLight &lighting, const std::vector<BiomeSection> &caveBiomes, Tag::List liquidTicks,
-                           const std::vector<int> *rereadSections = nullptr) {
+                           const std::vector<int> *rereadSections = nullptr, Tag::List entityList = {}) {
     const int top = lastBuildHeight(edition);
     // A fixup rewrites the sections that Java read back into hash maps; sections it added keep their own order.
     const auto reread = [&](int level) {
@@ -1138,7 +1138,7 @@ QByteArray legacyChunkData(int x, int z, Edition edition, qint64 now, const std:
         if (lighting.heights) { heights[i] = (*lighting.heights)[i]; }
         biomes2D[i] = char(legacyBiome(cell.biome));
     }
-    const auto entities = list(Type::Compound);
+    const auto entities = list(Type::Compound, std::move(entityList));
     const auto tileEntities = list(Type::Compound, std::move(blockEntities));
     if (edition == Edition::McRegion) {
         QByteArray blocks(128 * ChunkColumns, '\0'), data(blocks.size() / 2, '\0'), heightBytes(ChunkColumns, '\0');
@@ -1376,6 +1376,9 @@ struct RenderedChunk {
     std::vector<SectionBlocks> blocks;
     std::vector<BiomeSection> caveBiomes;
     Tag::List blockEntities;
+    // Entities placed from objects: the chunk's Entities list, or its chunk in the entities region files (1.18 and up).
+    Tag::List entities;
+    std::size_t diskEntities = 0;
     Tag::List fluidTicks;
     int firstSection = 0;
     bool covered = false;
@@ -1891,6 +1894,14 @@ public:
         found->second.blockEntities.push_back(nbt::read(compound));
     }
 
+    // WorldRegion.addEntity: the chunk holding the floored position.
+    void addEntity(double x, double y, double height, const QByteArray &compound) override {
+        Q_UNUSED(height)
+        const auto found = chunks_.find({floorDiv(int(std::floor(x)), ChunkSize), floorDiv(int(std::floor(y)), ChunkSize)});
+        if (found == chunks_.end() || found->second.blocks.empty()) { return; }
+        found->second.entities.push_back(nbt::read(compound));
+    }
+
 private:
     // The last chunk looked up, like Java's CachingMinecraftWorld.cachedChunk; chunks are never removed from the cache
     // while this world exists.
@@ -2147,6 +2158,11 @@ public:
     }
     void addBlockEntity(int x, int y, const QByteArray &compound) override {
         if (editing(floorDiv(x, ChunkSize), floorDiv(y, ChunkSize))) { CacheObjectWorld::addBlockEntity(x, y, compound); }
+    }
+    void addEntity(double x, double y, double height, const QByteArray &compound) override {
+        if (editing(floorDiv(int(std::floor(x)), ChunkSize), floorDiv(int(std::floor(y)), ChunkSize))) {
+            CacheObjectWorld::addEntity(x, y, height, compound);
+        }
     }
     // MinecraftWorld.markForUpdateWorld with MC118AnvilChunk.addFluidTick.
     void markForUpdate(int x, int y, int z, bool lava, JavaRandom &random) {
@@ -4734,10 +4750,14 @@ QByteArray chunkData(RenderedChunk &chunk, int chunkX, int chunkZ, qint64 now, c
         for (std::size_t i = 0; i < std::min(chunk.diskBlockEntities, blockEntities.size()); ++i) { applyJavaReread(blockEntities[i]); }
     }
     if (usesOldBuildHeight(settings.edition)) {
+        auto entities = chunk.entities;
+        if (chunk.reread) {
+            for (std::size_t i = 0; i < std::min(chunk.diskEntities, entities.size()); ++i) { applyJavaReread(entities[i]); }
+        }
         return legacyChunkData(chunkX, chunkZ, settings.edition, now, chunk.columns, chunk.ground, chunk.blocks,
                               std::move(blockEntities), chunk.covered, chunk.undergroundBiome, chunk.undergroundTop, catalog, lighting,
                               chunk.caveBiomes, Tag::List(chunk.fluidTicks),
-                              chunk.reread ? &chunk.diskSections : nullptr);
+                              chunk.reread ? &chunk.diskSections : nullptr, std::move(entities));
     }
     const int firstSection = chunk.firstSection;
     const bool referenceFormat = usesWorldPainterCodec(settings);
@@ -4857,6 +4877,25 @@ QByteArray chunkData(RenderedChunk &chunk, int chunkX, int chunkZ, qint64 now, c
     })));
 }
 
+// MC118AnvilChunk's ENTITIES data: the chunk in the entities region files, written only when the chunk has entities.
+// Its compound is a HashMap filled with Entities, DataVersion and Position; a fixup that read it back keeps Java's
+// reread order.
+QByteArray entityChunkData(const RenderedChunk &chunk, int chunkX, int chunkZ, const ExportSettings &settings) {
+    if (chunk.entities.empty() || usesOldBuildHeight(settings.edition)) { return {}; }
+    auto entities = chunk.entities;
+    const bool reread = chunk.reread && chunk.diskEntities > 0;
+    if (reread) {
+        for (std::size_t i = 0; i < std::min(chunk.diskEntities, entities.size()); ++i) { applyJavaReread(entities[i]); }
+    }
+    const bool referenceFormat = usesWorldPainterCodec(settings);
+    const int version = referenceFormat ? DataVersion118 : settings.edition == ExportSettings::Edition::Java261 ? DataVersion261 : DataVersion12111;
+    auto root = compound({{"Entities", list(Type::Compound, std::move(entities))}, {"DataVersion", integer(version)},
+                          {"Position", intArray({chunkX, chunkZ})}});
+    root.keyOrder = javaIterationOrder({"Entities", "DataVersion", "Position"}, 16);
+    if (reread) { root.keyOrder = javaRereadOrder(root.keyOrder); }
+    return zip(write(root));
+}
+
 struct FlatBorder {
     Biome biome = Biome::Plains;
     bool features = false;
@@ -4931,14 +4970,96 @@ Tag flatGeneratorOptions(const FlatBorder &preset, Edition edition) {
                     {"features", byte(preset.features)}, {"lakes", byte(0)}, {"biome", biome}});
 }
 
-Tag generationDimensions(qint64 seed, Edition edition, const Project &project, WorldOptions::Generator overworldGenerator = {}) {
+#include "data/superflat_biomes.inc"
+
+// SuperflatPreset.toMinecraft1_12_2, toMinecraft1_15_2 and toMinecraft1_18_0 for a preset from the project.
+Tag superflatOptions(const SuperflatSettings &preset, Edition edition) {
+    if (edition >= Edition::Java112) {
+        QStringList layers, structures;
+        for (const auto &[block, thickness] : preset.layers) { layers.push_back(thickness == 1 ? block : QString::number(thickness) + u'*' + block); }
+        for (const auto &[name, attributes] : preset.structures) {
+            QStringList values;
+            for (const auto &[key, value] : attributes) { values.push_back(key + u'=' + value); }
+            structures.push_back(values.isEmpty() ? name : name + u'(' + values.join(u' ') + u')');
+        }
+        return string(QStringLiteral("3;%1;%2;%3").arg(layers.join(u','), QString::number(preset.biome), structures.join(u',')));
+    }
+    const auto copyOrder = [](const QStringList &keys) { return javaIterationOrder(keys, javaCopyCapacity(int(keys.size()))); };
+    QString biome = preset.biomeName;
+    const bool legacy = edition == Edition::Java115;
+    if (biome.isNull() && preset.biome >= 0) {
+        if (legacy && preset.biome < int(std::size(SuperflatLegacyNames)) && SuperflatLegacyNames[preset.biome]) {
+            biome = QString::fromUtf16(SuperflatLegacyNames[preset.biome]);
+        } else if (!legacy && preset.biome < int(std::size(SuperflatModernIds)) && SuperflatModernIds[preset.biome]) {
+            biome = QString::fromUtf16(SuperflatModernIds[preset.biome]);
+        }
+    }
+    if (biome.isNull()) { biome = QStringLiteral("minecraft:plains"); }
+    Tag::List layers;
+    for (const auto &[block, thickness] : preset.layers) {
+        auto height = integer(thickness);
+        if (legacy) { height = Tag{.type = Type::Short, .number = qint16(thickness)}; }
+        auto layer = compound({{"block", string(block)}, {"height", height}});
+        layer.keyOrder = copyOrder({"block", "height"});
+        layers.push_back(std::move(layer));
+    }
+    if (legacy) {
+        // toMap into a HashMap, then CompoundTag's copy: the order of a map read back.
+        Tag structures = compound({});
+        QStringList names;
+        for (const auto &[name, attributes] : preset.structures) {
+            Tag values = compound({});
+            QStringList keys;
+            for (const auto &[key, value] : attributes) { values.fields[key] = string(value); keys.push_back(key); }
+            values.keyOrder = javaRereadOrder(keys);
+            structures.fields[name] = std::move(values);
+            names.push_back(name);
+        }
+        structures.keyOrder = javaRereadOrder(names);
+        auto root = compound({{"biome", string(biome)}, {"layers", list(Type::Compound, std::move(layers))}, {"structures", std::move(structures)}});
+        root.keyOrder = copyOrder({"biome", "layers", "structures"});
+        return root;
+    }
+    auto structures = compound({{"stronghold", compound({})}, {"structures", compound({})}});
+    structures.keyOrder = copyOrder({"stronghold", "structures"});
+    auto root = compound({{"biome", string(biome)}, {"features", byte(preset.features)}, {"lakes", byte(preset.lakes)},
+                          {"layers", list(Type::Compound, std::move(layers))}, {"structures", std::move(structures)}});
+    root.keyOrder = copyOrder({"biome", "features", "lakes", "layers", "structures"});
+    return root;
+}
+
+// Java115Level and Java116Level cannot export Buffet or Customized worlds, nor a custom generator from 1.16.
+void requireExportableGenerator(const ExportSettings &settings) {
+    using Generator = WorldOptions::Generator;
+    if (settings.generator == Generator::Buffet || settings.generator == Generator::Customized) {
+        throw std::runtime_error("WorldPainter cannot export a world with the Buffet or Customized Minecraft generator.");
+    }
+    if (settings.generator == Generator::Custom && !usesOldBuildHeight(settings.edition) &&
+        (settings.edition == Edition::Java117 || nbt::read(settings.customGeneratorSettings).type != Type::Compound)) {
+        throw std::runtime_error("This Minecraft version needs the custom generator's settings as an NBT compound.");
+    }
+}
+
+Tag generationDimensions(qint64 seed, Edition edition, const Project &project, WorldOptions::Generator overworldGenerator = {},
+                         const ExportSettings *custom = nullptr) {
     const bool legacy = edition == Edition::Java117;
     using Generator = WorldOptions::Generator;
-    const auto dimension = [seed, edition, legacy, &project, overworldGenerator](DimensionKey key, const char *name, const char *preset) {
+    const auto dimension = [seed, edition, legacy, &project, overworldGenerator, custom](DimensionKey key, const char *name, const char *preset) {
         const auto it = project.dimensions.constFind(key);
         if (it != project.dimensions.cend() && it->edges.endless()) {
             return ordered({{"generator", ordered({{"settings", flatGeneratorOptions(endlessBorder(*it, key, edition), edition)},
                                                     {"type", string(id("flat"))}})}, {"type", string(id(name))}});
+        }
+        if (key == Overworld && custom && overworldGenerator == Generator::Flat) {
+            return ordered({{"generator", ordered({{"settings", superflatOptions(custom->superflat, edition)},
+                                                    {"type", string(id("flat"))}})}, {"type", string(id(name))}});
+        }
+        if (key == Overworld && custom && overworldGenerator == Generator::Custom) {
+            // The settings tag sits where the generator goes, written under its own name.
+            const auto key = custom->customGeneratorSettingsName.isNull() ? QStringLiteral("generator") : custom->customGeneratorSettingsName;
+            auto tag = compound({{key, nbt::read(custom->customGeneratorSettings)}, {"type", string(id(name))}});
+            tag.keyOrder = {key, "type"};
+            return tag;
         }
         auto biomeSource = preset == std::string_view("end")
             ? ordered({{"seed", longInt(seed)}, {"type", string(id("the_end"))}})
@@ -5012,12 +5133,29 @@ QByteArray legacyLevelData(const World &world, const ExportSettings &settings, i
     const auto player = ordered({{"SpawnY", spawnY}, {"SpawnZ", spawnZ}, {"Pos", list(Type::Double,
         {decimal(world.spawn.x() + 0.5), decimal(spawnHeight), decimal(world.spawn.y() + 0.5)})}, {"SpawnX", spawnX}, {"SpawnForced", byte(1)}});
     const auto writeEarlyLevel = [&](Tag data, const char *flat, const char *anchor) {
+        using Generator = WorldOptions::Generator;
+        std::optional<Tag> options;
         if (world.edges.endless()) {
             data.fields["generatorName"] = string(flat);
-            data.fields["generatorOptions"] = flatGeneratorOptions(endlessBorder(world, Overworld, settings.edition), settings.edition);
+            options = flatGeneratorOptions(endlessBorder(world, Overworld, settings.edition), settings.edition);
+        } else if (settings.generator == Generator::Flat) {
+            data.fields["generatorName"] = string(flat);
+            options = superflatOptions(settings.superflat, settings.edition);
+        } else if (settings.generator == Generator::Custom) {
+            // CustomGenerator: its name, and its settings as the generator options when it has them.
+            data.fields["generatorName"] = string(settings.customGeneratorName);
+            if (!settings.customGeneratorSettings.isEmpty()) { options = nbt::read(settings.customGeneratorSettings); }
+        }
+        if (world.edges.endless() || settings.generator == Generator::Flat || settings.generator == Generator::Custom) {
             data.fields.erase("generatorVersion");
             data.keyOrder.removeAll("generatorVersion");
-            data.keyOrder.insert(data.keyOrder.indexOf(QLatin1String(anchor)), "generatorOptions");
+        }
+        if (options) {
+            // A custom generator's settings tag keeps its own name in the file.
+            const auto key = settings.generator == Generator::Custom && !world.edges.endless() && !settings.customGeneratorSettingsName.isNull()
+                ? settings.customGeneratorSettingsName : QStringLiteral("generatorOptions");
+            data.fields[key] = std::move(*options);
+            data.keyOrder.insert(data.keyOrder.indexOf(QLatin1String(anchor)), key);
         }
         return zip(write(compound({{"Data", withOptions(settings, std::move(data))}})), true);
     };
@@ -5037,7 +5175,7 @@ QByteArray legacyLevelData(const World &world, const ExportSettings &settings, i
             {"version", integer(19133)}, {"BorderSafeZone", decimal(5)}, {"BorderWarningBlocks", decimal(5)},
             {"BorderDamagePerBlock", decimal(0.2f)}, {"BorderWarningTime", decimal(15)}, {"LastPlayed", longInt(now)},
             {"WorldGenSettings", ordered({{"seed", longInt(world.seed)}, {"generate_features", byte(settings.structures)},
-                {"dimensions", generationDimensions(world.seed, settings.edition, project, settings.generator)}})},
+                {"dimensions", generationDimensions(world.seed, settings.edition, project, settings.generator, &settings)}})},
             {"BorderSizeLerpTarget", decimal(60000000)}, {"Version", versionTag}, {"LevelName", string(world.name)},
             {"BorderSize", decimal(60000000)}, {"DataVersion", version}, {"allowCommands", byte(settings.allowCommands)},
             {"SpawnDimension", string(id("overworld"))}}))}})), true);
@@ -5054,11 +5192,12 @@ QByteArray legacyLevelData(const World &world, const ExportSettings &settings, i
 
 QByteArray generationData(const World &world, const ExportSettings &settings, const Project &project) {
     return zip(write(ordered({{"data", ordered({{"generate_structures", byte(settings.structures)},
-        {"seed", longInt(world.seed)}, {"dimensions", generationDimensions(world.seed, settings.edition, project, settings.generator)}})},
+        {"seed", longInt(world.seed)}, {"dimensions", generationDimensions(world.seed, settings.edition, project, settings.generator, &settings)}})},
         {"DataVersion", integer(DataVersion261)}})), true);
 }
 
 QByteArray levelData(const World &world, const ExportSettings &settings, qint64 now, const Project &project) {
+    requireExportableGenerator(settings);
     const auto &spawn = world.at(world.spawn);
     const bool oldHeight = usesOldBuildHeight(settings.edition);
     const int spawnHeight = std::clamp(std::max(int(std::lround(spawn.height)), int(spawn.water)) + 1,
@@ -5090,7 +5229,7 @@ QByteArray levelData(const World &world, const ExportSettings &settings, qint64 
             {"GameType", integer(int(settings.mode))}, {"BorderCenterX", decimal(0)}, {"BorderWarningBlocks", decimal(5)},
             {"BorderDamagePerBlock", decimal(0.2f)},
             {"WorldGenSettings", ordered({{"seed", longInt(world.seed)}, {"generate_features", byte(settings.structures)},
-                {"dimensions", generationDimensions(world.seed, settings.edition, project, settings.generator)}})},
+                {"dimensions", generationDimensions(world.seed, settings.edition, project, settings.generator, &settings)}})},
             {"BorderSizeLerpTarget", decimal(60000000)},
             {"Version", ordered({{"Snapshot", byte(0)}, {"Id", version}, {"Name", string("WorldPainter")}})},
             {"allowCommands", byte(settings.allowCommands)}, {"SpawnDimension", string(id("overworld"))},
@@ -5112,7 +5251,7 @@ QByteArray levelData(const World &world, const ExportSettings &settings, qint64 
     nether.fields["type"] = string(id("the_nether"));
     auto end = compound({{"type", string(id("the_end"))}, {"generator", compound({{"type", string(id("noise"))},
         {"settings", string(id("end"))}, {"biome_source", compound({{"type", string(id("the_end"))}})}})}});
-    const auto generated = generationDimensions(world.seed, settings.edition, project, settings.generator);
+    const auto generated = generationDimensions(world.seed, settings.edition, project, settings.generator, &settings);
     for (const auto &[name, dimension] : {std::pair{"overworld", &overworld}, std::pair{"the_nether", &nether}, std::pair{"the_end", &end}}) {
         const auto &flat = generated.get(id(name));
         if (flat.get("generator").get("type").text == "minecraft:flat") { *dimension = flat; }
@@ -6211,6 +6350,13 @@ static void exportDimension(const World &world, const World *ceiling, const QMap
     JavaPointMap<std::vector<ObjectPlacementFixup>> pendingFixups;
     const int fixupMinHeight = key == Overworld && !usesOldBuildHeight(settings.edition) ? MinY : 0;
     const int fixupMaxHeight = (key == Overworld || usesOldBuildHeight(settings.edition) ? lastBuildHeight(settings.edition) : 255) + 1;
+    // MC118AnvilChunk entities go into region files of their own, next to the region directory.
+    const QString entityDirectory = QFileInfo(regionDirectory).path() == u"." ? QStringLiteral("entities")
+                                                                           : QFileInfo(regionDirectory).path() + QStringLiteral("/entities");
+    const auto entityRegionFile = [&](int chunkX, int chunkZ) {
+        require(output.mkpath(entityDirectory), "Could not create the entities directory.");
+        return output.filePath(QStringLiteral("%1/r.%2.%3.mca").arg(entityDirectory).arg(floorDiv(chunkX, RegionSize)).arg(floorDiv(chunkZ, RegionSize)));
+    };
     const auto regionFile = [&](int chunkX, int chunkZ) {
         const auto extension = settings.edition == Edition::McRegion ? "mcr" : "mca";
         return output.filePath(QStringLiteral("%1/r.%2.%3.%4").arg(regionDirectory).arg(floorDiv(chunkX, RegionSize))
@@ -6229,6 +6375,13 @@ static void exportDimension(const World &world, const World *ceiling, const QMap
             auto &file = files[regionFile(position.x(), position.y())];
             if (!file) { file = std::make_unique<JavaRegionFile>(regionFile(position.x(), position.y())); }
             file->write(position.x(), position.y(), data, quint32(now / 1000));
+            if (const auto entityData = entityChunkData(chunk, position.x(), position.y(), settings); !entityData.isEmpty()) {
+                const auto path = entityRegionFile(position.x(), position.y());
+                auto &entityFile = files[path];
+                if (!entityFile) { entityFile = std::make_unique<JavaRegionFile>(path); }
+                entityFile->write(position.x(), position.y(), entityData, quint32(now / 1000));
+            }
+            chunk.diskEntities = chunk.entities.size();
         });
         JavaRandom fixupFrostRandom(now);
         std::optional<FixupBlockProperties> fixupProperties;
@@ -6394,12 +6547,19 @@ static void exportDimension(const World &world, const World *ceiling, const QMap
         const auto extension = settings.edition == Edition::McRegion ? "mcr" : "mca";
         RegionWriter region(output.filePath(QStringLiteral("%1/r.%2.%3.%4").arg(regionDirectory).arg(job.rx).arg(job.rz).arg(extension)),
                             now / 1000);
+        std::optional<RegionWriter> entityRegion;
         for (std::size_t index = 0; index < job.writeOrder.size(); ++index) {
             const auto [x, z] = job.writeOrder[index];
             report(progress, 99 * done / count);
             auto &center = job.cache.at({x, z});
             const auto &data = job.bytes[index];
             region.add(x, z, data);
+            if (!data.isEmpty() && !center.entities.empty()) {
+                if (const auto entityData = entityChunkData(center, x, z, settings); !entityData.isEmpty()) {
+                    if (!entityRegion) { entityRegion.emplace(entityRegionFile(x, z), now / 1000); }
+                    entityRegion->add(x, z, entityData);
+                }
+            }
             if (objectFixups && !data.isEmpty()) {
                 written.insert({x, z});
                 const int localX = x - job.rx * RegionSize, localZ = z - job.rz * RegionSize;
@@ -6435,12 +6595,14 @@ static void exportDimension(const World &world, const World *ceiling, const QMap
                         }
                     }
                     center.diskBlockEntities = center.blockEntities.size();
+                    center.diskEntities = center.entities.size();
                     retained[{x, z}] = center;
                 }
             }
             ++done;
         }
         region.finish();
+        if (entityRegion) { entityRegion->finish(); }
         phase("fixups");
         if (objectFixups) {
             if (!job.fixups.empty()) { pendingFixups[QPoint(job.rx, job.rz)] = std::move(job.fixups); }
@@ -6710,6 +6872,11 @@ ExportSettings exportSettingsFor(const WorldOptions &options) {
     settings.starterChest = options.starterChest;
     settings.border = options.border;
     settings.generator = options.generator;
+    settings.superflat = options.superflat;
+    settings.customGeneratorName = options.customName;
+    settings.customGeneratorSettings = options.customSettings;
+    settings.customGeneratorSettingsName = options.customSettingsName;
+    settings.dataPacks = options.dataPacks;
     return settings;
 }
 
@@ -6779,6 +6946,7 @@ void exportAnvil(const Project &project, const QString &destination, const Expor
     require(world.contains(world.spawn), "Place the spawn point on an existing terrain column before exporting.");
     require(!hasLayer(world.at(world.spawn), Layer::Void), "Place the spawn point outside the void before exporting.");
     if (settings.objectSeed) { seedBo3Random(*settings.objectSeed); }
+    seedEntityUuids(settings.entityUuidSeed);
     const QFileInfo target(destination);
     auto parent = target.dir();
     require(parent.exists() && !target.exists(), "Choose a new world folder inside an existing directory.");
@@ -6855,6 +7023,15 @@ void exportAnvil(const Project &project, const QString &destination, const Expor
         ++completed;
     }
     writeFile(output.filePath("level.dat"), levelData(levelWorld ? *levelWorld : world, settings, now, project));
+    // JavaWorldExporter.copyDataPacks: readable files go into datapacks/; missing ones are skipped.
+    for (const auto &pack : settings.dataPacks) {
+        const QFileInfo info(pack);
+        if (!info.isFile() || !info.isReadable()) { continue; }
+        QDir(output.path()).mkpath("datapacks");
+        const auto target = output.filePath("datapacks/" + info.fileName());
+        QFile::remove(target);
+        require(QFile::copy(pack, target), QStringLiteral("Could not copy the data pack %1.").arg(info.fileName()));
+    }
     if (separated) {
         require(output.mkpath("data/minecraft"), "Could not create the Minecraft data directory.");
         writeFile(output.filePath(WorldGenPath), generationData(world, settings, project));

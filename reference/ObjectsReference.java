@@ -10,8 +10,12 @@ import java.util.List;
 import java.util.Map;
 import java.util.zip.GZIPOutputStream;
 import org.jnbt.ByteArrayTag;
-import org.jnbt.CompoundTag;
+import org.jnbt.ByteTag;
+import org.jnbt.DoubleTag;
+import org.jnbt.FloatTag;
 import org.jnbt.IntArrayTag;
+import org.jnbt.LongTag;
+import org.jnbt.CompoundTag;
 import org.jnbt.IntTag;
 import org.jnbt.ListTag;
 import org.jnbt.NBTOutputStream;
@@ -144,8 +148,78 @@ public final class ObjectsReference {
         Files.writeString(path, text.toString());
     }
 
+    private static ListTag<DoubleTag> doubles(String name, double... values) {
+        final List<DoubleTag> list = new ArrayList<>();
+        for (double value : values) { list.add(new DoubleTag("", value)); }
+        return new ListTag<>(name, DoubleTag.class, list);
+    }
+
+    private static ListTag<FloatTag> floats(String name, float... values) {
+        final List<FloatTag> list = new ArrayList<>();
+        for (float value : values) { list.add(new FloatTag("", value)); }
+        return new ListTag<>(name, FloatTag.class, list);
+    }
+
+    // MCEdit schematic with entities: an armour stand, an item frame and a painting; their Pos is the relative position.
+    private static void menagerie(Path path) throws Exception {
+        final int width = 4, length = 3, height = 3;
+        final byte[] blocks = new byte[width * length * height], data = new byte[blocks.length];
+        for (int z = 0; z < length; z++) {
+            for (int x = 0; x < width; x++) { blocks[x + width * z] = 98; }
+        }
+        blocks[0 + width * 1 + width * length] = 4;
+        blocks[0 + width * 1 + width * length * 2] = 4;
+        final List<CompoundTag> entities = new ArrayList<>();
+        entities.add(compound("", new StringTag("id", "ArmorStand"), doubles("Pos", 1.5, 1.0, 1.5), floats("Rotation", 45.0f, 0.0f),
+                doubles("Motion", 0.25, 0.0, -0.5), new ShortTag("Fire", (short) -1), new ShortTag("Air", (short) 300),
+                new ByteTag("OnGround", (byte) 1), new ByteTag("Invisible", (byte) 0), new LongTag("UUIDMost", 11L),
+                new LongTag("UUIDLeast", 12L), new IntArrayTag("UUID", new int[] {1, 2, 3, 4})));
+        entities.add(compound("", new StringTag("id", "ItemFrame"), doubles("Pos", 1.03125, 1.5, 0.5), new IntTag("TileX", 1),
+                new IntTag("TileY", 1), new IntTag("TileZ", 0), new ByteTag("Facing", (byte) 2), floats("Rotation", 180.0f, 0.0f),
+                compound("Item", new StringTag("id", "minecraft:apple"), new ByteTag("Count", (byte) 1), new ShortTag("Damage", (short) 0))));
+        entities.add(compound("", new StringTag("id", "Painting"), doubles("Pos", 3.0625, 1.5, 1.5), new IntTag("TileX", 3),
+                new IntTag("TileY", 1), new IntTag("TileZ", 1), new ByteTag("Facing", (byte) 5), new ByteTag("facing", (byte) 1),
+                new StringTag("Motive", "Kebab"), floats("Rotation", 270.0f, 0.0f)));
+        writeNbt(path, compound("Schematic", new ShortTag("Width", (short) width), new ShortTag("Length", (short) length),
+                new ShortTag("Height", (short) height), new StringTag("Materials", "Alpha"), new ByteArrayTag("Blocks", blocks),
+                new ByteArrayTag("Data", data), new ListTag<>("Entities", CompoundTag.class, entities),
+                new ListTag<>("TileEntities", CompoundTag.class, new ArrayList<>())), true);
+    }
+
+    // Minecraft structure with entities: entries with pos, blockPos and nbt.
+    private static void camp(Path path) throws Exception {
+        final List<CompoundTag> palette = List.of(state("minecraft:spruce_planks"), state("minecraft:campfire", "facing", "north",
+                "lit", "true", "signal_fire", "false", "waterlogged", "false"));
+        final List<CompoundTag> blocks = new ArrayList<>();
+        for (int x = 0; x < 3; x++) {
+            for (int z = 0; z < 3; z++) { blocks.add(block(x, 0, z, 0)); }
+        }
+        blocks.add(block(1, 1, 1, 1));
+        final List<CompoundTag> entities = new ArrayList<>();
+        entities.add(compound("", doubles("pos", 0.5, 1.0, 2.5), new ListTag<>("blockPos", IntTag.class,
+                new ArrayList<>(List.of(new IntTag("", 0), new IntTag("", 1), new IntTag("", 2)))),
+                compound("nbt", new StringTag("id", "minecraft:armor_stand"), doubles("Pos", 10.5, 64.0, 12.5),
+                        floats("Rotation", 90.0f, 0.0f), doubles("Motion", 0.0, 0.0, 0.0), new ByteTag("NoGravity", (byte) 1),
+                        new IntArrayTag("UUID", new int[] {5, 6, 7, 8}))));
+        entities.add(compound("", doubles("pos", 2.96875, 1.5, 0.5), new ListTag<>("blockPos", IntTag.class,
+                new ArrayList<>(List.of(new IntTag("", 2), new IntTag("", 1), new IntTag("", 0)))),
+                compound("nbt", new StringTag("id", "minecraft:item_frame"), doubles("Pos", 12.96875, 65.5, 10.5),
+                        new IntTag("TileX", 12), new IntTag("TileY", 65), new IntTag("TileZ", 10), new ByteTag("Facing", (byte) 4),
+                        floats("Rotation", 90.0f, 0.0f),
+                        compound("Item", new StringTag("id", "minecraft:compass"), new ByteTag("Count", (byte) 1)))));
+        final List<IntTag> size = List.of(new IntTag("", 3), new IntTag("", 2), new IntTag("", 3));
+        writeNbt(path, compound("", new IntTag("DataVersion", 3700), new ListTag<>("size", IntTag.class, new ArrayList<>(size)),
+                new ListTag<>("palette", CompoundTag.class, new ArrayList<>(palette)), new ListTag<>("blocks", CompoundTag.class, blocks),
+                new ListTag<>("entities", CompoundTag.class, entities)), true);
+    }
+
     public static void main(String[] args) throws Exception {
         final Path folder = Files.createDirectories(Path.of(args[0]));
+        if (args.length > 1 && args[1].equals("entities")) {
+            menagerie(folder.resolve("menagerie.schematic"));
+            camp(folder.resolve("camp.nbt"));
+            return;
+        }
         schematic(folder.resolve("tower.schematic"));
         schem(folder.resolve("porch.schem"));
         structure(folder.resolve("ruin.nbt"));
