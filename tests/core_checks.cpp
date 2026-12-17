@@ -1042,6 +1042,23 @@ int main(int argc, char **argv) {
                     "Custom annotation layers do not change the export");
             return 0;
         }
+        if (arguments.size() == 7 && arguments[1] == "--transform") {
+            // --transform <project.world> <out.world> <degrees> <dx> <dy>: rotate and shift, then save a Java copy.
+            using namespace wp;
+            const auto imported = readLegacyWorld(arguments[2]);
+            Document document;
+            document.replace(imported.project());
+            const auto before = document.world();
+            document.transformWorld(arguments[4].toInt(), QPoint(arguments[5].toInt(), arguments[6].toInt()));
+            const auto after = document.world();
+            document.history().undo();
+            require(document.world().cells == before.cells && document.world().bounds == before.bounds, "Undo restores the untransformed dimension");
+            document.history().redo();
+            require(document.world().cells == after.cells, "Redo transforms the dimension again");
+            writeLegacyCopy(imported.sourceBytes, document.project(), arguments[3]);
+            std::cout << "spawn " << after.spawn.x() << ',' << after.spawn.y() << '\n';
+            return 0;
+        }
         if (arguments.size() == 3 && arguments[1] == "--tree-settings") {
             // --tree-settings <folder>: tree layer paint and settings through native, new Java and edited Java projects.
             using namespace wp;

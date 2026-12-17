@@ -1285,6 +1285,83 @@ QRect Document::applyCombinedLayer(const QString &id, std::optional<qint64> seed
     return area;
 }
 
+// CoordinateTransform.ROTATE_CLOCKWISE_* and Translation for one column.
+static QPoint transformColumn(QPoint point, int degrees, QPoint shift) {
+    QPoint result = point;
+    switch (degrees) {
+        case 90: result = QPoint(-point.y() - 1, point.x()); break;
+        case 180: result = QPoint(-point.x() - 1, -point.y() - 1); break;
+        case 270: result = QPoint(point.y(), -point.x() - 1); break;
+        default: break;
+    }
+    return result + shift;
+}
+
+World transformedWorld(const World &world, int degrees, QPoint shift) {
+    require(degrees == 0 || degrees == 90 || degrees == 180 || degrees == 270, "Rotate by 90, 180 or 270 degrees.");
+    QRect bounds;
+    for (const auto corner : {world.bounds.topLeft(), world.bounds.bottomRight()}) { bounds |= QRect(transformColumn(corner, degrees, shift), QSize(1, 1)); }
+    validateBounds(bounds);
+    auto next = world;
+    next.bounds = bounds;
+    next.spawn = transformColumn(world.spawn, degrees, shift);
+    const auto count = world.cells.size();
+    std::vector<qsizetype> target(count);
+    for (int z = world.bounds.top(); z <= world.bounds.bottom(); ++z) {
+        for (int x = world.bounds.left(); x <= world.bounds.right(); ++x) {
+            target[world.index({x, z})] = next.index(transformColumn({x, z}, degrees, shift));
+        }
+    }
+    for (qsizetype i = 0; i < count; ++i) { next.cells[target[i]] = world.cells[i]; }
+    const auto bits = [&](const QBitArray &source) {
+        if (source.isEmpty()) { return source; }
+        QBitArray result(source.size());
+        for (qsizetype i = 0; i < count; ++i) { if (source.testBit(i)) { result.setBit(target[i]); } }
+        return result;
+    };
+    const auto nibbles = [&](const QByteArray &source) {
+        if (source.isEmpty()) { return source; }
+        QByteArray result(source.size(), '\0');
+        for (qsizetype i = 0; i < count; ++i) {
+            const quint8 value = (quint8(source[i / 2]) >> (i % 2 * 4)) & 15;
+            if (value) { result[target[i] / 2] = char(quint8(result[target[i] / 2]) | (value << (target[i] % 2 * 4))); }
+        }
+        return result;
+    };
+    for (auto &layer : next.groundCover) { layer.painted = bits(layer.painted); }
+    for (auto &layer : next.plantLayers) { layer.painted = bits(layer.painted); }
+    for (auto &layer : next.undergroundPockets) { layer.painted = nibbles(layer.painted); }
+    for (auto &layer : next.objectLayers) { layer.painted = nibbles(layer.painted); }
+    for (auto &layer : next.combinedLayers) {
+        QHash<QPoint, QByteArray> tiles;
+        for (auto it = layer.tiles.cbegin(); it != layer.tiles.cend(); ++it) {
+            for (int i = 0; i < 128 * 128; ++i) {
+                const quint8 value = (quint8(it.value()[i / 2]) >> (i % 2 * 4)) & 15;
+                if (!value) { continue; }
+                const auto point = transformColumn(it.key() + QPoint(i % 128, i / 128), degrees, shift);
+                const QPoint origin(point.x() & ~127, point.y() & ~127);
+                auto &paint = tiles[origin];
+                if (paint.isEmpty()) { paint = QByteArray(128 * 128 / 2, '\0'); }
+                const int offset = (point.y() - origin.y()) * 128 + (point.x() - origin.x());
+                paint[offset / 2] = char(quint8(paint[offset / 2]) | (value << (offset % 2 * 4)));
+            }
+        }
+        layer.tiles = std::move(tiles);
+    }
+    // The tiles are added back in a new order.
+    next.combinedTileOrder.clear();
+    for (auto &overlay : next.overlays) { overlay.origin = transformColumn(overlay.origin, degrees, shift); }
+    return next;
+}
+
+void Document::transformWorld(int degrees, QPoint shift) {
+    endStroke();
+    shift = QPoint(int(std::floor(shift.x() / 128.0)) * 128, int(std::floor(shift.y() / 128.0)) * 128);
+    if (degrees == 0 && shift.isNull()) { return; }
+    history_.push(new ResizeCommand(*this, transformedWorld(world_, degrees, shift),
+                                    degrees ? QStringLiteral("Rotate dimension") : QStringLiteral("Shift dimension")));
+}
+
 void Document::setTreeLayerSettings(Layer layer, std::optional<TreeLayerSettings> settings) {
     endStroke();
     const int index = treeLayerIndex(layer);

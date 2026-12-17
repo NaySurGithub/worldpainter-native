@@ -760,6 +760,21 @@ public final class ProjectReference {
                             + Integer.toHexString(colour.getInt(layer)) + " export=" + ((org.pepsoft.worldpainter.layers.CustomLayer) layer).isExport() + " painted=" + painted);
                 }
             }
+            case "transform" -> {
+                // Rotates the surface clockwise by args[3] degrees, then shifts it by args[4], args[5] blocks.
+                final var world = load(args[1]);
+                final var anchor = Dimension.Anchor.NORMAL_DETAIL;
+                final int degrees = Integer.parseInt(args[3]);
+                if (degrees != 0) {
+                    world.transform(anchor, degrees == 90 ? org.pepsoft.worldpainter.CoordinateTransform.ROTATE_CLOCKWISE_90_DEGREES
+                            : degrees == 180 ? org.pepsoft.worldpainter.CoordinateTransform.ROTATE_180_DEGREES
+                            : org.pepsoft.worldpainter.CoordinateTransform.ROTATE_CLOCKWISE_270_DEGREES, null);
+                }
+                final int dx = Integer.parseInt(args[4]), dy = Integer.parseInt(args[5]);
+                if (dx != 0 || dy != 0) { world.transform(anchor, new org.pepsoft.worldpainter.Translation(dx, dy), null); }
+                System.out.println("spawn " + world.getSpawnPoint().x + "," + world.getSpawnPoint().y);
+                write(args[2], world, null);
+            }
             case "check-tree-settings" -> {
                 // Prints the tree layer settings and the paint at the given columns, as Java reads them.
                 final var surface = load(args[1]).getDimension(Dimension.Anchor.NORMAL_DETAIL);

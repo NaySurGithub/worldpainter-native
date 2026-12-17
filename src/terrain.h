@@ -635,6 +635,9 @@ public:
     void setCombinedLayer(QString id, std::optional<CombinedLayer> settings);
     QRect applyCombinedLayer(const QString &id, std::optional<qint64> seed = {});
     void setAnnotationSettings(AnnotationSettings settings);
+    // Dimension.transform for rotations and shifts: rotates the active dimension clockwise by 0, 90, 180 or 270 degrees
+    // around the origin, then moves it by whole tiles (east, south). Like WorldPainter, shifts round down to tiles.
+    void transformWorld(int degrees, QPoint shift);
     // Replaces the settings of a built-in tree layer; none restores the layer's defaults.
     void setTreeLayerSettings(Layer layer, std::optional<TreeLayerSettings> settings);
     void importGroundCoverPresets(QMap<QString, GroundCoverSettings> presets);

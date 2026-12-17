@@ -663,6 +663,8 @@ void Editor::buildMenus() {
     edit->addAction("Combined Layers…", this, &Editor::manageCombinedLayers)->setObjectName("CombinedLayersAction");
     edit->addAction("Tree layers…", this, &Editor::manageTreeLayers)->setObjectName("TreeLayersAction");
     edit->addAction("Custom annotations…", this, &Editor::manageAnnotationLayers)->setObjectName("CustomAnnotationsAction");
+    edit->addAction("Rotate dimension…", this, [this] { transformDimension(true); })->setObjectName("RotateDimensionAction");
+    edit->addAction("Shift dimension…", this, [this] { transformDimension(false); })->setObjectName("ShiftDimensionAction");
     edit->addAction("Place text…", QKeySequence(QStringLiteral("X")), this, &Editor::placeText)->setObjectName("PlaceTextAction");
     auto *exportAnnotations = edit->addAction("Export annotations as wool");
     exportAnnotations->setCheckable(true);
@@ -1282,6 +1284,42 @@ void Editor::manageUndergroundPockets() {
         }
         selectTool(Tool::Layer);
     }
+}
+
+void Editor::transformDimension(bool rotate) {
+    if (busy_) { return; }
+    QDialog dialog(this);
+    dialog.setObjectName(rotate ? "RotateDimension" : "ShiftDimension");
+    dialog.setWindowTitle(rotate ? "Rotate dimension" : "Shift dimension");
+    auto *form = new QFormLayout(&dialog);
+    auto *angle = new QComboBox;
+    angle->addItem("90° clockwise", 90);
+    angle->addItem("180°", 180);
+    angle->addItem("90° anticlockwise", 270);
+    const auto spin = [] {
+        auto *box = new QSpinBox;
+        box->setRange(-30000000, 30000000);
+        box->setSingleStep(128);
+        box->setSuffix(" blocks");
+        return box;
+    };
+    auto *east = spin(), *south = spin();
+    if (rotate) {
+        form->addRow("Rotation", angle);
+        form->addRow(new QLabel("The dimension turns around the origin. Overlay images keep their orientation."));
+    } else {
+        form->addRow("East", east);
+        form->addRow("South", south);
+        form->addRow(new QLabel("Like WorldPainter, the dimension moves in whole tiles of 128 blocks."));
+    }
+    auto *buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel);
+    connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
+    connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+    form->addRow(buttons);
+    if (dialog.exec() != QDialog::Accepted) { return; }
+    try {
+        document_.transformWorld(rotate ? angle->currentData().toInt() : 0, rotate ? QPoint() : QPoint(east->value(), south->value()));
+    } catch (const std::exception &error) { showError(QString::fromUtf8(error.what())); }
 }
 
 void Editor::manageTreeLayers() {
