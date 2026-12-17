@@ -221,6 +221,12 @@ if(BUILD_TESTING)
     add_test(NAME cavefloor_layers_export_1_12 COMMAND worldpainter_checks --tunnels-floating-export
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/cavefloor-layers-112.world" 112 "${CMAKE_CURRENT_BINARY_DIR}/cavefloor-layers-1.12"
         0a56632c3998769c8c7226186576fe5c7dc0e3b1502a0d27eef160699ce9366c)
+    add_test(NAME floating_biomes_export_1_21_11 COMMAND worldpainter_checks --tunnels-floating-export
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/floating-biomes-12111.world" 12111 "${CMAKE_CURRENT_BINARY_DIR}/floating-biomes-1.21.11"
+        49f9895a47207c72d034e060fce1078a5bb09d72bf8bd399b153bf22a1afcb09)
+    add_test(NAME floating_biomes_export_1_12 COMMAND worldpainter_checks --tunnels-floating-export
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/floating-biomes-112.world" 112 "${CMAKE_CURRENT_BINARY_DIR}/floating-biomes-1.12"
+        503c215e4a4fc6c08863f1d665d13396585a2b200775f11a36f637284f21e907)
     add_test(NAME ceiling_caves_export_1_21_11 COMMAND worldpainter_checks --tunnels-floating-export
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/ceiling-caves-12111.world" 12111 "${CMAKE_CURRENT_BINARY_DIR}/ceiling-caves-1.21.11"
         12da440e9dee56a154caeb341e2afc38d81fc26bb3f82008973c60075eb121d1)

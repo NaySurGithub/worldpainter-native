@@ -3388,6 +3388,8 @@ public:
         return world_.bounds.contains(point) && painted_.testBit(world_.index(point));
     }
     bool tileHasLayer(int tileX, int tileY) const { return tiles_.contains({tileX, tileY}); }
+    const std::set<std::pair<int, int>> &tiles() const { return tiles_; }
+    QRect range() const { return range_; }
     double height(int x, int y) const {
         const auto found = cache_.find({x >> 7, y >> 7});
         return found == cache_.end() ? 0.0 : double(found->second[(x & 127) * 128 + (y & 127)]);
@@ -3410,13 +3412,75 @@ private:
     std::map<std::pair<int, int>, std::array<float, 128 * 128>> cache_;
 };
 
+// Dimension.getEdgeHeights: for a floating layer with a fixed bottom height, the highest floor dimension height of the
+// layer's edge pixels within the wall depth (GeometryUtil.visitFilledCircle). The cache covers the tiles with the
+// layer, starts at the dimension's minimum height, and reads 0 elsewhere.
+class TunnelEdgeHeights {
+public:
+    TunnelEdgeHeights(const TunnelDistances &distances, const World &floor, float maximum, int minHeight) {
+        const int r = int(std::ceil(maximum));
+        std::set<std::pair<int, int>> circle;
+        {
+            int dx = r, dy = 0, error = 1 - dx;
+            while (dx >= dy) {
+                circle.insert({0, -dy});
+                circle.insert({0, dy});
+                for (int i = 1; i <= dx; ++i) { for (const int sx : {-i, i}) { circle.insert({sx, -dy}); circle.insert({sx, dy}); } }
+                if (dx > 0) { circle.insert({0, -dx}); circle.insert({0, dx}); }
+                for (int i = 1; i <= dy; ++i) { for (const int sx : {-i, i}) { circle.insert({sx, -dx}); circle.insert({sx, dx}); } }
+                ++dy;
+                if (error < 0) { error += 2 * dy + 1; }
+                else { --dx; error += 2 * (dy - dx + 1); }
+            }
+        }
+        for (const auto &tile : distances.tiles()) { cache_[tile].fill(float(minHeight)); }
+        std::set<std::pair<int, int>> process = distances.tiles();
+        for (const auto &[x, y] : distances.tiles()) {
+            for (const QPoint step : {QPoint(0, -1), QPoint(1, 0), QPoint(0, 1), QPoint(-1, 0)}) { process.insert({x + step.x(), y + step.y()}); }
+        }
+        range_ = distances.range();
+        for (const auto &[tileX, tileY] : process) {
+            for (int x = 0; x < 128; ++x) {
+                for (int y = 0; y < 128; ++y) {
+                    const int worldX = (tileX << 7) | x, worldY = (tileY << 7) | y;
+                    if (!distances.set(worldX, worldY) || (distances.set(worldX - 1, worldY) && distances.set(worldX, worldY - 1) &&
+                                                          distances.set(worldX + 1, worldY) && distances.set(worldX, worldY + 1))) {
+                        continue;
+                    }
+                    const QPoint edge(worldX, worldY);
+                    const float height = floor.bounds.contains(edge) ? floor.at(edge).height : float(minHeight);
+                    for (const auto &[dx, dy] : circle) { raise(worldX + dx, worldY + dy, height); }
+                }
+            }
+        }
+    }
+    double height(int x, int y) const {
+        const auto found = cache_.find({x >> 7, y >> 7});
+        return found == cache_.end() ? 0.0 : double(found->second[(x & 127) * 128 + (y & 127)]);
+    }
+private:
+    void raise(int x, int y, float value) {
+        const auto tile = std::pair{x >> 7, y >> 7};
+        if (!range_.contains(tile.first, tile.second)) { return; }
+        const auto found = cache_.find(tile);
+        if (found == cache_.end()) { return; }
+        auto &cell = found->second[(x & 127) * 128 + (y & 127)];
+        if (value > cell) { cell = value; }
+    }
+    QRect range_;
+    std::map<std::pair<int, int>, std::array<float, 128 * 128>> cache_;
+};
+
 // TunnelLayerHelper: floor and roof levels and ledges of a Custom Cave/Tunnel layer.
 class TunnelHelper {
 public:
-    TunnelHelper(const World &world, const TunnelLayer &layer, qint64 seed, const World *floor = nullptr)
+    TunnelHelper(const World &world, const TunnelLayer &layer, qint64 seed, const World *floor = nullptr, int minHeight = MinY)
         : layer_(layer), floor_(floor), distances_(world, layer.painted, float(std::max(layer.floorWallDepth, layer.roofWallDepth))) {
         if (layer.floorNoise) { floorNoise_.emplace(*layer.floorNoise, seed, 177766561LL); floorOffset_ = layer.floorNoise->range; }
         if (layer.roofNoise) { roofNoise_.emplace(*layer.roofNoise, seed, 184818453LL); roofOffset_ = layer.roofNoise->range; }
+        if (layer.floating && layer.roofMode == TunnelLayer::Mode::FixedHeight && floor) {
+            edgeHeights_.emplace(distances_, *floor, float(std::max(layer.floorWallDepth, layer.roofWallDepth)), minHeight);
+        }
     }
     const TunnelDistances &distances() const { return distances_; }
     int roofLevel(int x, int y, int terrainHeight, int minZ, int maxZ, int floorLevel) const {
@@ -3465,7 +3529,10 @@ public:
         switch (layer_.roofMode) {
             case TunnelLayer::Mode::FixedHeight:
                 if (multiplier >= 1.0) { return int(javaRound(clampDouble(minZ, layer_.roofLevel + noise, maxZ))); }
-                throw std::runtime_error("Floating dimensions with a fixed bottom height and a sloped edge are not supported yet.");
+                {
+                    const double edge = edgeHeights_ ? edgeHeights_->height(x, y) : double(layer_.floorLevel);
+                    return int(javaRound(clampDouble(minZ, edge * (1.0 - multiplier) + layer_.roofLevel * multiplier + noise * multiplier, maxZ)));
+                }
             case TunnelLayer::Mode::FixedHeightAboveFloor:
                 return int(javaRound(clampDouble(minZ, clampDouble(layer_.roofMin, floorLevel - (multiplier * layer_.roofLevel), layer_.roofMax) +
                                                           noise * multiplier, maxZ)));
@@ -3483,6 +3550,7 @@ private:
     const TunnelLayer &layer_;
     const World *floor_;
     TunnelDistances distances_;
+    std::optional<TunnelEdgeHeights> edgeHeights_;
     std::optional<NoiseHeight> floorNoise_, roofNoise_;
     int floorOffset_ = 0, roofOffset_ = 0;
 };
@@ -4297,6 +4365,31 @@ void renderFloating(RenderedChunk &chunk, int chunkX, int chunkZ, const World &o
         const auto &cell = floor.at(neighbour);
         return cell.water == height && !hasLayer(cell, Layer::Lava) && !hasLayer(cell, Layer::Frost) && javaRound(cell.height) < height;
     };
+    // FloatingLayerExporter.applyBiomes. Java passes the column's chunk coordinates where the floating dimension's
+    // world coordinates belong, so the height, top layer depth and biome come from that point near the origin.
+    const bool applyBiomes = settings.edition <= ExportSettings::Edition::Java115 && (layer.applyBiomesBelowGround || layer.applyBiomesAboveGround);
+    const auto floatingBiomes = [&](int x, int z, int bottom) {
+        const QPoint origin(x, z);
+        const bool known = floor.bounds.contains(origin) && (floor.at(origin).present || floor.at(origin).hasHiddenHeightSample);
+        const int height = known ? javaRound(floor.at(origin).height) : std::numeric_limits<int>::min();
+        const int topLayerStart = height - pattern.depth(floor, origin, height, false);
+        Biome surfaceBiome = Biome::Plains;
+        if (known) { surfaceBiome = resolvedBiome(floor, floor.at(origin), height, DimensionKey{}); }
+        const auto set = [&](int y, Biome biome) {
+            const int section = floorDiv(y, ChunkSize) - chunk.firstSection;
+            if (section < 0 || section >= int(chunk.blocks.size())) { return; }
+            setSectionBiome(chunk, section, ((y & 15) / 4) * 16 + (z / 4) * 4 + x / 4, biome);
+        };
+        if (layer.applyBiomesBelowGround) {
+            const Biome underground = floor.surfaceSettings && floor.surfaceSettings->undergroundBiome ? *floor.surfaceSettings->undergroundBiome : surfaceBiome;
+            for (int y = bottom; y < topLayerStart; ++y) { set(y, underground); }
+        }
+        const int surfaceBiomeHeight = layer.applyBiomesAboveGround ? layer.biomeHeightAboveGround : 0;
+        if (surfaceBiomeHeight > 0) {
+            const int top = int(std::min<qint64>(qint64(height) + surfaceBiomeHeight, maxHeight));
+            for (int y = topLayerStart; y < top; ++y) { set(y, surfaceBiome); }
+        }
+    };
     for (int x = 0; x < ChunkSize; ++x) {
         for (int z = 0; z < ChunkSize; ++z) {
             const QPoint point(chunkX * ChunkSize + x, chunkZ * ChunkSize + z);
@@ -4328,6 +4421,7 @@ void renderFloating(RenderedChunk &chunk, int chunkX, int chunkZ, const World &o
                     block(x, y, z) = lava ? Block::Lava : Block::Water;
                 }
             }
+            if (applyBiomes) { floatingBiomes(x, z, bottom); }
             std::optional<RealisedPlant> object;
             if (!underWater) {
                 if (SurfaceObjects::growsSugarCane(cell.terrain) && islands.objects->sugarCaneNoise(point.x(), point.y(), z) &&
@@ -5587,10 +5681,9 @@ static void exportDimension(const World &world, const World *ceiling, const QMap
                         return cell.present && (cell.cavernLevel || cell.chasmLevel || cell.caveLevel);
                     }),
                     "Ground Cover, Underground Pockets, Combined, tunnel and cave layers on a floating dimension are not supported by this exporter yet.");
-            require(!layer->applyBiomesAboveGround && !layer->applyBiomesBelowGround,
-                    "Floating dimension biomes are not supported by this exporter yet.");
             const qint64 floorSeed = floor->surfaceSettings ? floor->surfaceSettings->terrainSeed : floor->seed;
-            floatingIslands.push_back(FloatingIslands{layer, floor, std::make_unique<TunnelHelper>(world, *layer, outerSeed, floor),
+            floatingIslands.push_back(FloatingIslands{layer, floor, std::make_unique<TunnelHelper>(world, *layer, outerSeed, floor,
+                                                          key == Overworld && !usesOldBuildHeight(settings.edition) ? MinY : 0),
                                                       std::make_unique<SurfacePattern>(*floor, settings, key, catalog),
                                                       std::make_unique<SurfaceObjects>(floorSeed, nameBasedFormat), floorSeed});
             floatingIslands.back().pattern->shareStoneRandom(&stoneMixRandom);

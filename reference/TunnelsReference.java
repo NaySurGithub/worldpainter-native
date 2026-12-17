@@ -64,7 +64,8 @@ public final class TunnelsReference {
             case "ceiling-world" -> buildCeiling(args[1].equals("112"), new File(args[2]));
             case "ceiling-caves-world" -> buildCeilingCaves(args[1].equals("112"), new File(args[2]), args.length < 4 || !args[3].equals("tunnels-only"));
             case "cavefloor-world" -> buildCaveFloor(args[1].equals("112"), new File(args[2]), args.length > 3 && args[3].equals("layers"));
-            case "floating-world" -> buildFloating(args[1].equals("112"), new File(args[2]), args.length > 3 && args[3].equals("layers"));
+            case "floating-world" -> buildFloating(args[1].equals("112"), new File(args[2]), args.length > 3 && args[3].equals("layers"),
+                    args.length > 3 && args[3].equals("biomes"));
             case "roof-world" -> build(args[1].equals("112"), new File(args[2]), true, true);
             case "export" -> export(load(args[1]), new File(args[2]));
             case "preset" -> {
@@ -493,7 +494,7 @@ public final class TunnelsReference {
     }
 
     // A Floating Dimension layer: grass islands with flowers above the surface, built from their own dimension.
-    private static void buildFloating(boolean legacy, File file, boolean floorLayers) throws Exception {
+    private static void buildFloating(boolean legacy, File file, boolean floorLayers, boolean biomes) throws Exception {
         final var platform = legacy ? DefaultPlugin.JAVA_ANVIL : DefaultPlugin.JAVA_ANVIL_1_21_11;
         final int minHeight = legacy ? 0 : -64, maxHeight = legacy ? 256 : 320;
         final var factory = TileFactoryFactory.createFlatTileFactory(123L, Terrain.STONE, minHeight, maxHeight, 58, minHeight, false, false);
@@ -523,7 +524,14 @@ public final class TunnelsReference {
             layer.setRoofMode(i == 0 ? TunnelLayer.Mode.FIXED_HEIGHT_ABOVE_FLOOR : TunnelLayer.Mode.FIXED_HEIGHT);
             layer.setRoofLevel(i == 0 ? 14 : 96);
             layer.setRoofWallDepth(6);
-            layer.setBottomEdgeShape(i == 0 ? TunnelLayer.EdgeShape.ROUNDED : TunnelLayer.EdgeShape.SHEER);
+            layer.setBottomEdgeShape(i == 0 ? TunnelLayer.EdgeShape.ROUNDED : biomes ? TunnelLayer.EdgeShape.LINEAR : TunnelLayer.EdgeShape.SHEER);
+            if (biomes && i == 0) {
+                layer.setApplyBiomesAboveGround(true);
+                layer.setApplyBiomesBelowGround(true);
+                layer.setBiomeHeightAboveGround(10);
+            } else if (biomes) {
+                layer.setApplyBiomesBelowGround(true);
+            }
             if (i == 0) { layer.setRoofNoise(new NoiseSettings(17L, 4, 2, 1.0f)); }
             final int id = i;
             final long seed = surface.getSeed() + 1 + id;
@@ -550,6 +558,19 @@ public final class TunnelsReference {
             }
         }
         for (TunnelLayer layer : layers) { layer.updateFloorDimension(surface, layer.getName() + " Floor"); }
+        if (biomes) {
+            // Explicit biomes on the first island's dimension, including the chunk at the origin that Java's biome
+            // pass reads; the second keeps automatic biomes with an underground biome.
+            final var first = world.getDimension(new Dimension.Anchor(0, Dimension.Role.FLOATING_FLOOR, false, 0));
+            for (Tile area : first.getTiles()) {
+                for (int x = 0; x < 128; x++) {
+                    for (int z = 0; z < 128; z++) {
+                        area.setLayerValue(org.pepsoft.worldpainter.layers.Biome.INSTANCE, x, z, (x / 4 + z / 4) % 3 == 0 ? 4 : (x + z) % 7 == 0 ? 255 : 1);
+                    }
+                }
+            }
+            world.getDimension(new Dimension.Anchor(0, Dimension.Role.FLOATING_FLOOR, false, 1)).setUndergroundBiome(legacy ? 3 : 174);
+        }
         if (floorLayers) {
             paintFloorLayers(world.getDimension(new Dimension.Anchor(0, Dimension.Role.FLOATING_FLOOR, false, 0)), "island");
             paintFloorLayers(world.getDimension(new Dimension.Anchor(0, Dimension.Role.FLOATING_FLOOR, false, 1)), "sheer");
