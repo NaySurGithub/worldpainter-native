@@ -179,10 +179,10 @@ if(BUILD_TESTING)
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/terrains-1.21.11.world" 66)
     add_test(NAME tunnels_export_1_21_11 COMMAND worldpainter_checks --tunnels-export
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/tunnels-12111.world" 12111 "${CMAKE_CURRENT_BINARY_DIR}/tunnels-1.21.11"
-        ac3fbb478f84f23bb6c460328bf9b2e8769dde01cd0c6f6b0dd5f9ecaba4f139)
+        e71f629a501dfb3ce1f8a0adb3f53d2d3daace5b9d8d7fd4ab568f5852dc9600)
     add_test(NAME tunnels_export_1_12 COMMAND worldpainter_checks --tunnels-export
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/tunnels-112.world" 112 "${CMAKE_CURRENT_BINARY_DIR}/tunnels-1.12"
-        e349a8a437ca663149c048b79a9957bca36013cb58b2ece10c924f34ebd9005d)
+        1028547212c972aaf7a6e5750b981f9f378ca131bf0760cbc566c32539b20cc7)
     add_test(NAME plants_export_1_21_11 COMMAND worldpainter_checks --plants-export
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/plants-1.21.11.world" 12111 "${CMAKE_CURRENT_BINARY_DIR}/plants-1.21.11"
         f55880d6283dc283bf4147bfcdf30ffc609d4d517f6454e7e3c2ff2cc7979c77)

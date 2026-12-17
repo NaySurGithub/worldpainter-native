@@ -210,6 +210,21 @@ public final class TunnelsReference {
         inverted.setFillMode(TunnelLayer.FillMode.MIXED_MATERIAL);
         inverted.setFillMaterial(glass);
         inverted.setRoofMaterial(gravel);
+        final var moss = new org.pepsoft.worldpainter.layers.groundcover.GroundCoverLayer("Cave moss",
+                material("Tunnel moss", "11111111-2222-4333-8444-555555555506", legacy ? Material.MOSSY_COBBLESTONE : Material.get("minecraft:moss_block")), Color.GREEN);
+        final var clay = new org.pepsoft.worldpainter.layers.groundcover.GroundCoverLayer("Buried clay",
+                material("Tunnel clay", "11111111-2222-4333-8444-555555555507", Material.CLAY), Color.GRAY);
+        plantId.set(moss, "Reference tunnel moss");
+        plantId.set(clay, "Reference tunnel clay");
+        moss.setThickness(2);
+        moss.setNoiseSettings(new NoiseSettings(11L, 2, 1, 1.0f));
+        clay.setThickness(-2);
+        final var mossSettings = new TunnelLayer.LayerSettings(minHeight, maxHeight - 1);
+        mossSettings.setLayer(moss);
+        mossSettings.setIntensity(60);
+        final var claySettings = new TunnelLayer.LayerSettings(minHeight, 30);
+        claySettings.setLayer(clay);
+        inverted.setFloorLayers(new ArrayList<>(List.of(mossSettings, claySettings)));
 
         surface.setCustomLayers(new ArrayList<>(List.of(cave, lava, inverted)));
         for (int x = 10; x < 60; x++) {

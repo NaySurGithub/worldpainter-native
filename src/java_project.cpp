@@ -463,7 +463,9 @@ private:
             if (entries.isEmpty()) { return nullptr; }
             std::vector<const Object *> items;
             for (const auto &entry : entries) {
-                if (!entry.plants) { throw std::runtime_error("Only Plants floor layers of Custom Cave/Tunnel layers can be saved to Java projects for now."); }
+                if (!entry.plants && !entry.groundCover) {
+                    throw std::runtime_error("Only Plants and Ground Cover floor layers of Custom Cave/Tunnel layers can be saved to Java projects for now.");
+                }
                 if (!entryPrototype) { throw std::runtime_error("The Java project schema has no tunnel layer settings."); }
                 auto &item = clone(*entryPrototype);
                 item.scalars["intensity"] = entry.intensity;
@@ -471,7 +473,7 @@ private:
                 item.scalars["maxLevel"] = entry.maxLevel;
                 item.scalars["invert"] = entry.invert;
                 item.fields["variation"] = entry.variation ? &noiseSettings(*entry.variation) : nullptr;
-                item.fields["layer"] = &plantLayer(entry.id, *entry.plants);
+                item.fields["layer"] = entry.plants ? &plantLayer(entry.id, *entry.plants) : &groundCover(entry.id, *entry.groundCover, shared);
                 items.push_back(&item);
             }
             return &list(floorList, items);

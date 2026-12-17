@@ -118,12 +118,62 @@ PlantLayer readPlants(QDataStream &stream) {
     return layer;
 }
 
+void writeCover(QDataStream &stream, const GroundCoverSettings &cover) {
+    for (const auto *text : {&cover.name, &cover.palette, &cover.description}) { writeBytes(stream, text->toUtf8()); }
+    writeMaterial(stream, cover.material);
+    writeOptional(stream, cover.exportIndex);
+    writeOptional(stream, cover.paletteIndex);
+    const quint8 flags = quint8(cover.hidden) | (quint8(cover.exportLayer) << 1) | (quint8(cover.smooth) << 2) |
+        (quint8(cover.discrete) << 3) | (quint8(cover.palette.isNull()) << 4) | (quint8(cover.description.isNull()) << 5);
+    stream << qint32(cover.priority) << quint32(cover.color) << cover.opacity << flags << qint32(cover.thickness) << qint32(cover.edgeWidth)
+           << quint8(cover.edge) << quint8(cover.anchor) << qint32(cover.biome);
+    writeNoise(stream, cover.variation);
+    writeBytes(stream, cover.icon);
+    writeBytes(stream, cover.pattern);
+}
+
+GroundCoverSettings readCover(QDataStream &stream) {
+    GroundCoverSettings cover;
+    cover.name = QString::fromUtf8(readBytes(stream));
+    cover.palette = QString::fromUtf8(readBytes(stream));
+    cover.description = QString::fromUtf8(readBytes(stream));
+    const auto material = readMaterial(stream);
+    require(material.has_value(), "A Ground Cover floor layer has no material.");
+    cover.material = *material;
+    cover.exportIndex = readOptional(stream);
+    cover.paletteIndex = readOptional(stream);
+    qint32 priority, thickness, edgeWidth, biome;
+    quint32 color;
+    quint8 flags, edge, anchor;
+    stream >> priority >> color >> cover.opacity >> flags >> thickness >> edgeWidth >> edge >> anchor >> biome;
+    require(stream.status() == QDataStream::Ok && edge <= 3 && anchor <= 2, "Invalid Ground Cover floor layer.");
+    cover.priority = priority;
+    cover.color = color;
+    cover.hidden = flags & 1;
+    cover.exportLayer = flags & 2;
+    cover.smooth = flags & 4;
+    cover.discrete = flags & 8;
+    if (flags & 16) { cover.palette = QString(); }
+    if (flags & 32) { cover.description = QString(); }
+    cover.thickness = thickness;
+    cover.edgeWidth = edgeWidth;
+    cover.edge = GroundCoverSettings::Edge(edge);
+    cover.anchor = GroundCoverSettings::Anchor(anchor);
+    cover.biome = biome;
+    cover.variation = readNoise(stream);
+    cover.icon = readBytes(stream);
+    cover.pattern = readBytes(stream);
+    return cover;
+}
+
 void writeSettings(QDataStream &stream, const TunnelLayer::LayerSettings &entry) {
     writeBytes(stream, entry.id.toUtf8());
     stream << qint32(entry.intensity) << qint32(entry.minLevel) << qint32(entry.maxLevel) << quint8(entry.invert);
     writeNoise(stream, entry.variation);
     stream << quint8(entry.plants.has_value());
     if (entry.plants) { writePlants(stream, *entry.plants); }
+    stream << quint8(entry.groundCover.has_value());
+    if (entry.groundCover) { writeCover(stream, *entry.groundCover); }
 }
 
 TunnelLayer::LayerSettings readSettings(QDataStream &stream) {
@@ -139,6 +189,9 @@ TunnelLayer::LayerSettings readSettings(QDataStream &stream) {
     entry.variation = readNoise(stream);
     stream >> plants;
     if (plants) { entry.plants = readPlants(stream); }
+    quint8 cover;
+    stream >> cover;
+    if (cover) { entry.groundCover = readCover(stream); }
     return entry;
 }
 

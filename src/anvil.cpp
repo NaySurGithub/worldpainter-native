@@ -3544,12 +3544,46 @@ void carveTunnelLayer(RenderCache &chunks, const World &world, const TunnelLayer
 // AbstractTunnelLayerExporter.addFeatures without a floor dimension: the floor layers (TunnelLayer.LayerSettings), applied
 // to the column above the floor through their IncidentalLayerExporter.
 void tunnelFloorLayers(RenderCache &chunks, const World &world, const TunnelLayer &layer, QRect area, int minZ, int maxZ, qint64 seed,
-                       ObjectWorld &target, JavaRandom &plantsRandom, bool bottomless) {
+                       ObjectWorld &target, JavaRandom &plantsRandom, bool bottomless, BlockCatalog &catalog) {
     if (layer.floorLayers.isEmpty() && layer.roofLayers.isEmpty()) { return; }
     if (!layer.roofLayers.isEmpty()) { throw std::runtime_error("Roof layers of Custom Cave/Tunnel layers are not supported by this exporter yet."); }
+    std::vector<std::optional<CustomTerrainPattern>> covers;
+    std::vector<std::optional<NoiseHeight>> coverNoise;
     for (const auto &entry : layer.floorLayers) {
-        if (!entry.plants) { throw std::runtime_error("Only Plants layers are supported as Custom Cave/Tunnel floor layers by this exporter yet."); }
+        if (!entry.plants && !entry.groundCover) {
+            throw std::runtime_error("Only Plants and Ground Cover layers are supported as Custom Cave/Tunnel floor layers by this exporter yet.");
+        }
+        covers.push_back(entry.groundCover ? std::optional<CustomTerrainPattern>(std::in_place, entry.groundCover->material, catalog, seed) : std::nullopt);
+        coverNoise.push_back(entry.groundCover && entry.groundCover->variation
+            ? std::optional<NoiseHeight>(std::in_place, *entry.groundCover->variation, seed, qint64(135101785)) : std::nullopt);
     }
+    // GroundCoverLayerExporter.apply.
+    const auto applyCover = [&](int i, int x, int y, int z) {
+        const auto &cover = *layer.floorLayers[i].groundCover;
+        const auto below = blockAt(chunks, x, y, z - 1);
+        if (catalog.empty(below) || catalog.info(below).insubstantial) { return; }
+        int thickness = std::abs(cover.thickness);
+        if (coverNoise[i]) { thickness = int(thickness + coverNoise[i]->value(x, y) - cover.variation->range); }
+        if (cover.thickness > 0) {
+            for (int dz = 0; dz < thickness; ++dz) {
+                const int at = z + dz;
+                if (at > maxZ) { break; }
+                auto *existing = blockForEditing(chunks, x, y, at);
+                const Block material = covers[i]->sample({x, y}, float(at), 0, false);
+                const Block current = existing ? *existing : Block::Air;
+                if (!catalog.empty(material) && (!catalog.info(material).veryInsubstantial || catalog.empty(current) || catalog.info(current).insubstantial)) {
+                    if (existing) { *existing = material; }
+                }
+            }
+        } else {
+            for (int dz = 0; dz < thickness; ++dz) {
+                const int at = z - 1 - dz;
+                if (at < minZ) { break; }
+                auto *existing = blockForEditing(chunks, x, y, at);
+                if (existing && !catalog.empty(*existing)) { *existing = covers[i]->sample({x, y}, float(at), 0, false); }
+            }
+        }
+    };
     const TunnelHelper helper(world, layer, seed);
     std::vector<std::optional<NoiseHeight>> noise;
     for (int i = 0; i < int(layer.floorLayers.size()); ++i) {
@@ -3580,7 +3614,8 @@ void tunnelFloorLayers(RenderCache &chunks, const World &world, const TunnelLaye
                 ? int(std::clamp<qint64>(qint64(std::floor(entry.intensity + noise[i]->value(column.x, column.y, z) - noise[i]->height() / 2 + 0.5)), 0, 100))
                 : entry.intensity;
             if (intensity > 0) {
-                applyIncidentalPlant(*entry.plants, hashes[i], target, column.x, column.y, z, intensity, seed, plantsRandom, floorHeight, bottomless);
+                if (entry.groundCover) { applyCover(i, column.x, column.y, z); }
+                else { applyIncidentalPlant(*entry.plants, hashes[i], target, column.x, column.y, z, intensity, seed, plantsRandom, floorHeight, bottomless); }
             }
         }
     });
@@ -5565,7 +5600,7 @@ static void exportDimension(const World &world, const World *ceiling, const QDir
             const auto seed = world.surfaceSettings ? world.surfaceSettings->terrainSeed : world.seed;
             for (const auto *layer : tunnelLayers) {
                 tunnelFloorLayers(cache, world, *layer, area, pattern.bottomless() ? minY : minY + 1, maxY, seed, target, plantsRandom,
-                                  pattern.bottomless());
+                                  pattern.bottomless(), catalog);
             }
         }
         if (decorateTunnels) {

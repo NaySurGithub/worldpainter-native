@@ -269,6 +269,8 @@ bool isTunnelLayer(const Object &layer) {
     return layer.is("org.pepsoft.worldpainter.layers.tunnel.TunnelLayer");
 }
 
+std::optional<GroundCoverSettings> readGroundCover(const Object &layer);
+
 std::optional<TunnelLayer> readTunnelLayer(const Object &layer) {
     TunnelLayer result;
     if (const auto *name = layer.get("name")) { result.name = name->text; }
@@ -378,6 +380,9 @@ std::optional<TunnelLayer> readTunnelLayer(const Object &layer) {
         if (isPlantLayer(*component)) {
             result.plants = readPlantLayer(*component);
             if (!result.plants) { return std::nullopt; }
+        } else if (isGroundCover(*component)) {
+            result.groundCover = readGroundCover(*component);
+            if (!result.groundCover) { return std::nullopt; }
         }
         return result;
     };
