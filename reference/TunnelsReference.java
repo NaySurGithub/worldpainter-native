@@ -65,7 +65,7 @@ public final class TunnelsReference {
             case "ceiling-caves-world" -> buildCeilingCaves(args[1].equals("112"), new File(args[2]), args.length < 4 || !args[3].equals("tunnels-only"));
             case "cavefloor-world" -> buildCaveFloor(args[1].equals("112"), new File(args[2]), args.length > 3 && args[3].equals("layers"));
             case "floating-world" -> buildFloating(args[1].equals("112"), new File(args[2]), args.length > 3 && args[3].equals("layers"),
-                    args.length > 3 && args[3].equals("biomes"), args.length > 3 && args[3].equals("beyond"));
+                    args.length > 3 && args[3].equals("biomes"), args.length > 3 && args[3].equals("beyond"), args.length > 3 && args[3].equals("cover"));
             case "roof-world" -> build(args[1].equals("112"), new File(args[2]), true, true);
             case "export" -> export(load(args[1]), new File(args[2]));
             case "preset" -> {
@@ -494,7 +494,7 @@ public final class TunnelsReference {
     }
 
     // A Floating Dimension layer: grass islands with flowers above the surface, built from their own dimension.
-    private static void buildFloating(boolean legacy, File file, boolean floorLayers, boolean biomes, boolean beyond) throws Exception {
+    private static void buildFloating(boolean legacy, File file, boolean floorLayers, boolean biomes, boolean beyond, boolean cover) throws Exception {
         final var platform = legacy ? DefaultPlugin.JAVA_ANVIL : DefaultPlugin.JAVA_ANVIL_1_21_11;
         final int minHeight = legacy ? 0 : -64, maxHeight = legacy ? 256 : 320;
         final var factory = TileFactoryFactory.createFlatTileFactory(123L, Terrain.STONE, minHeight, maxHeight, 58, minHeight, false, false);
@@ -558,6 +558,10 @@ public final class TunnelsReference {
             }
         }
         for (TunnelLayer layer : layers) { layer.updateFloorDimension(surface, layer.getName() + " Floor"); }
+        if (cover) {
+            paintFloorCover(world.getDimension(new Dimension.Anchor(0, Dimension.Role.FLOATING_FLOOR, false, 0)), legacy, "island");
+            paintFloorCover(world.getDimension(new Dimension.Anchor(0, Dimension.Role.FLOATING_FLOOR, false, 1)), legacy, "sheer");
+        }
         if (beyond) {
             // A surface tile added after the floating dimension was made: Java creates the island's floor tile at export.
             final Tile third = factory.createTile(0, 1);
@@ -591,6 +595,32 @@ public final class TunnelsReference {
         try (var out = new ObjectOutputStream(new GZIPOutputStream(new FileOutputStream(file)))) {
             out.writeObject(metadata);
             out.writeObject(world);
+        }
+    }
+
+    // Ground Cover on a floor dimension: a tapered moss layer and buried clay, painted over parts of its tiles.
+    private static void paintFloorCover(Dimension floor, boolean legacy, String name) throws Exception {
+        final var plantId = Layer.class.getDeclaredField("id");
+        plantId.setAccessible(true);
+        final var moss = new org.pepsoft.worldpainter.layers.groundcover.GroundCoverLayer("Floor moss " + name,
+                material("Floor moss " + name, name.equals("island") ? "11111111-2222-4333-8444-555555555521" : "11111111-2222-4333-8444-555555555522",
+                        legacy ? Material.MOSSY_COBBLESTONE : Material.get("minecraft:moss_block")), Color.GREEN);
+        plantId.set(moss, "Reference floor moss " + name);
+        moss.setThickness(3);
+        moss.setEdgeShape(org.pepsoft.worldpainter.layers.groundcover.GroundCoverLayer.EdgeShape.ROUNDED);
+        moss.setEdgeWidth(3);
+        final var clay = new org.pepsoft.worldpainter.layers.groundcover.GroundCoverLayer("Floor clay " + name,
+                material("Floor clay " + name, name.equals("island") ? "11111111-2222-4333-8444-555555555523" : "11111111-2222-4333-8444-555555555524", Material.CLAY), Color.GRAY);
+        plantId.set(clay, "Reference floor clay " + name);
+        clay.setThickness(-2);
+        floor.setCustomLayers(new ArrayList<>(List.of(moss, clay)));
+        for (Tile tile : floor.getTiles()) {
+            for (int x = 0; x < 128; x++) {
+                for (int z = 0; z < 128; z++) {
+                    if (x >= 30 && x < 90 && z >= 20 && z < 110) { tile.setBitLayerValue(moss, x, z, true); }
+                    if ((x / 8 + z / 8) % 2 == 0) { tile.setBitLayerValue(clay, x, z, true); }
+                }
+            }
         }
     }
 

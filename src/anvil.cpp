@@ -4453,6 +4453,19 @@ void renderFloating(RenderedChunk &chunk, int chunkX, int chunkZ, const World &o
             }
         }
     }
+    // FloatingLayerExporter.render then applies the floating dimension's first pass layers (Ground Cover) to the whole
+    // chunk, measured against the floating dimension's heights.
+    if (!pattern.groundCover().empty()) {
+        const auto surfaceGround = chunk.ground;
+        const QPoint origin(chunkX * ChunkSize, chunkZ * ChunkSize);
+        for (int column = 0; column < ChunkColumns; ++column) {
+            const QPoint point = origin + QPoint(column % ChunkSize, column / ChunkSize);
+            const bool known = floor.bounds.contains(point) && (floor.at(point).present || floor.at(point).hasHiddenHeightSample);
+            chunk.ground[column] = known ? javaRound(floor.at(point).height) : std::numeric_limits<int>::min();
+        }
+        for (const auto &cover : pattern.groundCover()) { applyGroundCover(floor, chunk, cover, catalog, origin, minimumY, maxY); }
+        chunk.ground = surfaceGround;
+    }
     Q_UNUSED(outer)
 }
 
@@ -5676,12 +5689,14 @@ static void exportDimension(const World &world, const World *ceiling, const QMap
             const auto *floor = floatingFloors.value(*layer->floorDimensionId);
             // The floating dimension's second pass layers (Plants, trees, Custom Objects, Frost) run with the layer's
             // ADD_FEATURES stage; its first pass and carving layers are not exported yet.
-            require(floor->groundCover.isEmpty() && floor->tunnelLayers.isEmpty() &&
-                    floor->combinedLayers.isEmpty() && floor->undergroundPockets.isEmpty() &&
+            // WorldPainter does not support Caves, Caverns, Chasms, Resources, tunnel layers and Underground Pockets on
+            // floor dimensions (TunnelLayer.isLayerTypeSupportedForFloatingFloorDimension), and fails on Combined
+            // Layers there.
+            require(floor->tunnelLayers.isEmpty() && floor->combinedLayers.isEmpty() && floor->undergroundPockets.isEmpty() &&
                     std::none_of(floor->cells.cbegin(), floor->cells.cend(), [](const Cell &cell) {
-                        return cell.present && (cell.cavernLevel || cell.chasmLevel || cell.caveLevel);
+                        return cell.present && (cell.resourceLevel || cell.cavernLevel || cell.chasmLevel || cell.caveLevel);
                     }),
-                    "Ground Cover, Underground Pockets, Combined, tunnel and cave layers on a floating dimension are not supported by this exporter yet.");
+                    "WorldPainter does not export Resources, Underground Pockets, Combined, tunnel and cave layers on a floating dimension.");
             const qint64 floorSeed = floor->surfaceSettings ? floor->surfaceSettings->terrainSeed : floor->seed;
             floatingIslands.push_back(FloatingIslands{layer, floor, std::make_unique<TunnelHelper>(world, *layer, outerSeed, floor,
                                                           key == Overworld && !usesOldBuildHeight(settings.edition) ? MinY : 0),
