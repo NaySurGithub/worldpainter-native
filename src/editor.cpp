@@ -426,7 +426,7 @@ QWidget *Editor::buildInspector() {
         canvas_->update();
     });
     layout->addWidget(shape);
-    auto slider = [&](const QString &title, int initial, int maximum, int Brush::*field, const QString &unit) {
+    auto slider = [&](const QString &title, int initial, int minimum, int maximum, int Brush::*field, const QString &unit) {
         auto *row = new QHBoxLayout;
         row->addWidget(label(title));
         row->addStretch();
@@ -434,7 +434,7 @@ QWidget *Editor::buildInspector() {
         row->addWidget(readout);
         layout->addLayout(row);
         auto *control = new QSlider(Qt::Horizontal);
-        control->setRange(1, maximum);
+        control->setRange(minimum, maximum);
         control->setValue(initial);
         connect(control, &QSlider::valueChanged, this, [this, readout, field, unit](int value) {
             canvas_->brush().*field = value;
@@ -443,8 +443,9 @@ QWidget *Editor::buildInspector() {
         });
         layout->addWidget(control);
     };
-    slider("Radius", 24, 256, &Brush::radius, " blocks");
-    slider("Strength", 55, 100, &Brush::strength, "%");
+    // Radius 0 paints single columns with the Pencil; the other brushes use at least 1.
+    slider("Radius", 24, 0, 256, &Brush::radius, " blocks");
+    slider("Strength", 55, 1, 100, &Brush::strength, "%");
     layout->addSpacing(4);
     layout->addWidget(line());
     layout->addWidget(label("TOOL OPTIONS", "Eyebrow"));
@@ -561,6 +562,11 @@ QWidget *Editor::buildInspector() {
         canvas_->brush().maxHeight = value;
         low->setMaximum(value);
     });
+    auto *pencil = new QCheckBox("Pencil (no dithering, lines)");
+    pencil->setObjectName("PencilMode");
+    pencil->setToolTip("Paint like WorldPainter's Pencil: solid edges, radius 0 paints single columns and dragging draws straight lines");
+    connect(pencil, &QCheckBox::toggled, this, [this](bool on) { canvas_->brush().pencil = on; });
+    layout->addWidget(pencil);
     auto *dry = new QCheckBox("Dry terrain only");
     connect(dry, &QCheckBox::toggled, this, [this](bool on) { canvas_->brush().onlyLand = on; });
     layout->addWidget(dry);

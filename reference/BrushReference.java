@@ -436,5 +436,89 @@ public final class BrushReference {
                 }
             }
         }
+
+        // The Pencil (no dither, full strength, points and lines) and Spray Paint (dithered with Math.random).
+        for (int z = 0; z < 128; z++) {
+            for (int x = 0; x < 128; x++) {
+                tile.setHeight(x, z, 66);
+                tile.setTerrain(x, z, Terrain.GRASS);
+                tile.setLayerValue(Biome.INSTANCE, x, z, 255);
+                tile.setLayerValue(Annotations.INSTANCE, x, z, 0);
+                tile.setBitLayerValue(org.pepsoft.worldpainter.layers.Frost.INSTANCE, x, z, false);
+            }
+        }
+        final var mathRandom = Class.forName("java.lang.Math$RandomNumberGeneratorHolder").getDeclaredField("randomNumberGenerator");
+        mathRandom.setAccessible(true);
+        ((java.util.Random) mathRandom.get(null)).setSeed(4711L);
+        final var pencil = new DimensionPainter();
+        final var sine = SymmetricBrush.COSINE_CIRCLE.clone();
+        sine.setRadius(6);
+        sine.setLevel(0.7f);
+        final var sand = new TerrainPaint(Terrain.SANDSTONE);
+        sand.setDither(false);
+        sand.setBrush(sine);
+        pencil.setPaint(sand);
+        pencil.drawPoint(surface, -100, 20);
+        pencil.drawLine(surface, -100, 20, -80, 34);
+        final var frost = new org.pepsoft.worldpainter.painting.BitLayerPaint(org.pepsoft.worldpainter.layers.Frost.INSTANCE);
+        frost.setDither(false);
+        final var frostBrush = SymmetricBrush.LINEAR_SQUARE.clone();
+        frostBrush.setRadius(3);
+        frost.setBrush(frostBrush);
+        pencil.setPaint(frost);
+        pencil.drawLine(surface, -110, 50, -70, 57);
+        final var dot = SymmetricBrush.CONSTANT_CIRCLE.clone();
+        dot.setRadius(0);
+        final var biome = new DiscreteLayerPaint(Biome.INSTANCE, 2);
+        biome.setDither(false);
+        biome.setBrush(dot);
+        pencil.setPaint(biome);
+        pencil.drawLine(surface, -20, 5, -10, 30);
+        pencil.setPaint(sand);
+        pencil.setUndo(true);
+        pencil.drawPoint(surface, -90, 27);
+        pencil.setUndo(false);
+        final var spray = new DimensionPainter();
+        final var wide = SymmetricBrush.LINEAR_CIRCLE.clone();
+        wide.setRadius(10);
+        wide.setLevel(0.6f);
+        final var gravel = new TerrainPaint(Terrain.GRAVEL);
+        gravel.setDither(true);
+        gravel.setBrush(wide);
+        spray.setPaint(gravel);
+        spray.drawPoint(surface, -60, 90, 0.8f);
+        spray.drawPoint(surface, -55, 94, 1.0f);
+        final var sprayFrost = new org.pepsoft.worldpainter.painting.BitLayerPaint(org.pepsoft.worldpainter.layers.Frost.INSTANCE);
+        sprayFrost.setDither(true);
+        final var half = SymmetricBrush.COSINE_CIRCLE.clone();
+        half.setRadius(9);
+        half.setLevel(0.5f);
+        sprayFrost.setBrush(half);
+        spray.setPaint(sprayFrost);
+        spray.drawPoint(surface, -30, 100, 1.0f);
+        spray.drawPoint(surface, -26, 104, 0.9f);
+        spray.setUndo(true);
+        spray.drawPoint(surface, -30, 100, 0.7f);
+        spray.setUndo(false);
+        final var desert = new DiscreteLayerPaint(Biome.INSTANCE, 6);
+        desert.setDither(true);
+        desert.setBrush(wide);
+        spray.setPaint(desert);
+        spray.drawPoint(surface, -50, 110, 1.0f);
+        final var notes = new DiscreteLayerPaint(Annotations.INSTANCE, 9);
+        notes.setDither(true);
+        notes.setBrush(half);
+        spray.setPaint(notes);
+        spray.drawPoint(surface, -100, 110, 1.0f);
+        try (var out = new DataOutputStream(new BufferedOutputStream(Files.newOutputStream(directory.resolve("pencil-spray.bin"))))) {
+            for (int z = 0; z < 128; z++) {
+                for (int x = 0; x < 128; x++) {
+                    out.writeByte(tile.getTerrain(x, z).ordinal());
+                    out.writeByte(tile.getLayerValue(Biome.INSTANCE, x, z));
+                    out.writeByte(tile.getLayerValue(Annotations.INSTANCE, x, z));
+                    out.writeBoolean(tile.getBitLayerValue(org.pepsoft.worldpainter.layers.Frost.INSTANCE, x, z));
+                }
+            }
+        }
     }
 }

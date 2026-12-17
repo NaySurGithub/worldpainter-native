@@ -247,6 +247,20 @@ void McpChecks::nativeServer() {
     client.callTool("terrain_sample", pastedColumn);
     QTRY_COMPARE_WITH_TIMEOUT(result.size(), 17, 4000);
     QVERIFY(getLast().value("isError").toBool());
+    // A Pencil line of single columns: both ends and the middle get the material, the column beside it does not.
+    client.callTool("terrain_stamp", {{"x", 10}, {"z", 10}, {"toX", 30}, {"toZ", 20}, {"tool", "material"}, {"target", "Sand"},
+                                      {"pencil", true}, {"radius", 0}});
+    QTRY_COMPARE_WITH_TIMEOUT(result.size(), 18, 4000);
+    QVERIFY(getLast().value("structuredContent").toObject().value("changed").toBool());
+    const auto material = [&](int x, int z, int count) {
+        client.callTool("terrain_sample", {{"x", x}, {"z", z}});
+        [&] { QTRY_COMPARE_WITH_TIMEOUT(result.size(), count, 4000); }();
+        return getLast().value("structuredContent").toObject().value("material").toString();
+    };
+    QCOMPARE(material(10, 10, 19), QStringLiteral("Sand"));
+    QCOMPARE(material(30, 20, 20), QStringLiteral("Sand"));
+    QCOMPARE(material(20, 15, 21), QStringLiteral("Sand"));
+    QVERIFY(material(20, 18, 22) != QStringLiteral("Sand"));
     QCOMPARE(errors.size(), 0);
     client.disconnectServer();
     QTest::qWait(100);

@@ -849,7 +849,7 @@ void Document::beginStroke(const Brush &brush, QPointF point, bool inverted, flo
     if (!world_.contains(column)) { return; }
     if (brush.tool == Tool::Spawn) { setSpawn(column); return; }
     brush_ = brush;
-    brush_.radius = std::clamp(brush.radius, 1, 256);
+    brush_.radius = std::clamp(brush.radius, brush.pencil ? 0 : 1, 256);
     brush_.strength = std::clamp(brush.strength, 1, 100);
     lastStamp_ = point;
     pressure_ = std::clamp(pressure, 0.0f, 1.0f);
@@ -871,6 +871,9 @@ void Document::beginStroke(const Brush &brush, QPointF point, bool inverted, flo
                (brush_.tool == Tool::Paint || brush_.tool == Tool::Biome || brush_.tool == Tool::Layer)) {
         fillArea(column);
         endStroke();
+    } else if (brush_.pencil && discretePaint()) {
+        pencilLast_ = column;
+        paintPoint(column, 1);
     } else {
         applyStamp(point);
     }
@@ -879,6 +882,15 @@ void Document::beginStroke(const Brush &brush, QPointF point, bool inverted, flo
 void Document::moveStroke(QPointF point, float pressure) {
     if (!stroking_) { return; }
     pressure_ = std::clamp(pressure, 0.0f, 1.0f);
+    if (brush_.pencil && discretePaint()) {
+        // Pencil.tick: a neighbouring column is a point, anything further a straight line from the previous position.
+        const auto column = point.toPoint();
+        if (column == pencilLast_) { return; }
+        if (std::abs(column.x() - pencilLast_.x()) <= 1 && std::abs(column.y() - pencilLast_.y()) <= 1) { paintPoint(column, 1); }
+        else { paintLine(pencilLast_, column); }
+        pencilLast_ = column;
+        return;
+    }
     if (usesTimedBrush(brush_.tool)) { lastStamp_ = point; return; }
     const QPointF delta = point - lastStamp_;
     const double length = std::hypot(delta.x(), delta.y());
@@ -2105,7 +2117,98 @@ void Document::raisePyramid(QPoint center, bool rotated) {
     }
 }
 
+bool Document::discretePaint() const {
+    if (brush_.tool == Tool::Paint || brush_.tool == Tool::Biome) { return true; }
+    if (brush_.tool != Tool::Layer || !brush_.undergroundPockets.isEmpty() || !brush_.combinedLayer.isEmpty()) { return false; }
+    if (!brush_.groundCover.isEmpty()) { return true; }
+    return !intensityField(brush_.layer) && brush_.layer != Layer::ReadOnly;
+}
+
+void Document::paintPoint(QPoint center, float dynamicLevel) {
+    QRect dirty;
+    // TerrainPaint.removePixel applies the dimension's theme, like a themed fill.
+    TerrainTheme theme;
+    bool themeReady = false;
+    const auto paintColumn = [&](QPoint column) {
+        if (!world_.contains(column)) { return; }
+        auto next = world_.at(column);
+        if (brush_.tool == Tool::Paint && inverted_) {
+            if (!std::exchange(themeReady, true)) {
+                if (!legacySource_.isEmpty()) { theme = legacyFactoryTheme(legacySource_, active_, world_); }
+                if (!theme) { theme = upstreamTheme(world_); }
+            }
+            const auto prior = next.terrain;
+            if (theme) { theme(column, next); }
+            else { next.terrain = themedTerrain(next.height, world_.seaLevel); }
+            if (next.terrain == Terrain::Count) { next.terrain = prior; }
+        } else if (brush_.tool == Tool::Biome && inverted_) {
+            next.biome = Biome::Plains;
+            next.biomeExplicit = false;
+        } else if (!brush_.groundCover.isEmpty()) {
+            changeGroundCover(brush_.groundCover, column, !inverted_, dirty);
+            return;
+        } else if (brush_.tool == Tool::Layer && brush_.layer != Layer::Annotations) {
+            const auto mask = static_cast<quint8>(brush_.layer);
+            next.layers = inverted_ ? next.layers & ~mask : next.layers | mask;
+        } else {
+            paintPixel(column, next, brush_, inverted_, dirty);
+        }
+        changeCell(column, next, dirty);
+    };
+    const int radius = brush_.radius;
+    if (radius == 0) {
+        paintColumn(center);
+    } else {
+        const float level = brush_.strength / 100.0f;
+        const bool dither = !brush_.pencil;
+        for (int y = center.y() - radius; y <= center.y() + radius; ++y) {
+            for (int x = center.x() - radius; x <= center.x() + radius; ++x) {
+                const QPoint column(x, y);
+                const float full = radialStrength(brush_.shape, x - center.x(), y - center.y(), radius);
+                bool paint;
+                if (!dither) {
+                    paint = dynamicLevel * filterStrength(column, full) > 0.75f;
+                } else {
+                    // Applying dithers with the brush level, removing with the full strength.
+                    const float strength = dynamicLevel * (inverted_ ? filterStrength(column, full) : filterStrength(column, full * level));
+                    paint = strength > 0.95f || paintRandom_.nextDouble() < strength;
+                }
+                if (paint) { paintColumn(column); }
+            }
+        }
+    }
+    if (!dirty.isEmpty()) {
+        strokeBounds_ |= dirty;
+        emit changed(dirty);
+    }
+}
+
+void Document::paintLine(QPoint from, QPoint to) {
+    int x1 = from.x(), y1 = from.y(), x2 = to.x(), y2 = to.y();
+    const int dx = std::abs(x2 - x1), dy = std::abs(y2 - y1);
+    // Math.round(float).
+    const auto round = [](float value) { return int(std::floor(value + 0.5f)); };
+    if (dx < dy) {
+        if (y2 < y1) { std::swap(x1, x2); std::swap(y1, y2); }
+        float x = x1 - 0.5f;
+        const float step = float(x2 - x1) / dy;
+        for (int y = y1; y <= y2; ++y) {
+            paintPoint({round(x), y}, 1);
+            x += step;
+        }
+    } else {
+        if (x2 < x1) { std::swap(x1, x2); std::swap(y1, y2); }
+        float y = y1 - 0.5f;
+        const float step = float(y2 - y1) / dx;
+        for (int x = x1; x <= x2; ++x) {
+            paintPoint({x, round(y)}, 1);
+            y += step;
+        }
+    }
+}
+
 void Document::applyStamp(QPointF point) {
+    if (discretePaint()) { paintPoint(point.toPoint(), pressure_); return; }
     if (brush_.tool == Tool::River) { paintRiver(point.toPoint()); return; }
     if (brush_.tool == Tool::Erode) { erode(point.toPoint()); return; }
     if (brush_.tool == Tool::Pyramid || brush_.tool == Tool::RotatedPyramid) {

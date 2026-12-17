@@ -7,6 +7,7 @@
 #include <QImage>
 #include <QMap>
 #include <QPoint>
+#include <QRandomGenerator>
 #include <QRect>
 #include <QSet>
 #include <QString>
@@ -139,6 +140,9 @@ struct Brush {
     QString combinedLayer;
     quint8 annotation = 14;
     FillMode fillMode = FillMode::Brush;
+    // WorldPainter's Pencil instead of Spray Paint: no dithering, full pressure, a radius of 0 paints single columns, and
+    // dragging draws straight lines between the brush positions.
+    bool pencil = false;
 };
 
 struct ResourceDeposit {
@@ -614,6 +618,8 @@ public:
     void endStroke();
     void setSpawn(QPoint point);
     void applyBrush(const Brush &brush, QPointF point, bool inverted = false, float pressure = 1);
+    // Seeds the random numbers of dithered (Spray Paint) painting, like seeding Java's Math.random().
+    void setPaintSeed(qint64 seed) { paintRandom_.setSeed(seed); }
     void resizeWorld(QRect bounds);
     void setOverlays(QVector<MapOverlay> overlays, bool visible);
     void setDimensionEdges(DimensionEdges edges);
@@ -663,6 +669,11 @@ private:
     template <typename Layer> friend class CustomLayerCommand;
     friend class SelectionCommand;
     void applyStamp(QPointF point);
+    // AbstractPaint.apply or remove of a terrain, biome or one-bit paint (Spray Paint dithers, the Pencil does not).
+    void paintPoint(QPoint center, float dynamicLevel);
+    // DimensionPainter.drawLine for the Pencil.
+    void paintLine(QPoint from, QPoint to);
+    bool discretePaint() const;
     World resizedWorld(QRect bounds, const QSet<QPoint> &newTiles = {}) const;
     QSet<QPoint> missingSelectionTiles(QRect selection, QPoint offset) const;
     float filterStrength(QPoint point, float strength) const;
@@ -695,6 +706,9 @@ private:
     bool riverLava_ = false;
     float pressure_ = 1;
     JavaRandom erosionRandom_{0};
+    // Stands in for the Math.random() that WorldPainter's dithered paints draw from.
+    JavaRandom paintRandom_{qint64(QRandomGenerator::global()->generate64())};
+    QPoint pencilLast_;
     QByteArray legacySource_;
     bool stroking_ = false;
     bool inverted_ = false;
