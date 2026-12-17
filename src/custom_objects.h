@@ -10,6 +10,7 @@
 #include "object_render.h"
 
 #include <QRect>
+#include <unordered_map>
 #include <vector>
 
 // WorldPainter 2.27.1's Custom Objects layer (org.pepsoft.worldpainter.layers.Bo2Layer): the object formats it reads
@@ -33,6 +34,31 @@ QByteArray reserializeJavaLayer(const java::Object &layer);
 TerrainMaterial rotateMaterial(const TerrainMaterial &material, int steps, bool nameBased);
 // axis: 0 = mirror in the X axis (Direction.SOUTH), 1 = mirror in the Y axis (Direction.EAST).
 TerrainMaterial mirrorMaterial(const TerrainMaterial &material, int axis, bool nameBased);
+
+// Material.invert: flips the vertical orientation (half, type, up/down, vertical_direction). For a legacy (block ID)
+// format only when the flipped block has a block ID.
+TerrainMaterial invertMaterial(const TerrainMaterial &material, bool nameBased);
+
+// InvertedWorld: a view of a world upside down around maxHeight + minHeight - delta - 1, with flipped materials.
+class InvertedObjectWorld : public ObjectWorld {
+public:
+    explicit InvertedObjectWorld(ObjectWorld &world, int delta = 0);
+    const ObjectBlock &blockAt(int x, int y, int z) override;
+    void setBlock(int x, int y, int z, const TerrainMaterial &material) override;
+    int highestNonAirBlock(int x, int y) override;
+    int minHeight() const override { return world_.minHeight(); }
+    int maxHeight() const override { return world_.maxHeight(); }
+    bool nameBased() const override { return world_.nameBased(); }
+    bool waterloggedLeaves() const override { return world_.waterloggedLeaves(); }
+    void addBlockEntity(int x, int y, const QByteArray &compound) override;
+
+private:
+    bool inside(int z) const { return maxZ_ - z >= minHeight() && maxZ_ - z < maxHeight(); }
+    ObjectWorld &world_;
+    int maxZ_;
+    ObjectBlock air_;
+    std::unordered_map<QString, ObjectBlock> inverted_;
+};
 
 // An object as placed: possibly mirrored, then rotated (MirroredObject, RotatedObject).
 struct PlacedObject {

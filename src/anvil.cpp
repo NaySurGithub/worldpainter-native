@@ -3547,7 +3547,11 @@ void tunnelFloorLayers(RenderCache &chunks, const World &world, const TunnelLaye
                        qint64 seed, ObjectWorld &target, JavaRandom &plantsRandom, bool bottomless, BlockCatalog &catalog,
                        std::vector<ObjectPlacementFixup> &fixups) {
     if (layer.floorLayers.isEmpty() && layer.roofLayers.isEmpty()) { return; }
-    if (!layer.roofLayers.isEmpty()) { throw std::runtime_error("Roof layers of Custom Cave/Tunnel layers are not supported by this exporter yet."); }
+    for (const auto &entry : layer.roofLayers) {
+        if (!entry.plants && !entry.groundCover && !entry.objects) {
+            throw std::runtime_error("Only Plants, Ground Cover and Custom Objects layers are supported as Custom Cave/Tunnel roof layers by this exporter yet.");
+        }
+    }
     std::vector<std::optional<CustomTerrainPattern>> covers;
     std::vector<std::optional<NoiseHeight>> coverNoise;
     for (const auto &entry : layer.floorLayers) {
@@ -3609,6 +3613,7 @@ void tunnelFloorLayers(RenderCache &chunks, const World &world, const TunnelLaye
     };
     std::vector<qint32> hashes;
     for (const auto &entry : layer.floorLayers) { hashes.push_back(qint32(javaHash(entry.id))); }
+    if (!layer.floorLayers.isEmpty()) {
     visitTunnelColumns(chunks, world, layer, helper, area, minZ, maxZ, [&](RenderedChunk &, const TunnelColumn &column) {
         const int z = column.floor + 1;
         for (int i = 0; i < int(layer.floorLayers.size()); ++i) {
@@ -3626,6 +3631,86 @@ void tunnelFloorLayers(RenderCache &chunks, const World &world, const TunnelLaye
                     }
                 }
                 else { applyIncidentalPlant(*entry.plants, hashes[i], target, column.x, column.y, z, intensity, seed, plantsRandom, floorHeight, bottomless); }
+            }
+        }
+    });
+    }
+    if (layer.roofLayers.isEmpty()) { return; }
+    // Roof layers are applied upside down (AbstractTunnelLayerExporter with an InvertedWorld), measured against
+    // TunnelRoofDimension. Java drops their object fixups.
+    const int minHeight = target.minHeight(), maxHeight = target.maxHeight();
+    const int reflection = maxHeight + minHeight - 1;
+    InvertedObjectWorld inverted(target);
+    const std::function<int(int, int)> roofHeight = [&world, shared, minZ, maxZ, reflection](int x, int y) {
+        const TunnelHelper &helper = *shared;
+        if (!world.contains({x, y})) { return std::numeric_limits<int>::min(); }
+        const float height = world.at({x, y}).height;
+        if (!helper.distances().set(x, y)) { return javaRound(float(reflection) - height); }
+        const int terrainHeight = javaRound(height);
+        int floor = helper.floorLevel(x, y, terrainHeight, minZ, maxZ);
+        int roof = helper.roofLevel(x, y, terrainHeight, minZ, maxZ, floor);
+        if (roof <= floor) { return javaRound(float(reflection) - height); }
+        floor += helper.bottomLedge(x, y);
+        roof -= helper.topLedge(x, y);
+        return roof > floor ? reflection - (roof + 1) : javaRound(float(reflection) - height);
+    };
+    std::vector<std::optional<NoiseHeight>> roofNoise;
+    std::vector<std::optional<CustomTerrainPattern>> roofCovers;
+    std::vector<std::optional<NoiseHeight>> roofCoverNoise;
+    std::vector<qint32> roofHashes;
+    for (int i = 0; i < int(layer.roofLayers.size()); ++i) {
+        const auto &entry = layer.roofLayers[i];
+        roofNoise.push_back(entry.variation ? std::optional<NoiseHeight>(std::in_place, *entry.variation, seed, qint64(i)) : std::nullopt);
+        roofCovers.push_back(entry.groundCover ? std::optional<CustomTerrainPattern>(std::in_place, entry.groundCover->material, catalog, seed) : std::nullopt);
+        roofCoverNoise.push_back(entry.groundCover && entry.groundCover->variation
+            ? std::optional<NoiseHeight>(std::in_place, *entry.groundCover->variation, seed, qint64(135101785)) : std::nullopt);
+        roofHashes.push_back(qint32(javaHash(entry.id)));
+    }
+    // GroundCoverLayerExporter.apply through the inverted world.
+    const auto roofCover = [&](int i, int x, int y, int z) {
+        const auto &cover = *layer.roofLayers[i].groundCover;
+        const auto &below = inverted.blockAt(x, y, z - 1);
+        if (below.empty || below.info.insubstantial) { return; }
+        int thickness = std::abs(cover.thickness);
+        if (roofCoverNoise[i]) { thickness = int(thickness + roofCoverNoise[i]->value(x, y) - cover.variation->range); }
+        if (cover.thickness > 0) {
+            for (int dz = 0; dz < thickness; ++dz) {
+                const int at = z + dz;
+                if (at > maxZ) { break; }
+                const auto material = catalog.material(roofCovers[i]->sample({x, y}, float(at), 0, false));
+                const auto described = describeBlock(material);
+                const auto &existing = inverted.blockAt(x, y, at);
+                if (!described.empty && (!described.info.veryInsubstantial || existing.empty || existing.info.insubstantial)) {
+                    inverted.setBlock(x, y, at, material);
+                }
+            }
+        } else {
+            for (int dz = 0; dz < thickness; ++dz) {
+                const int at = z - 1 - dz;
+                if (at < minZ) { break; }
+                if (!inverted.blockAt(x, y, at).empty) {
+                    inverted.setBlock(x, y, at, catalog.material(roofCovers[i]->sample({x, y}, float(at), 0, false)));
+                }
+            }
+        }
+    };
+    visitTunnelColumns(chunks, world, layer, helper, area, minZ, maxZ, [&](RenderedChunk &, const TunnelColumn &column) {
+        const int z = column.roof;
+        const int flipped = maxHeight + minHeight - 1 - z;
+        for (int i = 0; i < int(layer.roofLayers.size()); ++i) {
+            const auto &entry = layer.roofLayers[i];
+            if (z < entry.minLevel || z > entry.maxLevel) { continue; }
+            const int intensity = roofNoise[i]
+                ? int(std::clamp<qint64>(qint64(std::floor(entry.intensity + roofNoise[i]->value(column.x, column.y, z) - roofNoise[i]->height() / 2 + 0.5)), 0, 100))
+                : entry.intensity;
+            if (intensity <= 0) { continue; }
+            if (entry.groundCover) { roofCover(i, column.x, column.y, flipped); }
+            else if (entry.objects) {
+                applyCustomObject(world, *entry.objects, roofHashes[i], inverted, column.x, column.y, flipped, intensity, seed, exported,
+                                  bottomless, roofHeight);
+            } else {
+                applyIncidentalPlant(*entry.plants, roofHashes[i], inverted, column.x, column.y, flipped, intensity, seed, plantsRandom,
+                                     roofHeight, bottomless);
             }
         }
     });

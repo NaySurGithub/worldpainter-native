@@ -622,6 +622,74 @@ TerrainMaterial rotateMaterial(const TerrainMaterial &material, int steps, bool 
     return result;
 }
 
+TerrainMaterial invertMaterial(const TerrainMaterial &material, bool nameBased) {
+    if (material.properties.isEmpty()) { return material; }
+    enum class Vertical { None, Half, Type, Up, UpDown, Direction } scheme = Vertical::None;
+    if (hasValue(material, "half", {"top", "bottom"})) { scheme = Vertical::Half; }
+    else if (hasValue(material, "up", {"true", "false"})) { scheme = hasValue(material, "down", {"true", "false"}) ? Vertical::UpDown : Vertical::Up; }
+    else if (hasValue(material, "type", {"top", "bottom"})) { scheme = Vertical::Type; }
+    else if (hasValue(material, "vertical_direction", {"up", "down"})) { scheme = Vertical::Direction; }
+    const auto flip = [&](const char *name, const char *one, const char *other) {
+        return withProperty(material, name, material.properties.value(name) == QLatin1String(one) ? other : one);
+    };
+    TerrainMaterial inverted;
+    switch (scheme) {
+        case Vertical::None: return material;
+        case Vertical::Half: inverted = flip("half", "top", "bottom"); break;
+        case Vertical::Type: inverted = flip("type", "top", "bottom"); break;
+        case Vertical::Up: inverted = flip("up", "true", "false"); break;
+        case Vertical::UpDown:
+            inverted = withProperty(withProperty(material, "up", material.properties.value("down")), "down", material.properties.value("up"));
+            break;
+        case Vertical::Direction:
+            // Java's legacy check has no case for vertical_direction; that block has no block ID anyway.
+            if (!nameBased) { return material; }
+            inverted = flip("vertical_direction", "up", "down");
+            break;
+    }
+    if (!nameBased && !legacy(inverted)) { return material; }
+    return inverted;
+}
+
+InvertedObjectWorld::InvertedObjectWorld(ObjectWorld &world, int delta)
+    : world_(world), maxZ_(world.maxHeight() + world.minHeight() - delta - 1),
+      air_(describeBlock(resolveTerrainMaterial("minecraft:air", {}))) {}
+
+const ObjectBlock &InvertedObjectWorld::blockAt(int x, int y, int z) {
+    if (!inside(z)) { return air_; }
+    const auto &block = world_.blockAt(x, y, maxZ_ - z);
+    auto flipped = invertMaterial(block.material, nameBased());
+    if (flipped == block.material) { return block; }
+    const auto key = materialKey(flipped);
+    auto found = inverted_.find(key);
+    if (found == inverted_.end()) { found = inverted_.emplace(key, describeBlock(flipped)).first; }
+    return found->second;
+}
+
+void InvertedObjectWorld::setBlock(int x, int y, int z, const TerrainMaterial &material) {
+    if (inside(z)) { world_.setBlock(x, y, maxZ_ - z, invertMaterial(material, nameBased())); }
+}
+
+int InvertedObjectWorld::highestNonAirBlock(int x, int y) {
+    const int highest = world_.highestNonAirBlock(x, y);
+    if (highest < 0) { return std::numeric_limits<int>::min(); }
+    for (int z = minHeight(); z < highest; ++z) {
+        const auto &block = world_.blockAt(x, y, z);
+        if (!(block.named(u"minecraft:air") && block.material.properties.isEmpty())) { return maxZ_ - z; }
+    }
+    return maxZ_ - highest;
+}
+
+void InvertedObjectWorld::addBlockEntity(int x, int y, const QByteArray &compound) {
+    auto tag = nbt::read(compound);
+    const auto found = tag.fields.find("y");
+    if (found == tag.fields.end()) { return; }
+    const int height = int(found->second.number);
+    if (height > maxZ_) { return; }
+    found->second = nbt::integer(maxZ_ - height);
+    world_.addBlockEntity(x, y, nbt::write(tag));
+}
+
 TerrainMaterial mirrorMaterial(const TerrainMaterial &material, int axis, bool nameBased) {
     auto list = schemes(material);
     if (list.empty()) { return material; }

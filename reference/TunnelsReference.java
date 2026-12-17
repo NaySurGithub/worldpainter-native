@@ -55,8 +55,9 @@ public final class TunnelsReference {
         Configuration.setInstance(new Configuration());
         WPPluginManager.initialise(UUID.fromString("315a64a1-1458-4b13-8a01-f4d95eae057c"), WPContext.INSTANCE);
         switch (args[0]) {
-            case "world" -> build(args[1].equals("112"), new File(args[2]), false);
-            case "objects-world" -> build(args[1].equals("112"), new File(args[2]), true);
+            case "world" -> build(args[1].equals("112"), new File(args[2]), false, false);
+            case "objects-world" -> build(args[1].equals("112"), new File(args[2]), true, false);
+            case "roof-world" -> build(args[1].equals("112"), new File(args[2]), true, true);
             case "export" -> export(load(args[1]), new File(args[2]));
             case "preset" -> {
                 final var layer = find(load(args[1]).getDimension(Dimension.Anchor.NORMAL_DETAIL), args[2]);
@@ -118,7 +119,7 @@ public final class TunnelsReference {
         return layer;
     }
 
-    private static void build(boolean legacy, File file, boolean objects) throws Exception {
+    private static void build(boolean legacy, File file, boolean objects, boolean roofLayers) throws Exception {
         final var platform = legacy ? DefaultPlugin.JAVA_ANVIL : DefaultPlugin.JAVA_ANVIL_1_21_11;
         final int minHeight = legacy ? 0 : -64, maxHeight = legacy ? 256 : 320;
         final var factory = TileFactoryFactory.createFlatTileFactory(123L, Terrain.STONE, minHeight, maxHeight, 58, minHeight, false, false);
@@ -204,6 +205,26 @@ public final class TunnelsReference {
             objectSettings.setLayer(grove);
             objectSettings.setIntensity(80);
             cave.setFloorLayers(new ArrayList<>(List.of(floorSettings, objectSettings)));
+            if (roofLayers) {
+                // Roof layers are applied upside down: hanging fungi, a slab ceiling cover (inverted to top slabs) and
+                // upside down objects.
+                final var slabs = new org.pepsoft.worldpainter.layers.groundcover.GroundCoverLayer("Ceiling slabs",
+                        material("Tunnel slabs", "11111111-2222-4333-8444-555555555508",
+                                legacy ? Material.get(44, 0) : Material.get("minecraft:stone_slab", "type", "bottom", "waterlogged", "false")), Color.LIGHT_GRAY);
+                plantId.set(slabs, "Reference tunnel slabs");
+                slabs.setThickness(1);
+                final var roofFungi = new TunnelLayer.LayerSettings(minHeight, maxHeight - 1);
+                roofFungi.setLayer(fungi);
+                roofFungi.setIntensity(50);
+                final var roofSlabs = new TunnelLayer.LayerSettings(minHeight, maxHeight - 1);
+                roofSlabs.setLayer(slabs);
+                roofSlabs.setIntensity(70);
+                roofSlabs.setVariation(new NoiseSettings(13L, 30, 1, 1.0f));
+                final var roofObjects = new TunnelLayer.LayerSettings(minHeight, maxHeight - 1);
+                roofObjects.setLayer(grove);
+                roofObjects.setIntensity(90);
+                cave.setRoofLayers(new ArrayList<>(List.of(roofSlabs, roofFungi, roofObjects)));
+            }
         } else {
             cave.setFloorLayers(new ArrayList<>(List.of(floorSettings)));
         }
