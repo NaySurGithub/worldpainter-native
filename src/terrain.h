@@ -588,6 +588,20 @@ struct TileFactorySettings {
     bool operator==(const TileFactorySettings &) const = default;
 };
 
+// A TransformingHeightMap that WorldPainter wraps around a dimension's tile factory height map when the dimension is
+// scaled (scale), rotated (rotation, in float radians as CoordinateTransform uses) or shifted (offset).
+struct HeightMapTransform {
+    float scaleX = 1, scaleY = 1;
+    qint32 offsetX = 0, offsetY = 0;
+    float rotation = 0;
+    // Translation and rotation copy the wrapped height map's name; scaling leaves the name empty.
+    bool copyName = true;
+    bool translateOnly() const { return scaleX == 1.0f && scaleY == 1.0f && rotation == 0; }
+    // The java.awt.geom.AffineTransform that TransformingHeightMap builds: m00, m10, m01, m11, m02, m12.
+    std::array<double, 6> matrix() const;
+    bool operator==(const HeightMapTransform &) const = default;
+};
+
 struct World {
     QString name;
     qint64 seed = 0;
@@ -607,6 +621,8 @@ struct World {
     bool showOverlays = true;
     DimensionEdges edges;
     std::optional<TileFactorySettings> tileFactory;
+    // Transforms added to the tile factory since the project was opened or created, innermost first.
+    QVector<HeightMapTransform> factoryTransforms;
     QMap<Terrain, CustomTerrain> customTerrain;
     QMap<QString, GroundCoverLayer> groundCover;
     QMap<QString, UndergroundPockets> undergroundPockets;
@@ -749,7 +765,7 @@ public:
     // World → Change height without retargeting: scale every elevation and water level by a percentage, then shift it.
     void changeHeight(int percent, int translate, bool adjustLayers = false);
     World scaledWorld(int percent) const;
-    World factoryWorld(QRect bounds) const;
+    World factoryWorld(QRect bounds, std::optional<HeightMapTransform> extra = {}) const;
     // Replaces the settings of a built-in tree layer; none restores the layer's defaults.
     void setTreeLayerSettings(Layer layer, std::optional<TreeLayerSettings> settings);
     void importGroundCoverPresets(QMap<QString, GroundCoverSettings> presets);

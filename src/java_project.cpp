@@ -1663,6 +1663,47 @@ public:
         }
     }
 
+    // Dimension.transform: wrap the tile factory's height map in TransformingHeightMaps, as WorldPainter does when it
+    // scales, rotates or shifts a dimension. The wrapped map becomes the wrapper's child and its parent.
+    void addFactoryTransforms(const JavaFactoryTransformEdit &update) {
+        const auto *factoryObject = update.dimension ? update.dimension->get("tileFactory") : nullptr;
+        if (!factoryObject || !factoryObject->get("heightMap")) {
+            throw std::runtime_error("This Java dimension's tile factory cannot be transformed.");
+        }
+        auto &factory = edit(*factoryObject);
+        const Object *current = factory.get("heightMap");
+        for (const auto &transform : *update.transforms) {
+            auto &wrapper = builder_.clone(builder_.type(transform.translateOnly() ? "translatedHeightMap" : "transformingHeightMap"));
+            auto &children = builder_.clone(field(wrapper, "children"));
+            children.children = {nullptr};
+            wrapper.fields["children"] = &children;
+            wrapper.fields["parent"] = nullptr;
+            wrapper.fields["name"] = nullptr;
+            wrapper.scalars["seed"] = 0;
+            wrapper.scalars["offsetX"] = transform.offsetX;
+            wrapper.scalars["offsetY"] = transform.offsetY;
+            wrapper.scalars["scaleX"] = std::bit_cast<qint32>(transform.scaleX);
+            wrapper.scalars["scaleY"] = std::bit_cast<qint32>(transform.scaleY);
+            wrapper.scalars["rotation"] = std::bit_cast<qint32>(transform.rotation);
+            wrapper.scalars["translateOnly"] = transform.translateOnly();
+            if (!transform.translateOnly()) {
+                auto &affine = builder_.clone(field(wrapper, "transform"));
+                const auto m = transform.matrix();
+                const char *names[]{"m00", "m10", "m01", "m11", "m02", "m12"};
+                for (int i = 0; i < 6; ++i) { affine.scalars[QString::fromLatin1(names[i])] = std::bit_cast<qint64>(m[i]); }
+                wrapper.fields["transform"] = &affine;
+            } else {
+                wrapper.fields["transform"] = nullptr;
+            }
+            auto *placed = const_cast<Object *>(transplant(&wrapper));
+            const_cast<Object *>(placed->get("children"))->children[0] = current;
+            if (transform.copyName) { placed->fields["name"] = current->get("name"); }
+            edit(*current).fields["parent"] = placed;
+            current = placed;
+        }
+        factory.fields["heightMap"] = current;
+    }
+
     void setTreeSettings(const JavaTreeSettingsEdit &update) {
         static constexpr const char *classes[]{"DeciduousForest", "PineForest", "SwampLand", "Jungle"};
         auto &map = edit(field(*update.dimension, "layerSettings"));
@@ -2045,8 +2086,10 @@ void patchJavaProject(java::Stream &graph, const java::Object &root, std::vector
                       const std::vector<JavaTerrainLayerEdit> &terrainLayers, const std::vector<JavaCustomLayerEdit> &customLayers,
                       const std::vector<JavaCombinedLayerEdit> &combinedLayers,
                       const std::vector<JavaAnnotationEdit> &annotations, const std::vector<JavaCavePatchEdit> &cavePatches,
-                      const std::vector<JavaTreeSettingsEdit> &treeSettings) {
+                      const std::vector<JavaTreeSettingsEdit> &treeSettings,
+                      const std::vector<JavaFactoryTransformEdit> &factoryTransforms) {
     ProjectEditor editor(graph);
+    for (const auto &edit : factoryTransforms) { editor.addFactoryTransforms(edit); }
     for (const auto &layer : customLayers) { editor.updateCustomLayer(layer); }
     for (const auto &layer : combinedLayers) { editor.updateCombinedLayers(layer); }
     for (auto &buffer : buffers) { editor.put(std::move(buffer)); }

@@ -1025,14 +1025,31 @@ World Document::resizedWorld(QRect bounds, const QSet<QPoint> &newTiles) const {
             else { next.at(point) = overlap.contains(point) ? world_.at(point) : Cell{.present = false}; }
         }
     }
+    // Columns the tile factory generated rather than ones restored from the current world.
+    const auto generatedColumn = [&](QPoint point) {
+        return needsTerrain && (sparse ? newTiles.contains({point.x() >> 7, point.y() >> 7}) : !overlap.contains(point));
+    };
     for (auto it = next.groundCover.begin(); it != next.groundCover.end(); ++it) {
-        const auto &original = world_.groundCover.constFind(it.key()).value();
+        // A factory theme can paint Ground Cover on new columns (WorldPainter's fancy theme paints Mountain Snow).
+        const auto generated = it->painted;
+        const auto original = world_.groundCover.constFind(it.key());
         it->painted.clear();
-        if (original.painted.isEmpty() || overlap.isEmpty()) { continue; }
+        const bool hasOriginal = original != world_.groundCover.cend() && !original->painted.isEmpty() && !overlap.isEmpty();
+        if (!hasOriginal && generated.isEmpty()) { continue; }
         it->painted.resize(next.cells.size());
+        if (!generated.isEmpty()) {
+            for (int z = bounds.top(); z <= bounds.bottom(); ++z) {
+                for (int x = bounds.left(); x <= bounds.right(); ++x) {
+                    const auto index = next.index({x, z});
+                    if (index < generated.size() && generated.testBit(index) && generatedColumn({x, z})) { it->painted.setBit(index); }
+                }
+            }
+        }
+        if (!hasOriginal) { continue; }
         for (int z = overlap.top(); z <= overlap.bottom(); ++z) {
             for (int x = overlap.left(); x <= overlap.right(); ++x) {
-                if (world_.hasGroundCover(original, {x, z})) { it->painted.setBit(next.index({x, z})); }
+                if (generatedColumn({x, z})) { continue; }
+                if (world_.hasGroundCover(original.value(), {x, z})) { it->painted.setBit(next.index({x, z})); }
             }
         }
     }
@@ -1404,6 +1421,13 @@ World transformedWorld(const World &world, int degrees, QPoint shift) {
     auto next = world;
     next.bounds = bounds;
     next.spawn = transformColumn(world.spawn, degrees, shift);
+    // Dimension.transform also transforms the tile factory's height map (CoordinateTransform and Translation).
+    if (degrees) {
+        const float pi = float(M_PI);
+        const float rotation = degrees == 90 ? float(M_PI / 2) : degrees == 180 ? pi : pi * 3 / 2;
+        next.factoryTransforms.push_back(HeightMapTransform{.rotation = rotation});
+    }
+    if (!shift.isNull()) { next.factoryTransforms.push_back(HeightMapTransform{.offsetX = shift.x(), .offsetY = shift.y()}); }
     const auto count = world.cells.size();
     std::vector<qsizetype> target(count);
     for (int z = world.bounds.top(); z <= world.bounds.bottom(); ++z) {
@@ -1488,8 +1512,9 @@ double scaledSample(const Source &source, int x, int y, float scale, double lo, 
 
 } // namespace
 
-World Document::factoryWorld(QRect bounds) const {
+World Document::factoryWorld(QRect bounds, std::optional<HeightMapTransform> extra) const {
     auto world = world_;
+    if (extra) { world.factoryTransforms.push_back(*extra); }
     world.bounds = bounds;
     world.cells.assign(qsizetype(bounds.width()) * bounds.height(), Cell{});
     if (world.tileFactory) { fillUpstreamTileFactory(world, QRect{}); }
@@ -1537,7 +1562,8 @@ World Document::scaledWorld(int percent) const {
         const QPoint point(std::clamp(x, padding.bounds.left(), padding.bounds.right()), std::clamp(z, padding.bounds.top(), padding.bounds.bottom()));
         return padding.at(point).height;
     };
-    auto next = factoryWorld(bounds);
+    // ScalingHelper creates the scaled tiles with heightMap.scaled(scale), and Dimension.transform keeps that factory.
+    auto next = factoryWorld(bounds, HeightMapTransform{.scaleX = scale, .scaleY = scale, .copyName = false});
     next.spawn = QPoint(int(std::floor(float(source.spawn.x()) * scale + 0.5f)), int(std::floor(float(source.spawn.y()) * scale + 0.5f)));
     for (auto &layer : next.groundCover) { layer.painted = QBitArray(next.cells.size()); }
     for (auto &layer : next.plantLayers) { layer.painted = QBitArray(next.cells.size()); }
@@ -3168,7 +3194,7 @@ static void writeWorld(const World &world, QIODevice &file) {
     // Store bounded byte lengths so file input never allocates through QDataStream's container deserializers.
     const quint8 anchors = world.surfaceSettings ?
         quint8(world.surfaceSettings->topLayersFollowTerrain) | (quint8(world.surfaceSettings->subsurfaceLayersFollowTerrain) << 1) : 0;
-    const quint16 version = !world.tunnelLayers.isEmpty() ? 29 : forests ? 28 : !world.objectLayers.isEmpty() ? 27 : extended ? 26 : !world.plantLayers.isEmpty() ? 25 : !world.combinedLayers.isEmpty() ? 24 : lushPatches ? 23 : cavePatches ? 22 : annotations ? 21 : !world.undergroundPockets.isEmpty() ? 20 : !world.groundCover.isEmpty() ? 19
+    const quint16 version = !world.factoryTransforms.isEmpty() ? 30 : !world.tunnelLayers.isEmpty() ? 29 : forests ? 28 : !world.objectLayers.isEmpty() ? 27 : extended ? 26 : !world.plantLayers.isEmpty() ? 25 : !world.combinedLayers.isEmpty() ? 24 : lushPatches ? 23 : cavePatches ? 22 : annotations ? 21 : !world.undergroundPockets.isEmpty() ? 20 : !world.groundCover.isEmpty() ? 19
         : !world.customTerrain.isEmpty() || anchors ? 18 : world.tileFactory ? 17 : 16;
     stream << version << world.seed << qint16(world.seaLevel) << world.bounds << world.spawn << quint16(title.size());
     require(stream.writeRawData(title.constData(), title.size()) == title.size(), file.errorString());
@@ -3299,6 +3325,14 @@ static void writeWorld(const World &world, QIODevice &file) {
         stream << quint32(tunnels.size());
         require(stream.writeRawData(tunnels.constData(), tunnels.size()) == tunnels.size(), "Could not write the Custom Cave/Tunnel layers.");
     }
+    if (version >= 30) {
+        require(world.factoryTransforms.size() <= 4096, "The tile factory has too many transforms.");
+        stream << quint32(world.factoryTransforms.size());
+        for (const auto &transform : world.factoryTransforms) {
+            stream << std::bit_cast<quint32>(transform.scaleX) << std::bit_cast<quint32>(transform.scaleY) << transform.offsetX
+                   << transform.offsetY << std::bit_cast<quint32>(transform.rotation) << quint8(transform.copyName);
+        }
+    }
     require(file.write(payload) == payload.size() && stream.status() == QDataStream::Ok, file.errorString());
 }
 
@@ -3311,7 +3345,7 @@ static World readWorld(QIODevice &file, qint64 length) {
     quint16 version, titleSize;
     qint16 sea;
     stream >> version >> world.seed >> sea >> world.bounds >> world.spawn >> titleSize;
-    require(stream.status() == QDataStream::Ok && version >= 1 && version <= 29, "Unsupported Native project format.");
+    require(stream.status() == QDataStream::Ok && version >= 1 && version <= 30, "Unsupported Native project format.");
     validateBounds(world.bounds);
     require(sea >= MinY && sea <= MaxY && titleSize <= 4096 && world.bounds.contains(world.spawn),
             "Invalid project metadata.");
@@ -3583,6 +3617,24 @@ static World readWorld(QIODevice &file, qint64 length) {
         for (auto it = world.tunnelLayers.cbegin(); it != world.tunnelLayers.cend(); ++it) {
             require(!world.groundCover.contains(it.key()) && !world.plantLayers.contains(it.key()) && !world.objectLayers.contains(it.key()) &&
                     !world.undergroundPockets.contains(it.key()) && !world.combinedLayers.contains(it.key()), "Invalid Custom Cave/Tunnel layer identity.");
+        }
+    }
+    if (version >= 30) {
+        quint32 count;
+        stream >> count;
+        require(stream.status() == QDataStream::Ok && count <= 4096, "Invalid tile factory transforms.");
+        for (quint32 i = 0; i < count; ++i) {
+            quint32 scaleX, scaleY, rotation;
+            HeightMapTransform transform;
+            quint8 copyName;
+            stream >> scaleX >> scaleY >> transform.offsetX >> transform.offsetY >> rotation >> copyName;
+            transform.scaleX = std::bit_cast<float>(scaleX);
+            transform.scaleY = std::bit_cast<float>(scaleY);
+            transform.rotation = std::bit_cast<float>(rotation);
+            transform.copyName = copyName;
+            require(stream.status() == QDataStream::Ok && std::isfinite(transform.scaleX) && std::isfinite(transform.scaleY) &&
+                    transform.scaleX != 0 && transform.scaleY != 0 && std::isfinite(transform.rotation), "Invalid tile factory transform.");
+            world.factoryTransforms.push_back(transform);
         }
     }
     const int cellBytes = version == 1 ? FirstCellBytes : version == 2 ? SecondCellBytes : version < 5 ? ResourceCellBytes

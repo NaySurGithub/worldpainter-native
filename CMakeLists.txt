@@ -331,5 +331,18 @@ if(BUILD_TESTING)
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/merge-existing" "${CMAKE_CURRENT_BINARY_DIR}/merge-clear" clear d1d2337673c53529187cb769601e5fd94610187bd77db22f3b035075b73ae70c)
     add_test(NAME merge_underground COMMAND worldpainter_checks --merge "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/merge-edited.world"
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/merge-existing" "${CMAKE_CURRENT_BINARY_DIR}/merge-underground" underground 46e179233244fe8a7625460cf25627d93843f686c999d329e57b3e1851b767df)
+    add_test(NAME factory_resize_maps COMMAND worldpainter_checks --edit-java-tiles
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/factory-maps-source.world" "${CMAKE_CURRENT_BINARY_DIR}/factory-maps-native.world"
+        expand-noise "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/factory-maps-java.world")
+    add_test(NAME factory_resize_maps_columns COMMAND worldpainter_checks --factory-resize-parity
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/factory-maps-source.world" "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/factory-maps-java.world")
+    add_test(NAME factory_resize_fancy COMMAND worldpainter_checks --factory-resize-parity
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/factory-fancy-source.world" "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/factory-fancy-java.world")
+    add_test(NAME factory_scale_150 COMMAND worldpainter_checks --factory-transform-parity
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/factory-maps-source.world" "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/factory-maps-scaled-150-java.world" scale 150)
+    add_test(NAME factory_scale_33 COMMAND worldpainter_checks --factory-transform-parity
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/factory-maps-source.world" "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/factory-maps-scaled-33-java.world" scale 33)
+    add_test(NAME factory_rotate_270 COMMAND worldpainter_checks --factory-transform-parity
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/factory-maps-source.world" "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/factory-maps-rotated-270-java.world" transform 270 0 0)
     add_test(NAME worldpainter_core COMMAND worldpainter_checks "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/upstream")
 endif()

@@ -93,8 +93,28 @@ void fillUpstreamTileFactory(World &world, QRect retained) {
                     const QPoint point = origin + QPoint(x, z);
                     double exact = settings.baseHeight;
                     if (settings.shape == TileFactorySettings::Shape::Noise) {
-                        exact += (noise.sample(point.x() / double(LargeBlobs) / settings.scale,
-                                               point.y() / double(LargeBlobs) / settings.scale) + 0.5) * settings.range;
+                        // TransformingHeightMaps around Sum(Constant, Noise): outermost first; integer coordinates stay
+                        // integers through translations, anything else continues in float.
+                        double sx = point.x(), sy = point.y();
+                        bool isFloat = false;
+                        int ix = point.x(), iy = point.y();
+                        float fx = 0, fy = 0;
+                        for (auto it = world.factoryTransforms.crbegin(); it != world.factoryTransforms.crend(); ++it) {
+                            if (it->translateOnly()) {
+                                if (isFloat) { fx -= float(it->offsetX); fy -= float(it->offsetY); }
+                                else { ix -= it->offsetX; iy -= it->offsetY; }
+                                continue;
+                            }
+                            if (!isFloat) { fx = float(ix); fy = float(iy); isFloat = true; }
+                            const auto m = it->matrix();
+                            const double px = fx, py = fy;
+                            fx = float(px * m[0] + py * m[2] + m[4]);
+                            fy = float(px * m[1] + py * m[3] + m[5]);
+                        }
+                        sx = isFloat ? double(fx) : double(ix);
+                        sy = isFloat ? double(fy) : double(iy);
+                        exact += (noise.sample(sx / double(LargeBlobs) / settings.scale,
+                                               sy / double(LargeBlobs) / settings.scale) + 0.5) * settings.range;
                     }
                     const float limited = std::clamp(float(exact), float(MinY), float(MaxY));
                     const int raw = int((limited - MinY) * 256);

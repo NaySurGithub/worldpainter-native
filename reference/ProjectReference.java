@@ -526,6 +526,30 @@ public final class ProjectReference {
                     new ProductHeightMap(new ConstantHeightMap(1.75), new NoiseHeightMap(30.25, 0.625, 2, -93265L)));
             factory = new HeightMapTileFactory(-5246732L, new MaximisingHeightMap(ridges, hills),
                     min, max, false, SimpleTheme.createDefault(Terrain.GRASS, min, max, 86, true, false));
+        } else if (kind.equals("maps")) {
+            // Every serialisable height map type, composed the way the height map editor allows.
+            final var rotated = org.pepsoft.worldpainter.heightMaps.TransformingHeightMap.build()
+                    .withHeightMap(new NoiseHeightMap(70.0, 0.8, 2, 4411L)).withScale(1.5f).withOffset(37, -19).withRotation(0.3f).now();
+            final var shelved = new org.pepsoft.worldpainter.heightMaps.ShelvingHeightMap(rotated);
+            final var bands = new org.pepsoft.worldpainter.heightMaps.BandedHeightMap(23, 9.5, 41, 2.25, true);
+            final var straight = new org.pepsoft.worldpainter.heightMaps.BandedHeightMap(17, 4.0, 13, 0.5, false);
+            final var slope = new org.pepsoft.worldpainter.heightMaps.SlopeHeightMap(new NoiseHeightMap(30.0, 0.5, 1, 99L), 1.5f);
+            final var bicubic = new org.pepsoft.worldpainter.heightMaps.BicubicHeightMap(
+                    org.pepsoft.worldpainter.heightMaps.TransformingHeightMap.build().withHeightMap(new NoiseHeightMap(40.0, 0.3, 1, 7L)).withOffset(5, 3).now());
+            final var mandelbrot = org.pepsoft.worldpainter.heightMaps.TransformingHeightMap.build()
+                    .withHeightMap(new org.pepsoft.worldpainter.heightMaps.MandelbrotHeightMap()).withScale(90.0f).withOffset(-150, -40).now();
+            final var island = new org.pepsoft.worldpainter.heightMaps.NinePatchHeightMap(40, 30, 60, 25.0);
+            final var displaced = new org.pepsoft.worldpainter.heightMaps.DisplacementHeightMap(island,
+                    new NoiseHeightMap((float) (Math.PI * 2), 2.5, 1, 31L), new NoiseHeightMap(12f, 2.5, 1, 32L));
+            org.pepsoft.worldpainter.HeightMap map = new SumHeightMap(new ConstantHeightMap(40), shelved);
+            map = new SumHeightMap(map, new ProductHeightMap(bands, new ConstantHeightMap(1.5)));
+            map = new MaximisingHeightMap(map, new SumHeightMap(new ConstantHeightMap(52), straight));
+            map = new org.pepsoft.worldpainter.heightMaps.MinimisingHeightMap(map, new SumHeightMap(new ConstantHeightMap(150), slope));
+            map = new org.pepsoft.worldpainter.heightMaps.DifferenceHeightMap(map, new ProductHeightMap(new ConstantHeightMap(0.05), mandelbrot));
+            map = new SumHeightMap(map, new SumHeightMap(displaced, new ProductHeightMap(new ConstantHeightMap(0.25), bicubic)));
+            factory = new HeightMapTileFactory(-77123L, map, min, max, false, SimpleTheme.createDefault(Terrain.GRASS, min, max, 62, true, true));
+        } else if (kind.equals("fancy")) {
+            factory = TileFactoryFactory.createFancyTileFactory(-193476234L, Terrain.GRASS, min, max, 58, 62, false, 20f, 1.0);
         } else {
             throw new IllegalArgumentException(kind);
         }
@@ -536,6 +560,13 @@ public final class ProjectReference {
         final var world = factoryWorld("Original Java factory " + kind, factory);
         final var dimension = world.getDimension(Dimension.Anchor.NORMAL_DETAIL);
         dimension.setLayerSettings(Resources.INSTANCE, null);
+        if (kind.equals("fancy")) {
+            // Like WorldFactory.createFancyWorld, which configures the theme's two slope terrains.
+            world.setMixedMaterial(0, new MixedMaterial("Dirt/Gravel", new MixedMaterial.Row[] {new MixedMaterial.Row(Material.DIRT, 750, 1.0f),
+                    new MixedMaterial.Row(Material.GRAVEL, 250, 1.0f)}, 1, null, 1.0f));
+            world.setMixedMaterial(1, new MixedMaterial("Stone/Gravel", new MixedMaterial.Row[] {new MixedMaterial.Row(Material.STONE, 750, 1.0f),
+                    new MixedMaterial.Row(Material.GRAVEL, 250, 1.0f)}, 1, null, 1.0f));
+        }
         write(source, world, null);
         random.setSeed(0);
         final var added = dimension.getTileFactory().createTile(-1, 0);
@@ -580,6 +611,11 @@ public final class ProjectReference {
         types.put("shortFactory", shortFactory);
         types.put("shortTile", shortFactory.createTile(0, 0));
         types.put("noiseFactory", TileFactoryFactory.createNoiseTileFactory(SEED, Terrain.GRASS, -64, 320, 58, 62, false, true, 20, 1));
+        // The TransformingHeightMaps that scaling, rotating and shifting a dimension wrap around its tile factory.
+        types.put("transformingHeightMap", org.pepsoft.worldpainter.heightMaps.TransformingHeightMap.build()
+                .withHeightMap(new ConstantHeightMap(1)).withScale(2.0f).withRotation(0.5f).now());
+        types.put("translatedHeightMap", org.pepsoft.worldpainter.heightMaps.TransformingHeightMap.build()
+                .withHeightMap(new ConstantHeightMap(1)).withOffset(128, 256).now());
         types.put("layerKeys", new org.pepsoft.worldpainter.layers.Layer[]{Annotations.INSTANCE, Biome.INSTANCE, Caverns.INSTANCE, Caves.INSTANCE, Chasms.INSTANCE,
                 DeciduousForest.INSTANCE, FloodWithLava.INSTANCE, Frost.INSTANCE, NotPresent.INSTANCE, NotPresentBlock.INSTANCE,
                 ReadOnly.INSTANCE, Resources.INSTANCE, SelectionBlock.INSTANCE, Void.INSTANCE,
@@ -797,6 +833,16 @@ public final class ProjectReference {
                 final var surface = world.getDimension(Dimension.Anchor.NORMAL_DETAIL);
                 org.pepsoft.worldpainter.util.WorldUtils.resizeDimension(surface, surface.getMinHeight(), surface.getMaxHeight(),
                         org.pepsoft.worldpainter.HeightTransform.get(Integer.parseInt(args[3]), Integer.parseInt(args[4])), false, null);
+                write(args[2], world, null);
+            }
+            case "extend-west" -> {
+                // Adds a column of tiles west of the surface with the dimension's own tile factory, then saves.
+                final var world = load(args[1]);
+                final var dimension = world.getDimension(Dimension.Anchor.NORMAL_DETAIL);
+                final int west = dimension.getLowestX() - 1;
+                for (int y = dimension.getLowestY(); y <= dimension.getHighestY(); y++) {
+                    dimension.addTile(dimension.getTileFactory().createTile(west, y));
+                }
                 write(args[2], world, null);
             }
             case "scale" -> {

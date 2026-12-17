@@ -1130,6 +1130,9 @@ static LegacyImport decode(const Surface &surface) {
     return result;
 }
 
+QString javaCustomLayerId(const Object &layer) { return customLayerId(layer); }
+std::optional<GroundCoverSettings> javaGroundCover(const Object &layer) { return readGroundCover(layer); }
+
 TerrainTheme legacyFactoryTheme(QByteArrayView source, DimensionKey key, const World &world) {
     const auto stream = java::read(nbt::unzip(source, 512 * 1024 * 1024));
     const auto *dimension = findDimensions(*findWorld(stream)).value(key);
@@ -1431,6 +1434,7 @@ void writeLegacyCopy(QByteArrayView source, const Project &project, const QStrin
     std::vector<std::tuple<DimensionKey, const SurfaceSettings *, bool>> layerEdits;
     std::vector<std::pair<DimensionKey, const std::optional<AnnotationSettings> *>> annotationEdits;
     std::vector<std::pair<DimensionKey, const std::array<std::optional<TreeLayerSettings>, 4> *>> treeEdits;
+    std::vector<std::pair<DimensionKey, const QVector<HeightMapTransform> *>> factoryEdits;
     std::vector<std::tuple<DimensionKey, Layer, const CaveLayerSettings *, std::array<bool, 2>>> caveEdits;
     std::vector<std::tuple<DimensionKey, const World *, QString, JavaLayerDefinition>> customLayerEdits;
     std::vector<std::tuple<DimensionKey, const World *, QMap<QString, std::optional<CombinedLayer>>>> combinedLayerEdits;
@@ -1483,6 +1487,10 @@ void writeLegacyCopy(QByteArrayView source, const Project &project, const QStrin
         }
         if (world.treeSettings != initial.treeSettings) {
             treeEdits.emplace_back(key, &world.treeSettings);
+            altered = true;
+        }
+        if (world.factoryTransforms != initial.factoryTransforms) {
+            factoryEdits.emplace_back(key, &world.factoryTransforms);
             altered = true;
         }
         auto unchangedSettings = world.surfaceSettings;
@@ -1813,7 +1821,7 @@ void writeLegacyCopy(QByteArrayView source, const Project &project, const QStrin
     }
     if (!deferred.empty() || !deferredMaps.empty() || !newDimensions.empty() || !materialEdits.empty() ||
         !layerEdits.empty() || !customLayerEdits.empty() || !combinedLayerEdits.empty() || !annotationEdits.empty() || !caveEdits.empty() || !treeEdits.empty() ||
-        optionsChanged) {
+        !factoryEdits.empty() || optionsChanged) {
         auto graph = java::read(std::move(data));
         const auto *structuralRoot = findWorld(graph);
         if (optionsChanged) { patchWorldOptions(graph, const_cast<Object &>(*structuralRoot), project.options); }
@@ -1853,8 +1861,10 @@ void writeLegacyCopy(QByteArrayView source, const Project &project, const QStrin
         for (const auto &[key, layer, settings, changes] : caveEdits) {
             cavePatches.push_back({structuralDimensions.value(key), layer, settings, changes});
         }
+        std::vector<JavaFactoryTransformEdit> factoryTransforms;
+        for (const auto &[key, transforms] : factoryEdits) { factoryTransforms.push_back({structuralDimensions.value(key), transforms}); }
         patchJavaProject(graph, *structuralRoot, std::move(updates), tileMaps, newDimensions, materialEdits, terrainLayers, customLayers, combinedLayers,
-                         annotations, cavePatches, trees);
+                         annotations, cavePatches, trees, factoryTransforms);
         data = java::write(graph);
     }
     const auto compressed = altered ? nbt::zip(data, true) : QByteArray{};

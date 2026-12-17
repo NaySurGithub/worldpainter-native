@@ -127,6 +127,10 @@ void checkJavaTileEdit(const QString &source, const QString &path, const QString
     document.replace(imported.project());
     if (edit == "expand" || edit == "expand-noise") {
         document.resizeWorld({-128, 0, 256, 128});
+    } else if (edit == "extend-west") {
+        const auto bounds = document.world().bounds;
+        document.resizeWorld(QRect(QPoint((bounds.left() >> 7) * 128 - 128, (bounds.top() >> 7) * 128),
+                                   QPoint(bounds.right(), ((bounds.bottom() >> 7) + 1) * 128 - 1)));
     } else if (edit == "replace") {
         document.resizeWorld({-128, 0, 128, 128});
         document.setSpawn({-64, 64});
@@ -146,7 +150,18 @@ void checkJavaTileEdit(const QString &source, const QString &path, const QString
     writeLegacyCopy(imported.sourceBytes, project, path);
     const auto edited = readLegacyWorld(path);
     require(edited.world.spawn == surface.spawn, "Structural edits retain spawn");
-    if (edit == "expand-noise") {
+    if (edit == "extend-west") {
+        require(edited.world.bounds == surface.bounds, "The extended Java project keeps its bounds");
+    } else if (edit == "expand-noise") {
+        for (qsizetype i = 0; i < std::min(edited.world.cells.size(), surface.cells.size()); ++i) {
+            const auto &a = edited.world.cells[i], &b = surface.cells[i];
+            if (a == b) { continue; }
+            qWarning("first differing column %lld: height %g/%g terrain %d/%d biome %d/%d explicit %d/%d layers %d/%d forest %d/%d present %d/%d absent %d/%d",
+                     qlonglong(i), a.height, b.height, int(a.terrain), int(b.terrain), int(a.biome), int(b.biome), a.biomeExplicit, b.biomeExplicit,
+                     a.layers, b.layers, a.forest[0] + a.forest[1] * 16 + a.forest[2] * 256 + a.forest[3] * 4096,
+                     b.forest[0] + b.forest[1] * 16 + b.forest[2] * 256 + b.forest[3] * 4096, a.present, b.present, a.storedAbsent, b.storedAbsent);
+            break;
+        }
         require(edited.world.bounds == surface.bounds && edited.world.cells == surface.cells &&
                 edited.world.at({-1, 0}).rawHeight() != edited.world.at({-128, 127}).rawHeight(),
                 "The saved noise extension retains the generated terrain");
@@ -1768,6 +1783,50 @@ int main(int argc, char **argv) {
                     QFile created(arguments[i]), reference(arguments[i + 2]);
                     require(created.open(QIODevice::ReadOnly) && reference.open(QIODevice::ReadOnly) &&
                             created.readAll() == reference.readAll(), "Authored Java factory bytes differ from the reference");
+                }
+            }
+            return 0;
+        }
+        if ((arguments.size() == 4 && arguments[1] == "--factory-resize-parity") ||
+            (arguments.size() >= 6 && arguments[1] == "--factory-transform-parity")) {
+            // Extend a Java project with its own tile factory (after scaling or rotating it with
+            // --factory-transform-parity <source> <java> scale <percent> | transform <degrees> <dx> <dy>), and compare
+            // every column and Ground Cover bit with the project Java WorldPainter edited the same way.
+            QTemporaryDir directory;
+            require(directory.isValid(), "Could not create a factory resize directory");
+            const auto output = directory.filePath("resized.world");
+            if (arguments[1] == "--factory-resize-parity") {
+                checkJavaTileEdit(arguments[2], output, "expand-noise");
+            } else {
+                const auto imported = readLegacyWorld(arguments[2]);
+                Document document;
+                document.replace(imported.project());
+                if (arguments[4] == "scale") { document.scaleWorld(arguments[5].toInt()); }
+                else { document.transformWorld(arguments[5].toInt(), QPoint(arguments.value(6).toInt(), arguments.value(7).toInt())); }
+                const auto transformed = directory.filePath("transformed.world");
+                writeLegacyCopy(imported.sourceBytes, document.project(), transformed);
+                checkJavaTileEdit(transformed, output, "extend-west");
+            }
+            const auto actual = readLegacyWorld(output).world, expected = readLegacyWorld(arguments[3]).world;
+            require(actual.bounds == expected.bounds, "The resized bounds match Java");
+            int differing = 0;
+            for (int z = expected.bounds.top(); z <= expected.bounds.bottom(); ++z) {
+                for (int x = expected.bounds.left(); x <= expected.bounds.right(); ++x) {
+                    const auto &a = actual.at({x, z}), &b = expected.at({x, z});
+                    if (a.present != b.present || a.rawHeight() != b.rawHeight() || a.water != b.water || a.terrain != b.terrain ||
+                        a.layers != b.layers || a.forest != b.forest || a.biomeExplicit != b.biomeExplicit || a.resourceLevel != b.resourceLevel) {
+                        ++differing;
+                    }
+                }
+            }
+            require(differing == 0, QStringLiteral("%1 columns differ from Java's resize").arg(differing).toStdString().c_str());
+            for (auto it = expected.groundCover.cbegin(); it != expected.groundCover.cend(); ++it) {
+                const auto found = actual.groundCover.constFind(it.key());
+                require(found != actual.groundCover.cend() && found->settings == it->settings, "Generated Ground Cover keeps Java's layer");
+                for (int z = expected.bounds.top(); z <= expected.bounds.bottom(); ++z) {
+                    for (int x = expected.bounds.left(); x <= expected.bounds.right(); ++x) {
+                        require(actual.hasGroundCover(*found, {x, z}) == expected.hasGroundCover(*it, {x, z}), "Ground Cover paint matches Java");
+                    }
                 }
             }
             return 0;

@@ -52,6 +52,8 @@ inline int javaHeightFilterLevel(int height, int start, int fullStart, int fullE
     return 15;
 }
 
+QString javaCustomLayerId(const java::Object &layer);
+std::optional<GroundCoverSettings> javaGroundCover(const java::Object &layer);
 TerrainTheme javaFactoryTheme(const java::Object &factory, const World &world);
 bool fillJavaTileFactory(const java::Object &factory, DimensionKey key, World &world, QRect retained);
 TerrainMaterial readJavaMaterial(const java::Object &material);
@@ -106,6 +108,11 @@ struct JavaTreeSettingsEdit {
     const std::array<std::optional<TreeLayerSettings>, 4> *settings;
 };
 
+struct JavaFactoryTransformEdit {
+    const java::Object *dimension;
+    const QVector<HeightMapTransform> *transforms;
+};
+
 struct JavaCavePatchEdit {
     const java::Object *dimension;
     Layer layer;
@@ -135,6 +142,7 @@ void patchJavaProject(java::Stream &graph, const java::Object &root, std::vector
                       const std::vector<JavaCustomLayerEdit> &customLayers, const std::vector<JavaCombinedLayerEdit> &combinedLayers,
                       const std::vector<JavaAnnotationEdit> &annotations,
                       const std::vector<JavaCavePatchEdit> &cavePatches,
-                      const std::vector<JavaTreeSettingsEdit> &treeSettings = {});
+                      const std::vector<JavaTreeSettingsEdit> &treeSettings = {},
+                      const std::vector<JavaFactoryTransformEdit> &factoryTransforms = {});
 
 } // namespace wp
