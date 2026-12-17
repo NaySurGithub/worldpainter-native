@@ -57,6 +57,7 @@ public final class TunnelsReference {
         switch (args[0]) {
             case "world" -> build(args[1].equals("112"), new File(args[2]), false, false);
             case "objects-world" -> build(args[1].equals("112"), new File(args[2]), true, false);
+            case "cavefloor-world" -> buildCaveFloor(args[1].equals("112"), new File(args[2]));
             case "floating-world" -> buildFloating(args[1].equals("112"), new File(args[2]));
             case "roof-world" -> build(args[1].equals("112"), new File(args[2]), true, true);
             case "export" -> export(load(args[1]), new File(args[2]));
@@ -293,6 +294,66 @@ public final class TunnelsReference {
                 }
             }
         }
+        final var method = WorldIO.class.getDeclaredMethod("getMetadata");
+        method.setAccessible(true);
+        @SuppressWarnings("unchecked")
+        final var metadata = (Map<String, Object>) method.invoke(new WorldIO(world));
+        metadata.put(World2.METADATA_KEY_TIMESTAMP, new Date(FIXED_TIME));
+        try (var out = new ObjectOutputStream(new GZIPOutputStream(new FileOutputStream(file)))) {
+            out.writeObject(metadata);
+            out.writeObject(world);
+        }
+    }
+
+    // A Custom Cave/Tunnel layer with a floor dimension: the cave floor, its flooding and its biome come from that
+    // dimension, and its top layer is laid where the cave has room.
+    private static void buildCaveFloor(boolean legacy, File file) throws Exception {
+        final var platform = legacy ? DefaultPlugin.JAVA_ANVIL : DefaultPlugin.JAVA_ANVIL_1_21_11;
+        final int minHeight = legacy ? 0 : -64, maxHeight = legacy ? 256 : 320;
+        final var factory = TileFactoryFactory.createFlatTileFactory(123L, Terrain.STONE, minHeight, maxHeight, 58, minHeight, false, false);
+        factory.setTheme(org.pepsoft.worldpainter.themes.SimpleTheme.createSingleTerrain(Terrain.STONE, minHeight, maxHeight, minHeight));
+        final var world = new World2(platform, 123L, factory);
+        world.setName("Controlled Tunnels");
+        world.setSpawnPoint(new Point(64, 64));
+        world.setMapFeatures(false);
+        world.setCreateGoodiesChest(false);
+        final var surface = world.getDimension(Dimension.Anchor.NORMAL_DETAIL);
+        surface.setSubsurfaceMaterial(Terrain.STONE);
+        surface.setLayerSettings(Resources.INSTANCE, null);
+        final Tile tile = factory.createTile(0, 0), second = factory.createTile(1, 0);
+        surface.addTile(tile);
+        surface.addTile(second);
+        for (Tile area : List.of(tile, second)) {
+            for (int x = 0; x < 128; x++) {
+                for (int z = 0; z < 128; z++) { area.setHeight(x, z, 60 + (x * 7 + z * 3 + area.getX() * 11) % 9); }
+            }
+        }
+        final var cave = layer("Reference tunnel floored", "Floored cave", Color.ORANGE);
+        cave.setFloorMode(TunnelLayer.Mode.CUSTOM_DIMENSION);
+        cave.setRoofMode(TunnelLayer.Mode.FIXED_HEIGHT_ABOVE_FLOOR);
+        cave.setRoofLevel(12);
+        cave.setFloorWallDepth(3);
+        cave.setRoofWallDepth(4);
+        cave.setWallMaterial(material("Tunnel walls", "11111111-2222-4333-8444-555555555502", Material.COBBLESTONE, Material.MOSSY_COBBLESTONE));
+        if (!legacy) { cave.setTunnelBiome(175); }
+        final int id = 0;
+        final long seed = surface.getSeed() + id;
+        final var floorFactory = TileFactoryFactory.createNoiseTileFactory(seed, Terrain.GRASS, minHeight, maxHeight, 20, 23, false, false, 6, 1.0f);
+        final var floor = new Dimension(world, null, seed, floorFactory, new Dimension.Anchor(0, Dimension.Role.CAVE_FLOOR, false, id));
+        floor.setLayerSettings(Resources.INSTANCE, null);
+        world.addDimension(floor);
+        cave.setFloorDimensionId(id);
+        surface.setCustomLayers(new ArrayList<>(List.of(cave)));
+        for (Tile area : List.of(tile, second)) {
+            for (int x = 6; x < 122; x++) {
+                for (int z = 10; z < 100; z++) {
+                    if (area == second && x > 60) { continue; }
+                    if ((x / 20 + z / 20) % 4 == 3) { continue; }
+                    area.setBitLayerValue(cave, x, z, true);
+                }
+            }
+        }
+        cave.updateFloorDimension(surface, "Floored cave Floor");
         final var method = WorldIO.class.getDeclaredMethod("getMetadata");
         method.setAccessible(true);
         @SuppressWarnings("unchecked")

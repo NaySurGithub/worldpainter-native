@@ -945,7 +945,12 @@ int main(int argc, char **argv) {
             // --tunnels-export <project.world> <12111|112> <output> [Java region or SHA-256 digest]
             const auto imported = readLegacyWorld(arguments[2]);
             require(floating || imported.world.tunnelLayers.size() == 3, "The tunnel fixture has its Custom Cave/Tunnel layers");
-            if (floating) {
+            if (floating && imported.world.tunnelLayers.contains("Reference tunnel floored")) {
+                const auto &layer = imported.world.tunnelLayers.value("Reference tunnel floored");
+                require(layer.floorMode == TunnelLayer::Mode::CustomDimension && layer.floorDimensionId == 0 &&
+                        imported.project().dimensions.contains(DimensionKey{.role = DimensionKey::Role::CaveFloor, .layer = 0}),
+                        "The cave floor dimension imports from Java");
+            } else if (floating) {
                 const auto &layers = imported.world.tunnelLayers;
                 require(layers.size() == 2 && layers.value("Reference floating islands").floating &&
                         layers.value("Reference floating islands").floorDimensionId == 0, "The Floating Dimension layers import from Java");

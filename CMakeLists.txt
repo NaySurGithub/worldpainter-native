@@ -199,6 +199,12 @@ if(BUILD_TESTING)
     add_test(NAME tunnels_floating_export_1_12 COMMAND worldpainter_checks --tunnels-floating-export
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/tunnels-floating-112.world" 112 "${CMAKE_CURRENT_BINARY_DIR}/tunnels-floating-1.12"
         71080cef1f246499099e3480cf8108a1e70b4f1458dbdd50747f640d7b2c4ca1)
+    add_test(NAME tunnels_cavefloor_export_1_21_11 COMMAND worldpainter_checks --tunnels-floating-export
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/tunnels-cavefloor-12111.world" 12111 "${CMAKE_CURRENT_BINARY_DIR}/tunnels-cavefloor-1.21.11"
+        bd5715a7e710a3e89d01682403f6637b1f053d9efcbd2920ae63cb4fa6ea0005)
+    add_test(NAME tunnels_cavefloor_export_1_12 COMMAND worldpainter_checks --tunnels-floating-export
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/tunnels-cavefloor-112.world" 112 "${CMAKE_CURRENT_BINARY_DIR}/tunnels-cavefloor-1.12"
+        9bb5cb310e0d52d2f0d8841056dafb6fc9f843c1cd7120d5d33a03ceab044cb6)
     add_test(NAME tunnels_export_1_12 COMMAND worldpainter_checks --tunnels-export
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/tunnels-112.world" 112 "${CMAKE_CURRENT_BINARY_DIR}/tunnels-1.12"
         1028547212c972aaf7a6e5750b981f9f378ca131bf0760cbc566c32539b20cc7)

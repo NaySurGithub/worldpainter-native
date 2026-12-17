@@ -393,7 +393,8 @@ int unpack(const Tag &container, int paletteSize, int index, int minimumBits) {
 }
 
 template <typename Value, std::size_t PaletteSize, std::size_t Count, typename Encoder>
-Tag palette(const std::array<Value, Count> &values, int minimumBits, Type type, bool worldPainter, Encoder encode, bool dense = false) {
+Tag palette(const std::array<Value, Count> &values, int minimumBits, Type type, bool worldPainter, Encoder encode, bool dense = false,
+            bool forceData = false) {
     std::array<int, PaletteSize> lookups{};
     QHash<int, int> extended;
     Tag::List entries;
@@ -408,7 +409,7 @@ Tag palette(const std::array<Value, Count> &values, int minimumBits, Type type, 
         indexes[i] = entry - 1;
     }
     Tag::Compound result;
-    if (entries.size() > 1 || (worldPainter && type == Type::Compound)) {
+    if (entries.size() > 1 || forceData || (worldPainter && type == Type::Compound)) {
         const int bits = std::max(minimumBits, int(std::bit_width(entries.size() - 1)));
         result["data"] = longArray(dense ? packDense(indexes, bits) : pack(indexes, bits));
     }
@@ -1364,6 +1365,11 @@ void applyJavaReread(Tag &tag) {
 }
 
 struct RenderedChunk {
+    // Sections whose biomes Java stores as a full array (MC118AnvilChunk.Section.biomes) because two biomes have been
+    // in them at some point; Java then writes biome data even when a single biome remains.
+    // 0: not checked yet, 1: a single biome (uniformBiomes), 2: mixed.
+    std::vector<quint8> mixedBiomes;
+    std::vector<Biome> uniformBiomes;
     std::array<Cell, ChunkColumns> columns;
     std::array<int, ChunkColumns> ground{};
     std::vector<SectionBlocks> blocks;
@@ -1389,6 +1395,35 @@ struct RenderedChunk {
     bool filled = false;
     std::vector<quint32> deferredStone;
 };
+
+// MC118AnvilChunk.setNamedBiome for a cave biome: records it and whether the section has held two biomes.
+void setSectionBiome(RenderedChunk &chunk, int section, int index, Biome biome) {
+    if (chunk.caveBiomes.empty()) {
+        BiomeSection unpainted;
+        unpainted.fill(Biome::Count);
+        chunk.caveBiomes.resize(chunk.blocks.size(), unpainted);
+    }
+    if (chunk.mixedBiomes.size() != chunk.blocks.size()) {
+        chunk.mixedBiomes.resize(chunk.blocks.size());
+        chunk.uniformBiomes.resize(chunk.blocks.size(), Biome::Plains);
+    }
+    auto &state = chunk.mixedBiomes[section];
+    if (state == 0) {
+        std::array<Biome, 64> current;
+        for (int i = 0; i < 64; ++i) { current[i] = quartBiome(chunk.columns, i % 4 * 4, i / 4 % 4 * 4); }
+        if (chunk.undergroundBiome) {
+            const int quartLayers = std::clamp((chunk.undergroundTop - (chunk.firstSection + section) * ChunkSize) / 4, 0, 4);
+            std::fill_n(current.begin(), quartLayers * 16, *chunk.undergroundBiome);
+        }
+        const auto &caves = chunk.caveBiomes[section];
+        for (int i = 0; i < 64; ++i) { if (caves[i] != Biome::Count) { current[i] = caves[i]; } }
+        const bool uniform = std::all_of(current.cbegin(), current.cend(), [&](Biome value) { return value == current[0]; });
+        state = uniform ? 1 : 2;
+        chunk.uniformBiomes[section] = current[0];
+    }
+    if (state == 1 && biome != chunk.uniformBiomes[section]) { state = 2; }
+    chunk.caveBiomes[section][index] = biome;
+}
 
 void applyAnnotations(RenderedChunk &chunk, const World &world, QPoint origin, const std::array<Block, 16> &wool,
                       const BlockCatalog &catalog) {
@@ -2721,14 +2756,9 @@ void setCaveBiome(RenderCache &chunks, QPoint point, int y, const CaveDecoration
     const int maximum = ((height - decoration.surface.depth(decoration.world, point, height, false)) & ~3) - 1;
     if (y > maximum) { return; }
     auto &chunk = chunks.at({floorDiv(point.x(), ChunkSize), floorDiv(point.y(), ChunkSize)});
-    if (chunk.caveBiomes.empty()) {
-        BiomeSection unpainted;
-        unpainted.fill(Biome::Count);
-        chunk.caveBiomes.resize(chunk.blocks.size(), unpainted);
-    }
     const int section = floorDiv(y, ChunkSize) - chunk.firstSection;
     const int index = ((y & 15) / 4) * 16 + ((point.y() & 15) / 4) * 4 + (point.x() & 15) / 4;
-    chunk.caveBiomes[section][index] = biome;
+    setSectionBiome(chunk, section, index, biome);
 }
 
 void renderDripstone(RenderCache &chunks, QPoint point, int y, int direction, int length, const CaveDecoration &decoration, JavaRandom &random) {
@@ -3483,11 +3513,12 @@ void visitTunnelColumns(RenderCache &chunks, const World &world, const TunnelLay
 
 // TunnelLayerExporter.carve for a Custom Cave/Tunnel layer without a floor dimension.
 void carveTunnelLayer(RenderCache &chunks, const World &world, const TunnelLayer &layer, QRect area, int minHeight, int minZ,
-                      int maxZ, qint64 seed, BlockCatalog &catalog, bool nameBased, bool biomes3D) {
-    const TunnelHelper helper(world, layer, seed);
+                      int maxZ, qint64 seed, BlockCatalog &catalog, bool nameBased, bool biomes3D, const ExportSettings &settings,
+                      const World *floor = nullptr, const SurfacePattern *floorPattern = nullptr) {
+    const TunnelHelper helper(world, layer, seed, floor);
     constexpr qint64 MaterialSeed = 0x688b2af137c77e0cLL;
     std::optional<CustomTerrainPattern> floorMaterial, wallMaterial, roofMaterial, fillMaterial;
-    if (layer.floorMaterial) { floorMaterial.emplace(*layer.floorMaterial, catalog, MaterialSeed); }
+    if (layer.floorMaterial && !floor) { floorMaterial.emplace(*layer.floorMaterial, catalog, MaterialSeed); }
     if (layer.wallMaterial) { wallMaterial.emplace(*layer.wallMaterial, catalog, MaterialSeed); }
     if (layer.roofMaterial) { roofMaterial.emplace(*layer.roofMaterial, catalog, MaterialSeed); }
     const auto present = [&](int x, int y) { return world.contains({x, y}); };
@@ -3549,7 +3580,7 @@ void carveTunnelLayer(RenderCache &chunks, const World &world, const TunnelLayer
     }
     const Block water = catalog.addFlowing(true), lava = catalog.addFlowing(false);
     std::optional<Biome> biome;
-    if (layer.tunnelBiome && biomes3D) {
+    if (layer.tunnelBiome && biomes3D && !floor) {
         const auto known = std::find(std::begin(JavaBiomeIds), std::end(JavaBiomeIds), *layer.tunnelBiome);
         if (known == std::end(JavaBiomeIds)) { throw std::runtime_error("This Custom Cave/Tunnel layer uses a biome the exporter does not support."); }
         biome = Biome(known - std::begin(JavaBiomeIds));
@@ -3560,39 +3591,85 @@ void carveTunnelLayer(RenderCache &chunks, const World &world, const TunnelLayer
         chunk.blocks[section][(z & 15) * ChunkColumns + (y & 15) * ChunkSize + (x & 15)] = block;
         return true;
     };
+    // With a floor dimension the flooding and the cave biome come from that dimension, column by column.
+    const auto floorCell = [&](int x, int y) -> const Cell * {
+        if (!floor || !floor->bounds.contains({x, y})) { return nullptr; }
+        return &floor->at({x, y});
+    };
     visitTunnelColumns(chunks, world, layer, helper, area, minZ, maxZ, [&](RenderedChunk &chunk, const TunnelColumn &column) {
         const int x = column.x, y = column.y;
         if (voidAt(x, y)) { return; }
         const int waterLevel = waterAt(x, y), terrainHeight = column.terrainHeight;
-        const int flood = layer.floodLevel;
+        const auto *below = floorCell(x, y);
+        const int flood = floor ? (below ? int(below->water) : std::numeric_limits<int>::min()) : layer.floodLevel;
+        const bool floodWithLava = floor ? (below && hasLayer(*below, Layer::Lava)) : layer.floodWithLava;
+        std::optional<Biome> columnBiome = biome;
+        if (floor && biomes3D) {
+            columnBiome = below ? resolvedBiome(*floor, *below, javaRound(below->height), Overworld) : Biome::Plains;
+        }
         for (int z = std::min(removeWater ? std::max(terrainHeight, waterLevel) : terrainHeight, column.roof); z > column.floor; --z) {
             if (!(removeWater || z <= terrainHeight || z > waterLevel)) { continue; }
-            if (z <= flood) { setBlock(chunk, x, y, z, layer.floodWithLava ? lava : water); }
+            if (z <= flood) { setBlock(chunk, x, y, z, floodWithLava ? lava : water); }
             else { setBlock(chunk, x, y, z, single ? *single : fillMaterial->sample({x, y}, float(z), 0, false)); }
-            if (biome) {
-                if (chunk.caveBiomes.empty()) {
-                    BiomeSection unpainted;
-                    unpainted.fill(Biome::Count);
-                    chunk.caveBiomes.resize(chunk.blocks.size(), unpainted);
-                }
+            if (const auto biome = columnBiome) {
                 const int section = floorDiv(z, ChunkSize) - chunk.firstSection;
-                if (section >= 0 && section < int(chunk.caveBiomes.size())) {
-                    chunk.caveBiomes[section][((z & 15) / 4) * 16 + ((y & 15) / 4) * 4 + (x & 15) / 4] = *biome;
+                if (section >= 0 && section < int(chunk.blocks.size())) {
+                    setSectionBiome(chunk, section, ((z & 15) / 4) * 16 + ((y & 15) / 4) * 4 + (x & 15) / 4, *biome);
                 }
             }
         }
         if (column.floor == minHeight) {
-            if (flood > minHeight) { setBlock(chunk, x, y, minHeight, layer.floodWithLava ? Block::Lava : Block::Water); }
+            if (flood > minHeight) { setBlock(chunk, x, y, minHeight, floodWithLava ? Block::Lava : Block::Water); }
             else { setBlock(chunk, x, y, minHeight, single ? *single : fillMaterial->sample({x, y}, float(minHeight), 0, false)); }
         }
     });
+    if (!floor) { return; }
+    // The floor dimension's top layer where the cave has room (WorldPainterChunkFactory.applyTopLayer with
+    // onlyWhereSolid), from the bottom of the world.
+    const auto &pattern = *floorPattern;
+    const bool bedrock = !pattern.bottomless();
+    const auto floorHeight = [&](QPoint point) {
+        if (!floor->bounds.contains(point)) { return std::numeric_limits<int>::max(); }
+        const auto &cell = floor->at(point);
+        if (!cell.present && !cell.hasHiddenHeightSample) { return std::numeric_limits<int>::max(); }
+        return javaRound(cell.height);
+    };
+    visitTunnelColumns(chunks, world, layer, helper, area, minZ, maxZ, [&](RenderedChunk &chunk, const TunnelColumn &column) {
+        const int x = column.x, y = column.y;
+        if (voidAt(x, y)) { return; }
+        const auto *cell = floorCell(x, y);
+        if (!cell) { return; }
+        const QPoint point(x, y);
+        const int height = javaRound(cell->height);
+        int subsurfaceMax = height - pattern.depth(*floor, point, height, false);
+        if (floor->surfaceSettings && floor->surfaceSettings->coverSteepTerrain) {
+            for (const auto step : {QPoint(-1, 0), QPoint(1, 0), QPoint(0, -1), QPoint(0, 1)}) {
+                subsurfaceMax = std::min(subsurfaceMax, floorHeight(point + step));
+            }
+        }
+        const int top = std::min(std::max(height, int(cell->water)), maxZ);
+        const bool lavaFlood = cell->water > height && hasLayer(*cell, Layer::Lava);
+        for (int z = std::max(subsurfaceMax + 1, minHeight + (bedrock ? 1 : 0)); z <= top; ++z) {
+            const int section = floorDiv(z, ChunkSize) - chunk.firstSection;
+            if (section < 0 || section >= int(chunk.blocks.size())) { continue; }
+            auto &existing = chunk.blocks[section][(z & 15) * ChunkColumns + (y & 15) * ChunkSize + (x & 15)];
+            if (catalog.info(existing).veryInsubstantial) { continue; }
+            if (z <= height) {
+                const Block base = z == height && hasLayer(*cell, Layer::Sand) ? Block::Sand : terrainBlock(cell->terrain);
+                existing = pattern.topMaterial(*cell, point, z, height, base);
+            } else {
+                existing = lavaFlood ? Block::Lava : Block::Water;
+            }
+        }
+    });
+    Q_UNUSED(settings)
 }
 
 // AbstractTunnelLayerExporter.addFeatures without a floor dimension: the floor layers (TunnelLayer.LayerSettings), applied
 // to the column above the floor through their IncidentalLayerExporter.
 void tunnelFloorLayers(RenderCache &chunks, const World &world, const TunnelLayer &layer, QRect area, QRect exported, int minZ, int maxZ,
                        qint64 seed, ObjectWorld &target, JavaRandom &plantsRandom, bool bottomless, BlockCatalog &catalog,
-                       std::vector<ObjectPlacementFixup> &fixups) {
+                       std::vector<ObjectPlacementFixup> &fixups, const World *floor = nullptr) {
     if (layer.floorLayers.isEmpty() && layer.roofLayers.isEmpty()) { return; }
     for (const auto &entry : layer.roofLayers) {
         if (!entry.plants && !entry.groundCover && !entry.objects) {
@@ -3636,7 +3713,7 @@ void tunnelFloorLayers(RenderCache &chunks, const World &world, const TunnelLaye
             }
         }
     };
-    const auto shared = std::make_shared<const TunnelHelper>(world, layer, seed);
+    const auto shared = std::make_shared<const TunnelHelper>(world, layer, seed, floor);
     const TunnelHelper &helper = *shared;
     std::vector<std::optional<NoiseHeight>> noise;
     for (int i = 0; i < int(layer.floorLayers.size()); ++i) {
@@ -3660,7 +3737,8 @@ void tunnelFloorLayers(RenderCache &chunks, const World &world, const TunnelLaye
     };
     std::vector<qint32> hashes;
     for (const auto &entry : layer.floorLayers) { hashes.push_back(qint32(javaHash(entry.id))); }
-    if (!layer.floorLayers.isEmpty()) {
+    // With a floor dimension Java renders that dimension's layers instead of the floor layers.
+    if (!layer.floorLayers.isEmpty() && !floor) {
     visitTunnelColumns(chunks, world, layer, helper, area, minZ, maxZ, [&](RenderedChunk &, const TunnelColumn &column) {
         const int z = column.floor + 1;
         for (int i = 0; i < int(layer.floorLayers.size()); ++i) {
@@ -4579,8 +4657,10 @@ QByteArray chunkData(RenderedChunk &chunk, int chunkX, int chunkZ, qint64 now, c
             if (writtenSections) { writtenSections->push_back(section); }
             auto blocksTag = palette<Block, int(Block::Count)>(states, 4, Type::Compound, referenceFormat && hasBlocks,
                 [&](Block block) { return catalog.state(block, referenceFormat); });
+            const bool mixed = referenceFormat && section - firstSection < int(chunk.mixedBiomes.size()) &&
+                               chunk.mixedBiomes[section - firstSection] == 2;
             auto biomeTag = palette<Biome, int(Biome::Count)>(sectionBiomes, 1, Type::String, referenceFormat,
-                                                             [](Biome biome) { return string(id(biomes[int(biome)])); });
+                                                             [](Biome biome) { return string(id(biomes[int(biome)])); }, false, mixed);
             if (referenceFormat) {
                 sections.push_back(ordered({{"block_states", std::move(blocksTag)}, {"biomes", std::move(biomeTag)},
                                             {"Y", byte(section)}}));
@@ -5304,7 +5384,8 @@ void replaceRegionChunk(QFile &file, quint32 entry, int slot, const QByteArray &
 
 } // namespace
 
-static void exportDimension(const World &world, const World *ceiling, const QMap<int, const World *> &floatingFloors, const QDir &output,
+static void exportDimension(const World &world, const World *ceiling, const QMap<int, const World *> &floatingFloors,
+                            const QMap<int, const World *> &caveFloors, const QDir &output,
                             DimensionKey key, bool separated, qint64 now,
                             const ExportSettings &settings, const std::optional<QRect> &selection, const Progress &progress) {
     const auto regionDirectory = regionPath(key, separated);
@@ -5424,6 +5505,24 @@ static void exportDimension(const World &world, const World *ceiling, const QMap
                                                       std::make_unique<SurfaceObjects>(floorSeed, nameBasedFormat), floorSeed});
             floatingIslands.back().pattern->shareStoneRandom(&stoneMixRandom);
         }
+    }
+    // Cave floor dimensions of Custom Cave/Tunnel layers with a floor dimension.
+    std::map<const TunnelLayer *, std::pair<const World *, std::unique_ptr<SurfacePattern>>> caveFloorPatterns;
+    for (const auto &layer : world.tunnelLayers) {
+        if (layer.floating || layer.floorMode != TunnelLayer::Mode::CustomDimension || !layer.floorDimensionId) { continue; }
+        if (!layer.exportLayer || layer.painted.isEmpty() || !layer.painted.count(true)) { continue; }
+        require(caveFloors.contains(*layer.floorDimensionId), "A Custom Cave/Tunnel layer has no floor dimension in this project.");
+        const auto *floor = caveFloors.value(*layer.floorDimensionId);
+        require(floor->groundCover.isEmpty() && floor->plantLayers.isEmpty() && floor->objectLayers.isEmpty() && floor->tunnelLayers.isEmpty() &&
+                floor->combinedLayers.isEmpty() && floor->undergroundPockets.isEmpty() &&
+                std::none_of(floor->cells.cbegin(), floor->cells.cend(), [](const Cell &cell) {
+                    return cell.present && (cell.resourceLevel || cell.cavernLevel || cell.chasmLevel || cell.caveLevel || hasLayer(cell, Layer::Frost) ||
+                                            std::any_of(cell.forest.cbegin(), cell.forest.cend(), [](auto level) { return level > 0; }));
+                }),
+                "Layers painted on a cave floor dimension are not supported by this exporter yet.");
+        auto floorPattern = std::make_unique<SurfacePattern>(*floor, settings, key, catalog);
+        floorPattern->shareStoneRandom(&stoneMixRandom);
+        caveFloorPatterns.emplace(&layer, std::pair{floor, std::move(floorPattern)});
     }
     const auto renderTerrain = [&](int x, int z, RenderedChunk *prefilled = nullptr) {
         if (selection && !selection->contains(x * ChunkSize, z * ChunkSize)) { return RenderedChunk{}; }
@@ -5877,8 +5976,10 @@ static void exportDimension(const World &world, const World *ceiling, const QMap
             const auto seed = world.surfaceSettings ? world.surfaceSettings->terrainSeed : world.seed;
             const bool nameBased = settings.edition != Edition::Java112 && settings.edition != Edition::McRegion;
             for (const auto *layer : tunnelLayers) {
+                const auto floor = caveFloorPatterns.find(layer);
                 carveTunnelLayer(cache, world, *layer, area, minY, pattern.bottomless() ? minY : minY + 1, maxY, seed, catalog, nameBased,
-                                 settings.edition <= Edition::Java115);
+                                 settings.edition <= Edition::Java115, settings, floor == caveFloorPatterns.end() ? nullptr : floor->second.first,
+                                 floor == caveFloorPatterns.end() ? nullptr : floor->second.second.get());
             }
         }
         if (tunnels) { carveTunnels(cache, world, pattern, core, minY, maxY, caves, decorateTunnels ? &cuts : nullptr, catalog); }
@@ -5890,8 +5991,9 @@ static void exportDimension(const World &world, const World *ceiling, const QMap
             CacheObjectWorld target(cache, catalog, minY, maxHeight, settings.edition != Edition::Java112 && settings.edition != Edition::McRegion);
             const auto seed = world.surfaceSettings ? world.surfaceSettings->terrainSeed : world.seed;
             for (const auto *layer : tunnelLayers) {
+                const auto floor = caveFloorPatterns.find(layer);
                 tunnelFloorLayers(cache, world, *layer, area, core, pattern.bottomless() ? minY : minY + 1, maxY, seed, target, plantsRandom,
-                                  pattern.bottomless(), catalog, regionFixups);
+                                  pattern.bottomless(), catalog, regionFixups, floor == caveFloorPatterns.end() ? nullptr : floor->second.first);
             }
         }
         if (decorateTunnels) {
@@ -6036,13 +6138,13 @@ void exportAnvil(const Project &project, const QString &destination, const Expor
         const auto ceiling = project.dimensions.constFind(DimensionKey{.id = key.id, .inverted = true});
         const auto expandedCeiling = ceiling == project.dimensions.cend() ? std::optional<World>{} : expanded(ceiling.value());
         const auto *roof = expandedCeiling ? &*expandedCeiling : ceiling == project.dimensions.cend() ? nullptr : &ceiling.value();
-        QMap<int, const World *> floatingFloors;
+        QMap<int, const World *> floatingFloors, caveFloors;
         for (auto it = project.dimensions.cbegin(); it != project.dimensions.cend(); ++it) {
-            if (it.key().id == key.id && !it.key().inverted && it.key().role == DimensionKey::Role::FloatingFloor) {
-                floatingFloors.insert(it.key().layer, &it.value());
-            }
+            if (it.key().id != key.id || it.key().inverted) { continue; }
+            if (it.key().role == DimensionKey::Role::FloatingFloor) { floatingFloors.insert(it.key().layer, &it.value()); }
+            if (it.key().role == DimensionKey::Role::CaveFloor) { caveFloors.insert(it.key().layer, &it.value()); }
         }
-        exportDimension(detail, roof, floatingFloors, output, key, separated, now,
+        exportDimension(detail, roof, floatingFloors, caveFloors, output, key, separated, now,
                         settings, selection, [&](int percent) {
             return !progress || progress((completed * 99 + percent) / count);
         });
