@@ -62,7 +62,7 @@ public final class TunnelsReference {
             case "world" -> build(args[1].equals("112"), new File(args[2]), false, false);
             case "objects-world" -> build(args[1].equals("112"), new File(args[2]), true, false);
             case "ceiling-world" -> buildCeiling(args[1].equals("112"), new File(args[2]));
-            case "ceiling-floors-world" -> buildCeilingFloors(args[1].equals("112"), new File(args[2]));
+            case "ceiling-floors-world" -> buildCeilingFloors(args[1].equals("112"), new File(args[2]), args.length > 3 && args[3].equals("biomes"));
             case "ceiling-caves-world" -> buildCeilingCaves(args[1].equals("112"), new File(args[2]), args.length < 4 || !args[3].equals("tunnels-only"));
             case "cavefloor-world" -> buildCaveFloor(args[1].equals("112"), new File(args[2]), args.length > 3 && args[3].equals("layers"),
                     args.length > 3 && args[3].equals("cover"));
@@ -436,7 +436,7 @@ public final class TunnelsReference {
 
     // A thick ceiling with a Custom Cave/Tunnel layer whose floor comes from a cave floor dimension and a Floating
     // Dimension layer, both anchored to the ceiling, with Plants, Custom Objects, Frost and Ground Cover on their floors.
-    private static void buildCeilingFloors(boolean legacy, File file) throws Exception {
+    private static void buildCeilingFloors(boolean legacy, File file, boolean biomes) throws Exception {
         final var platform = legacy ? DefaultPlugin.JAVA_ANVIL : DefaultPlugin.JAVA_ANVIL_1_21_11;
         final int minHeight = legacy ? 0 : -64, maxHeight = legacy ? 256 : 320;
         final var factory = TileFactoryFactory.createFlatTileFactory(123L, Terrain.STONE, minHeight, maxHeight, 58, minHeight, false, false);
@@ -483,6 +483,13 @@ public final class TunnelsReference {
         island.setRoofLevel(12);
         island.setRoofWallDepth(5);
         island.setBottomEdgeShape(TunnelLayer.EdgeShape.ROUNDED);
+        if (biomes) {
+            // AbstractWorldExporter.mergeCeilingChunk does not copy the ceiling chunk's biomes, so these do not reach
+            // the export.
+            island.setApplyBiomesAboveGround(true);
+            island.setApplyBiomesBelowGround(true);
+            island.setBiomeHeightAboveGround(10);
+        }
         final var islandFactory = TileFactoryFactory.createNoiseTileFactory(125L, Terrain.GRASS, minHeight, maxHeight, 20, 30, false, false, 8, 1.0f);
         final var islandFloor = new Dimension(world, null, 125L, islandFactory, new Dimension.Anchor(0, Dimension.Role.FLOATING_FLOOR, true, 1));
         islandFloor.setLayerSettings(Resources.INSTANCE, null);
@@ -499,6 +506,14 @@ public final class TunnelsReference {
         island.updateFloorDimension(roof, "Ceiling islands Floor");
         paintFloorLayers(caveFloor, "cave");
         paintFloorLayers(islandFloor, "island");
+        if (biomes) {
+            for (Tile area : islandFloor.getTiles()) {
+                for (int x = 0; x < 128; x++) {
+                    for (int z = 0; z < 128; z++) { area.setLayerValue(org.pepsoft.worldpainter.layers.Biome.INSTANCE, x, z, (x / 4 + z / 4) % 2 == 0 ? 4 : 1); }
+                }
+            }
+            islandFloor.setUndergroundBiome(legacy ? 3 : 174);
+        }
         final var method = WorldIO.class.getDeclaredMethod("getMetadata");
         method.setAccessible(true);
         @SuppressWarnings("unchecked")
