@@ -1,3 +1,4 @@
+#include <limits>
 #include "mcp_server.h"
 #include "plants.h"
 #include "anvil.h"
@@ -95,6 +96,19 @@ QJsonArray customLayers(const World &world, std::optional<QPoint> point = std::n
         if (point) { layer["value"] = world.hasGroundCover(it.value(), *point); }
         layers.append(layer);
     }
+    for (auto it = world.tunnelLayers.cbegin(); it != world.tunnelLayers.cend(); ++it) {
+        QJsonObject layer{{"id", it.key()}, {"name", it->name}, {"type", "Custom Cave/Tunnel"}};
+        if (point) { layer["value"] = world.hasBitLayer(it.key(), *point); }
+        else {
+            static const char *modes[]{"fixed height", "constant depth", "inverted depth", "floor dimension", "fixed height above floor"};
+            layer["floorMode"] = modes[int(it->floorMode)];
+            layer["floorLevel"] = it->floorLevel;
+            layer["roofMode"] = modes[int(it->roofMode)];
+            layer["roofLevel"] = it->roofLevel;
+            if (it->floodLevel != std::numeric_limits<int>::min()) { layer["floodLevel"] = it->floodLevel; layer["floodWithLava"] = it->floodWithLava; }
+        }
+        layers.append(layer);
+    }
     for (auto it = world.plantLayers.cbegin(); it != world.plantLayers.cend(); ++it) {
         QJsonObject layer{{"id", it.key()}, {"name", it->name}, {"type", "Plants"}};
         if (point) {
@@ -155,16 +169,18 @@ QJsonArray customLayers(const World &world, std::optional<QPoint> point = std::n
 CustomLayerTarget customLayerTarget(const World &world, const QJsonValue &value) {
     const auto id = value.toString();
     const bool cover = world.groundCover.contains(id), pockets = world.undergroundPockets.contains(id), combined = world.combinedLayers.contains(id);
-    const bool plants = world.plantLayers.contains(id), objects = world.objectLayers.contains(id);
-    if (int(cover) + int(pockets) + int(combined) + int(plants) + int(objects) != 1) { throw std::invalid_argument("Choose a unique custom layer ID from world_info."); }
+    const bool plants = world.plantLayers.contains(id), objects = world.objectLayers.contains(id), tunnel = world.tunnelLayers.contains(id);
+    if (int(cover) + int(pockets) + int(combined) + int(plants) + int(objects) + int(tunnel) != 1) { throw std::invalid_argument("Choose a unique custom layer ID from world_info."); }
     using Type = CustomLayerTarget::Type;
-    return {cover ? Type::GroundCover : pockets ? Type::UndergroundPockets : plants ? Type::Plants : objects ? Type::Objects : Type::Combined, id};
+    return {cover ? Type::GroundCover : pockets ? Type::UndergroundPockets : plants ? Type::Plants : objects ? Type::Objects
+            : tunnel ? Type::Tunnel : Type::Combined, id};
 }
 
 void chooseBrushLayer(const World &world, Brush &brush, const QString &name, const QJsonValue &layerId) {
     if (!layerId.isUndefined()) {
         auto layer = customLayerTarget(world, layerId);
-        if (layer.type == CustomLayerTarget::Type::GroundCover || layer.type == CustomLayerTarget::Type::Plants) {
+        if (layer.type == CustomLayerTarget::Type::GroundCover || layer.type == CustomLayerTarget::Type::Plants ||
+            layer.type == CustomLayerTarget::Type::Tunnel) {
             brush.groundCover = std::move(layer.id);
         }
         else if (layer.type == CustomLayerTarget::Type::UndergroundPockets || layer.type == CustomLayerTarget::Type::Objects) {
@@ -190,6 +206,9 @@ void chooseBrushLayer(const World &world, Brush &brush, const QString &name, con
         if (name.compare(it->settings.name, Qt::CaseInsensitive) == 0) { brush.groundCover = it.key(); ++matches; }
     }
     for (auto it = world.plantLayers.cbegin(); it != world.plantLayers.cend(); ++it) {
+        if (name.compare(it->name, Qt::CaseInsensitive) == 0) { brush.groundCover = it.key(); ++matches; }
+    }
+    for (auto it = world.tunnelLayers.cbegin(); it != world.tunnelLayers.cend(); ++it) {
         if (name.compare(it->name, Qt::CaseInsensitive) == 0) { brush.groundCover = it.key(); ++matches; }
     }
     for (auto it = world.undergroundPockets.cbegin(); it != world.undergroundPockets.cend(); ++it) {

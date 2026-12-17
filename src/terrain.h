@@ -80,7 +80,7 @@ enum class FlattenMode { Both, RaiseOnly, LowerOnly };
 enum class SelectionFilter { Anywhere, Inside, Outside };
 enum class Landscape { Archipelago, Mountains, Hills, Flat };
 struct CustomLayerTarget {
-    enum class Type { GroundCover, UndergroundPockets, Combined, Plants, Objects };
+    enum class Type { GroundCover, UndergroundPockets, Combined, Plants, Objects, Tunnel };
     Type type;
     QString id;
     bool operator==(const CustomLayerTarget &) const = default;
@@ -349,6 +349,64 @@ struct CustomObjectLayer {
     bool operator==(const CustomObjectLayer &) const = default;
 };
 
+// WorldPainter's TunnelLayer (Custom Cave/Tunnel). Mode values follow TunnelLayer.Mode, FillMode and EdgeShape.
+struct TunnelLayer {
+    enum class Mode : quint8 { FixedHeight, ConstantDepth, InvertedDepth, CustomDimension, FixedHeightAboveFloor };
+    enum class Fill : quint8 { CaveAir, Air, Light, MixedMaterial };
+    enum class Edge : quint8 { Sheer, Linear, Smooth, Rounded };
+    using Noise = CustomTerrain::Variation;
+    QString name;
+    QString description;
+    QString palette = "Custom Layers";
+    std::optional<int> exportIndex;
+    std::optional<int> paletteIndex;
+    QRgb color = 0xffff8000;
+    float opacity = 1;
+    int biome = -1;
+    bool hidden = false;
+    bool exportLayer = true;
+    bool discrete = false;
+    QByteArray icon;
+    QByteArray pattern;
+    bool floating = false;
+    Mode roofMode = Mode::FixedHeightAboveFloor, floorMode = Mode::FixedHeight;
+    int roofLevel = 16, floorLevel = 32, floorWallDepth = 4, roofWallDepth = 4;
+    int roofMin = std::numeric_limits<int>::min(), roofMax = std::numeric_limits<int>::max();
+    int floorMin = std::numeric_limits<int>::min(), floorMax = std::numeric_limits<int>::max();
+    int floodLevel = std::numeric_limits<int>::min();
+    bool stalactites = false, stalagmites = false, floodWithLava = false, removeWater = false;
+    std::optional<CustomTerrain> floorMaterial, wallMaterial, roofMaterial, fillMaterial;
+    std::optional<Noise> floorNoise, roofNoise, wallNoise;
+    std::optional<int> tunnelBiome;
+    Fill fill = Fill::CaveAir;
+    int fillLightLevel = 8;
+    std::optional<int> floorDimensionId;
+    Edge bottomEdge = Edge::Smooth;
+    bool applyBiomesAboveGround = false, applyBiomesBelowGround = false;
+    int biomeHeightAboveGround = 16;
+    // A layer applied on the floor or the roof (TunnelLayer.LayerSettings). Plants layers are supported; the others are
+    // only kept in the Java definition.
+    struct LayerSettings {
+        QString id;
+        int intensity = 50, minLevel = 0, maxLevel = 0;
+        bool invert = false;
+        std::optional<Noise> variation;
+        std::optional<PlantLayer> plants;
+        std::optional<GroundCoverSettings> groundCover;
+        std::optional<CustomObjectLayer> objects;
+        bool operator==(const LayerSettings &) const = default;
+    };
+    QVector<LayerSettings> floorLayers, roofLayers;
+    // The layer as Java serializes it (one object stream), kept while the definition is unchanged.
+    QByteArray java;
+    QBitArray painted;
+    bool operator==(const TunnelLayer &) const = default;
+};
+
+bool validTunnelLayer(const TunnelLayer &layer);
+QByteArray encodeTunnelLayers(const QMap<QString, TunnelLayer> &layers);
+QMap<QString, TunnelLayer> decodeTunnelLayers(const QByteArray &bytes, qsizetype cells);
+
 struct AnnotationSettings {
     bool exportAnnotations = false;
     QString font = "SansSerif";
@@ -417,7 +475,7 @@ struct CombinedLayerPreset {
     bool operator==(const CombinedLayerPreset &) const = default;
 };
 
-using CustomLayerPreset = std::variant<GroundCoverSettings, UndergroundPockets, CombinedLayerPreset, PlantLayer, CustomObjectLayer>;
+using CustomLayerPreset = std::variant<GroundCoverSettings, UndergroundPockets, CombinedLayerPreset, PlantLayer, CustomObjectLayer, TunnelLayer>;
 
 bool validPlantLayer(const PlantLayer &layer);
 bool groundCoverOrder(const GroundCoverSettings &a, const GroundCoverSettings &b);
@@ -538,6 +596,7 @@ struct World {
     QMap<QString, CombinedLayer> combinedLayers;
     QMap<QString, PlantLayer> plantLayers;
     QMap<QString, CustomObjectLayer> objectLayers;
+    QMap<QString, TunnelLayer> tunnelLayers;
     QVector<QPoint> combinedTileOrder;
     std::optional<AnnotationSettings> annotationSettings;
     // Settings of the tree layers in TreeLayers order; none means the layer's defaults.
@@ -632,6 +691,7 @@ public:
     void setGroundCover(QString id, std::optional<GroundCoverSettings> settings);
     // Creates, edits (keeping the painted area) or removes a Plants layer as one undoable step.
     void setPlantLayer(QString id, std::optional<PlantLayer> settings);
+    void setTunnelLayer(QString id, std::optional<TunnelLayer> settings);
     void setObjectLayer(QString id, std::optional<CustomObjectLayer> settings);
     void setUndergroundPockets(QString id, std::optional<UndergroundPockets> settings);
     void setCombinedLayer(QString id, std::optional<CombinedLayer> settings);

@@ -265,6 +265,155 @@ std::optional<PlantLayer> readPlantLayer(const Object &layer) {
     return result;
 }
 
+bool isTunnelLayer(const Object &layer) {
+    return layer.is("org.pepsoft.worldpainter.layers.tunnel.TunnelLayer");
+}
+
+std::optional<GroundCoverSettings> readGroundCover(const Object &layer);
+
+std::optional<TunnelLayer> readTunnelLayer(const Object &layer) {
+    TunnelLayer result;
+    if (const auto *name = layer.get("name")) { result.name = name->text; }
+    if (const auto *description = layer.get("description")) { result.description = description->text; }
+    if (const auto *palette = layer.get("palette")) { result.palette = palette->text; }
+    else { result.palette = QString(); }
+    if (const auto *index = layer.get("index")) { result.exportIndex = int(index->number("value")); }
+    if (const auto *index = layer.get("paletteIndex")) { result.paletteIndex = int(index->number("value")); }
+    const int layerVersion = int(layer.number("version", 4));
+    result.color = QRgb(layer.number("colour", qint64(result.color)));
+    result.opacity = layerVersion < 4 ? 1 : std::bit_cast<float>(quint32(layer.number("opacity", 0x3f800000)));
+    if (!std::isfinite(result.opacity)) { return std::nullopt; }
+    result.biome = layerVersion < 1 ? -1 : int(layer.number("biome", -1));
+    result.hidden = layer.number("hide");
+    result.exportLayer = layerVersion < 3 || layer.number("export");
+    result.discrete = layer.number("discrete");
+    result.icon = array(layer, "storedIcon").toByteArray();
+    result.pattern = array(layer, "storedPattern").toByteArray();
+    const auto mode = [&](const char *field, TunnelLayer::Mode fallback) {
+        const auto *value = layer.get(field);
+        if (!value) { return std::optional(fallback); }
+        static const QStringList names{"FIXED_HEIGHT", "CONSTANT_DEPTH", "INVERTED_DEPTH", "CUSTOM_DIMENSION", "FIXED_HEIGHT_ABOVE_FLOOR"};
+        const auto found = names.indexOf(value->text);
+        return found < 0 ? std::optional<TunnelLayer::Mode>() : std::optional(TunnelLayer::Mode(found));
+    };
+    const auto roofMode = mode("roofMode", TunnelLayer::Mode::FixedHeightAboveFloor), floorMode = mode("floorMode", TunnelLayer::Mode::FixedHeight);
+    if (!roofMode || !floorMode) { return std::nullopt; }
+    result.roofMode = *roofMode;
+    result.floorMode = *floorMode;
+    const int wpVersion = int(layer.number("wpVersion"));
+    result.roofLevel = int(layer.number("roofLevel"));
+    result.floorLevel = int(layer.number("floorLevel"));
+    result.floorWallDepth = int(layer.number("floorWallDepth"));
+    result.roofWallDepth = int(layer.number("roofWallDepth"));
+    result.roofMin = int(layer.number("roofMin"));
+    result.roofMax = int(layer.number("roofMax"));
+    result.floorMin = int(layer.number("floorMin"));
+    result.floorMax = int(layer.number("floorMax"));
+    result.floodLevel = int(layer.number("floodLevel"));
+    if (wpVersion < 1) {
+        if (result.roofMin == 0) { result.roofMin = std::numeric_limits<int>::min(); }
+        if (result.floorMin == 0) { result.floorMin = std::numeric_limits<int>::min(); }
+        if (result.floodLevel == 0) { result.floodLevel = std::numeric_limits<int>::min(); }
+    }
+    result.stalactites = layer.number("stalactites");
+    result.stalagmites = layer.number("stalagmites");
+    result.floodWithLava = layer.number("floodWithLava");
+    result.removeWater = layer.number("removeWater");
+    const auto material = [&](const char *field, std::optional<CustomTerrain> &target) {
+        const auto *value = layer.get(field);
+        if (!value) { return true; }
+        target = decodeMixedMaterial(*value);
+        return target.has_value();
+    };
+    if (!material("floorMaterial", result.floorMaterial) || !material("wallMaterial", result.wallMaterial) ||
+        !material("roofMaterial", result.roofMaterial) || !material("fillMaterial", result.fillMaterial)) { return std::nullopt; }
+    const auto noise = [&](const char *field) -> std::optional<TunnelLayer::Noise> {
+        const auto *value = layer.get(field);
+        if (!value) { return std::nullopt; }
+        return TunnelLayer::Noise{int(value->number("range")), int(value->number("roughness")),
+                                  std::bit_cast<float>(quint32(value->number("scale", 0x3f800000))), value->number("seed")};
+    };
+    result.floorNoise = noise("floorNoise");
+    result.roofNoise = noise("roofNoise");
+    result.wallNoise = noise("wallNoise");
+    if (const auto *biome = layer.get("tunnelBiome")) { result.tunnelBiome = int(biome->number("value")); }
+    if (wpVersion < 3) {
+        result.fill = TunnelLayer::Fill::Air;
+        result.fillLightLevel = 8;
+    } else {
+        static const QStringList fills{"CAVE_AIR", "AIR", "LIGHT", "MIXED_MATERIAL"};
+        const auto *fill = layer.get("fillMode");
+        const auto found = fill ? fills.indexOf(fill->text) : 0;
+        if (found < 0) { return std::nullopt; }
+        result.fill = TunnelLayer::Fill(found);
+        result.fillLightLevel = int(layer.number("fillLightLevel", 8));
+    }
+    if (const auto *layerMode = layer.get("mode"); layerMode && wpVersion >= 4) { result.floating = layerMode->text == "FLOATING"; }
+    if (const auto *floor = layer.get("floorDimensionId")) { result.floorDimensionId = int(floor->number("value")); }
+    if (wpVersion < 5) {
+        result.bottomEdge = TunnelLayer::Edge::Linear;
+        result.biomeHeightAboveGround = 16;
+    } else {
+        static const QStringList edges{"SHEER", "LINEAR", "SMOOTH", "ROUNDED"};
+        const auto *edge = layer.get("bottomEdgeShape");
+        const auto found = edge ? edges.indexOf(edge->text) : 2;
+        if (found < 0) { return std::nullopt; }
+        result.bottomEdge = TunnelLayer::Edge(found);
+        result.biomeHeightAboveGround = int(layer.number("biomeHeightAboveGround", 16));
+    }
+    result.applyBiomesAboveGround = layer.number("applyBiomesAboveGround");
+    result.applyBiomesBelowGround = layer.number("applyBiomesBelowGround");
+    const auto settings = [&](const Object &entry, const Object *key) -> std::optional<TunnelLayer::LayerSettings> {
+        TunnelLayer::LayerSettings result;
+        const auto *component = key ? key : entry.get("layer");
+        if (!component) { return std::nullopt; }
+        result.id = customLayerId(*component);
+        if (result.id.isEmpty()) { result.id = component->descriptor ? component->descriptor->text : QString(); }
+        result.intensity = int(entry.number("intensity", 50));
+        result.minLevel = int(entry.number("minLevel"));
+        result.maxLevel = int(entry.number("maxLevel"));
+        result.invert = entry.number("invert");
+        if (const auto *variation = entry.get("variation")) {
+            result.variation = TunnelLayer::Noise{int(variation->number("range")), int(variation->number("roughness")),
+                                                  std::bit_cast<float>(quint32(variation->number("scale", 0x3f800000))), variation->number("seed")};
+        }
+        if (isPlantLayer(*component)) {
+            result.plants = readPlantLayer(*component);
+            if (!result.plants) { return std::nullopt; }
+        } else if (isGroundCover(*component)) {
+            result.groundCover = readGroundCover(*component);
+            if (!result.groundCover) { return std::nullopt; }
+        } else if (isCustomObjectLayer(*component)) {
+            result.objects = readCustomObjectLayer(*component);
+            if (!result.objects) { return std::nullopt; }
+        }
+        return result;
+    };
+    const auto list = [&](const char *field, QVector<TunnelLayer::LayerSettings> &target) {
+        const auto *value = layer.get(field);
+        if (!value) { return true; }
+        const auto *items = value->get("elementData");
+        for (const auto *entry : (items ? items : value)->children) {
+            if (!entry) { continue; }
+            auto parsed = settings(*entry, nullptr);
+            if (!parsed) { return false; }
+            target.push_back(std::move(*parsed));
+        }
+        return true;
+    };
+    if (!list("orderedFloorLayers", result.floorLayers) || !list("orderedRoofLayers", result.roofLayers)) { return std::nullopt; }
+    if (const auto *legacy = layer.get("floorLayers"); legacy && wpVersion < 2) {
+        for (std::size_t i = 1; i < legacy->children.size(); i += 2) {
+            if (!legacy->children[i - 1] || !legacy->children[i]) { continue; }
+            auto parsed = settings(*legacy->children[i], legacy->children[i - 1]);
+            if (!parsed) { return std::nullopt; }
+            result.floorLayers.push_back(std::move(*parsed));
+        }
+    }
+    if (!validTunnelLayer(result)) { return std::nullopt; }
+    return result;
+}
+
 bool isAnnotationLayer(const Object &layer) {
     return layer.is("org.pepsoft.worldpainter.layers.CustomAnnotationLayer");
 }
@@ -442,7 +591,7 @@ Masks layers(const Object &tile, bool &converted) {
             else if (layer == "Chasms") { masks.chasms = value->data; }
             else if (layer == "Caves") { masks.caves = value->data; }
             else if (layer == "Annotations") { masks.annotations = value->data; }
-            else if (const int tree = javaTreeLayerIndex(layer); tree >= 0) { masks.forests[tree] = value->data; } else if (isGroundCover(*key) || isPlantLayer(*key) || isAnnotationLayer(*key)) {
+            else if (const int tree = javaTreeLayerIndex(layer); tree >= 0) { masks.forests[tree] = value->data; } else if (isGroundCover(*key) || isPlantLayer(*key) || isAnnotationLayer(*key) || isTunnelLayer(*key)) {
                 masks.groundCover.insert(customLayerId(*key), {key, array(*value, "bits")});
             } else if (isUndergroundPockets(*key)) {
                 masks.undergroundPockets.insert(customLayerId(*key), {key, value->data});
@@ -639,6 +788,15 @@ public:
         if (plants && !id.isEmpty()) { world_.plantLayers.insert(id, std::move(*plants)); }
         else { converted_ = true; }
     }
+    void addTunnel(const Object &definition, const QString &id) {
+        if (world_.tunnelLayers.contains(id)) { return; }
+        auto tunnel = readTunnelLayer(definition);
+        if (tunnel && !id.isEmpty()) {
+            tunnel->java = reserializeJavaLayer(definition);
+            world_.tunnelLayers.insert(id, std::move(*tunnel));
+        }
+        else { converted_ = true; }
+    }
     void addObjects(const Object &definition, const QString &id) {
         if (world_.objectLayers.contains(id)) { return; }
         auto objects = readCustomObjectLayer(definition);
@@ -658,6 +816,7 @@ public:
             if (notes && !id.isEmpty()) { world_.plantLayers.insert(id, std::move(*notes)); }
             else { converted_ = true; }
         }
+        else if (isTunnelLayer(definition)) { addTunnel(definition, id); }
         else if (isGroundCover(definition)) { addGroundCover(definition, id); }
         else if (isUndergroundPockets(definition)) { addPockets(definition, id); }
         else if (isCombinedLayer(definition) && !world_.combinedLayers.contains(id)) {
@@ -918,7 +1077,9 @@ static LegacyImport decode(const Surface &surface) {
             cell.readOnly = bit(masks.readOnly, chunk);
             cell.hasHiddenHeightSample = !cell.present;
             cell.annotation = nibble(masks.annotations, i);
-            if (!cell.present) { continue; }
+            // Floor dimensions keep the data of the columns outside their cave or island: Java's exporters for their
+            // second pass layers read them.
+            if (!cell.present && surface.key.role != DimensionKey::Role::CaveFloor && surface.key.role != DimensionKey::Role::FloatingFloor) { continue; }
             const int water = job.tall ? qFromBigEndian<quint16>(job.waters.constData() + i * 2) : quint8(job.waters[i]);
             cell.water = std::clamp(water + job.offset, MinY, MaxY);
             const int material = quint8(job.materials[i]);
@@ -1020,6 +1181,11 @@ std::pair<QString, CustomLayerPreset> readJavaLayerPreset(const QString &path) {
         if (auto settings = readPlantLayer(layer)) { return {std::move(id), std::move(*settings)}; }
     } else if (isAnnotationLayer(layer)) {
         if (auto settings = readAnnotationLayer(layer)) { return {std::move(id), std::move(*settings)}; }
+    } else if (isTunnelLayer(layer)) {
+        if (auto settings = readTunnelLayer(layer)) {
+            settings->java = reserializeJavaLayer(layer);
+            return {std::move(id), std::move(*settings)};
+        }
     } else if (isCustomObjectLayer(layer)) {
         if (auto settings = readCustomObjectLayer(layer)) {
             settings->java = reserializeJavaLayer(layer);
@@ -1311,10 +1477,17 @@ void writeLegacyCopy(QByteArrayView source, const Project &project, const QStrin
             };
             require(definitions(world.objectLayers) == definitions(initial.objectLayers),
                     "Changed Custom Objects layers can only be saved in a native project for now.");
+            const auto tunnels = [](QMap<QString, TunnelLayer> layers) {
+                for (auto &layer : layers) { layer.painted.clear(); }
+                return layers;
+            };
+            require(tunnels(world.tunnelLayers) == tunnels(initial.tunnelLayers),
+                    "Changed Custom Cave/Tunnel layers can only be saved in a native project for now.");
         }
         if (world.bounds == initial.bounds && world.cells == initial.cells && world.spawn == initial.spawn &&
             world.groundCover == initial.groundCover && world.undergroundPockets == initial.undergroundPockets &&
             world.combinedLayers == initial.combinedLayers && world.plantLayers == initial.plantLayers &&
+            world.tunnelLayers == initial.tunnelLayers &&
             world.objectLayers == initial.objectLayers) { continue; }
         altered = true;
         if (surface.key == Overworld && world.spawn != initial.spawn) {
@@ -1375,6 +1548,15 @@ void writeLegacyCopy(QByteArrayView source, const Project &project, const QStrin
                 for (int i = 0; i < TileArea; ++i) {
                     const QPoint point = origin + QPoint(i % TileSize, i / TileSize);
                     const bool painted = world.hasGroundCover(layer.value(), point);
+                    if (painted != bit(bits, i)) { patchBit(layer.key(), bits, i, painted, false, true); }
+                }
+            }
+            for (auto layer = world.tunnelLayers.cbegin(); layer != world.tunnelLayers.cend(); ++layer) {
+                const auto before = masks.groundCover.constFind(layer.key());
+                const auto bits = before != masks.groundCover.cend() ? before->second : QByteArrayView{};
+                if (bits.isEmpty() && layer->painted.isEmpty()) { continue; }
+                for (int i = 0; i < TileArea; ++i) {
+                    const bool painted = world.hasBitLayer(layer.key(), origin + QPoint(i % TileSize, i / TileSize));
                     if (painted != bit(bits, i)) { patchBit(layer.key(), bits, i, painted, false, true); }
                 }
             }

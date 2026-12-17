@@ -622,6 +622,74 @@ TerrainMaterial rotateMaterial(const TerrainMaterial &material, int steps, bool 
     return result;
 }
 
+TerrainMaterial invertMaterial(const TerrainMaterial &material, bool nameBased) {
+    if (material.properties.isEmpty()) { return material; }
+    enum class Vertical { None, Half, Type, Up, UpDown, Direction } scheme = Vertical::None;
+    if (hasValue(material, "half", {"top", "bottom"})) { scheme = Vertical::Half; }
+    else if (hasValue(material, "up", {"true", "false"})) { scheme = hasValue(material, "down", {"true", "false"}) ? Vertical::UpDown : Vertical::Up; }
+    else if (hasValue(material, "type", {"top", "bottom"})) { scheme = Vertical::Type; }
+    else if (hasValue(material, "vertical_direction", {"up", "down"})) { scheme = Vertical::Direction; }
+    const auto flip = [&](const char *name, const char *one, const char *other) {
+        return withProperty(material, name, material.properties.value(name) == QLatin1String(one) ? other : one);
+    };
+    TerrainMaterial inverted;
+    switch (scheme) {
+        case Vertical::None: return material;
+        case Vertical::Half: inverted = flip("half", "top", "bottom"); break;
+        case Vertical::Type: inverted = flip("type", "top", "bottom"); break;
+        case Vertical::Up: inverted = flip("up", "true", "false"); break;
+        case Vertical::UpDown:
+            inverted = withProperty(withProperty(material, "up", material.properties.value("down")), "down", material.properties.value("up"));
+            break;
+        case Vertical::Direction:
+            // Java's legacy check has no case for vertical_direction; that block has no block ID anyway.
+            if (!nameBased) { return material; }
+            inverted = flip("vertical_direction", "up", "down");
+            break;
+    }
+    if (!nameBased && !legacy(inverted)) { return material; }
+    return inverted;
+}
+
+InvertedObjectWorld::InvertedObjectWorld(ObjectWorld &world, int delta)
+    : world_(world), maxZ_(world.maxHeight() + world.minHeight() - delta - 1),
+      air_(describeBlock(resolveTerrainMaterial("minecraft:air", {}))) {}
+
+const ObjectBlock &InvertedObjectWorld::blockAt(int x, int y, int z) {
+    if (!inside(z)) { return air_; }
+    const auto &block = world_.blockAt(x, y, maxZ_ - z);
+    auto flipped = invertMaterial(block.material, nameBased());
+    if (flipped == block.material) { return block; }
+    const auto key = materialKey(flipped);
+    auto found = inverted_.find(key);
+    if (found == inverted_.end()) { found = inverted_.emplace(key, describeBlock(flipped)).first; }
+    return found->second;
+}
+
+void InvertedObjectWorld::setBlock(int x, int y, int z, const TerrainMaterial &material) {
+    if (inside(z)) { world_.setBlock(x, y, maxZ_ - z, invertMaterial(material, nameBased())); }
+}
+
+int InvertedObjectWorld::highestNonAirBlock(int x, int y) {
+    const int highest = world_.highestNonAirBlock(x, y);
+    if (highest < 0) { return std::numeric_limits<int>::min(); }
+    for (int z = minHeight(); z < highest; ++z) {
+        const auto &block = world_.blockAt(x, y, z);
+        if (!(block.named(u"minecraft:air") && block.material.properties.isEmpty())) { return maxZ_ - z; }
+    }
+    return maxZ_ - highest;
+}
+
+void InvertedObjectWorld::addBlockEntity(int x, int y, const QByteArray &compound) {
+    auto tag = nbt::read(compound);
+    const auto found = tag.fields.find("y");
+    if (found == tag.fields.end()) { return; }
+    const int height = int(found->second.number);
+    if (height > maxZ_) { return; }
+    found->second = nbt::integer(maxZ_ - height);
+    world_.addBlockEntity(x, y, nbt::write(tag));
+}
+
 TerrainMaterial mirrorMaterial(const TerrainMaterial &material, int axis, bool nameBased) {
     auto list = schemes(material);
     if (list.empty()) { return material; }
@@ -1006,7 +1074,9 @@ struct ExportContext {
     ObjectWorld &target;
     bool bottomless;
     QSet<QString> deserialized;
+    std::function<int(int x, int y)> heights = {};
     int terrainHeight(int x, int y) const {
+        if (heights) { return heights(x, y); }
         const QPoint point(x, y);
         return world.contains(point) ? blockHeight(world.at(point)) : std::numeric_limits<int>::min();
     }
@@ -1237,8 +1307,64 @@ std::vector<ObjectPlacementFixup> exportCustomObjects(const World &world, const 
     return fixups;
 }
 
+QSet<QString> deserializedMaterials(const World &world) {
+    QSet<QString> result;
+    for (const auto &objects : world.objectLayers) {
+        for (const auto &object : objects.objects) {
+            for (int i = 0; i < object.palette.size() && i < object.deserializedNames.size(); ++i) {
+                if (object.deserializedNames[i]) { result.insert(materialKey(object.palette[i])); }
+            }
+        }
+    }
+    return result;
+}
+
+std::optional<ObjectPlacementFixup> applyCustomObject(const World &world, const CustomObjectLayer &layer, qint32 layerHash,
+                                                      ObjectWorld &target, int x, int y, int z, int intensity, qint64 seed,
+                                                      QRect exported, bool bottomless, std::function<int(int x, int y)> heights) {
+    ObjectProvider provider(layer);
+    if (provider.empty() || intensity <= 0) { return std::nullopt; }
+    const qint64 pointSeed = qint64(quint64(seed) + quint64(qint64(x)) + quint64(qint64(y) * 4099) + quint64(qint64(z) * 65537) +
+                                    quint64(qint64(layerHash)));
+    JavaRandom random(pointSeed);
+    if (random.nextInt(layer.density * 20) > intensity * intensity / 225) { return std::nullopt; }
+    provider.setSeed(qint64(quint64(pointSeed) + 1));
+    const int index = provider.next();
+    const auto &base = layer.objects[index].attributes;
+    const int minHeight = target.minHeight(), maxHeight = target.maxHeight();
+    const int variation = base.yVariation;
+    const int height = int(qint32(qint64(base.heightMode == CustomObjectAttributes::HeightTerrain ? z : 0) + base.verticalOffset +
+                                  (variation > 0 ? random.nextInt(variation + 1) - ((variation + 1) / 2) : 0)));
+    if (height < minHeight || height >= maxHeight) { return std::nullopt; }
+    const auto existing = target.blockAt(x, y, height);
+    const auto below = height > minHeight ? target.blockAt(x, y, height - 1) : describeBlock(resolveTerrainMaterial("minecraft:air", {}));
+    if (!((base.spawnInLava && existing.named(u"minecraft:lava")) || (base.spawnInWater && existing.named(u"minecraft:water")) ||
+          (base.spawnOnLand && !below.info.veryInsubstantial) || (!base.needsFoundation && below.info.veryInsubstantial))) {
+        return std::nullopt;
+    }
+    const bool rotateAndMirror = base.randomRotation;
+    int mirror = 0, steps = 0;
+    if ((rotateAndMirror || base.randomMirroringOnly) && random.nextBoolean()) {
+        mirror = (!rotateAndMirror && random.nextBoolean()) ? 2 : 1;
+    }
+    if (rotateAndMirror || base.randomRotationOnly) { steps = random.nextInt(4); }
+    auto shared = std::make_shared<const PlacedObject>(transformObject(placeObject(layer.objects[index]), mirror, steps, target.nameBased()));
+    const auto &object = *shared;
+    const auto dims = object.size;
+    const auto offset = object.offset();
+    if (qint64(height) + offset.z >= maxHeight || qint64(height) + dims.z - 1 + offset.z < minHeight) { return std::nullopt; }
+    ExportContext context{world, target, bottomless, deserializedMaterials(world), heights};
+    if (!isRoom(context, object, x, y, height, false)) { return std::nullopt; }
+    if (x + offset.x < exported.left() || x + offset.x + dims.x - 1 > exported.right() || y + offset.y < exported.top() ||
+        y + offset.y + dims.y - 1 > exported.bottom()) {
+        return ObjectPlacementFixup{x, y, height, false, std::move(shared), std::move(heights)};
+    }
+    render(context, object, x, y, height);
+    return std::nullopt;
+}
+
 bool applyObjectFixup(const World &world, const ObjectPlacementFixup &fixup, ObjectWorld &target, bool bottomless) {
-    ExportContext context{world, target, bottomless, {}};
+    ExportContext context{world, target, bottomless, {}, fixup.heights};
     for (const auto &objects : world.objectLayers) {
         for (const auto &object : objects.objects) {
             for (int i = 0; i < object.palette.size() && i < object.deserializedNames.size(); ++i) {

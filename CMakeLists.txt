@@ -8,7 +8,7 @@ qt_standard_project_setup()
 
 add_library(worldpainter_core STATIC src/terrain.cpp src/upstream_terrain.cpp src/nbt.cpp src/anvil.cpp src/java_serialization.cpp
     src/java_project.cpp src/java_terrain.cpp src/legacy_world.cpp src/height_map.cpp src/custom_terrain.cpp src/combined_layers.cpp
-    src/object_render.cpp src/plants.cpp src/trees.cpp src/surface_objects.cpp src/builtin_terrain.cpp src/custom_objects.cpp)
+    src/object_render.cpp src/plants.cpp src/trees.cpp src/surface_objects.cpp src/builtin_terrain.cpp src/custom_objects.cpp src/tunnel_layers.cpp)
 qt_add_resources(worldpainter_core "java_project" PREFIX "/worldpainter" BASE resources FILES resources/java-project-schema.gz)
 set(MINECRAFT_DATA "${CMAKE_CURRENT_SOURCE_DIR}/resources/minecraft")
 qt_add_resources(worldpainter_core "minecraft_materials" PREFIX "/worldpainter" BASE "${MINECRAFT_DATA}"
@@ -29,7 +29,7 @@ add_executable(wp_bench bench/wp_bench.cpp)
 target_link_libraries(wp_bench PRIVATE worldpainter_core)
 
 add_library(worldpainter_desktop STATIC src/editor.cpp src/canvas.cpp src/mcp_window.cpp src/relief_view.cpp src/theme.cpp
-    src/custom_terrain_dialog.cpp src/custom_objects_dialog.cpp)
+    src/custom_terrain_dialog.cpp src/custom_objects_dialog.cpp src/tunnel_dialog.cpp)
 target_link_libraries(worldpainter_desktop PUBLIC worldpainter_core worldpainter_mcp Qt6::Widgets Qt6::Concurrent)
 
 qt_add_executable(WorldPainterNative MACOSX_BUNDLE WIN32 src/main.cpp src/mcp_server.cpp)
@@ -186,6 +186,72 @@ if(BUILD_TESTING)
         ab8f7cb0e4ba4827113e02b1508aa30f8159bfcf192db29d14b4e76b136e8182)
     add_test(NAME terrains_roundtrip COMMAND worldpainter_checks --terrains-roundtrip
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/terrains-1.21.11.world" 66)
+    add_test(NAME tunnels_export_1_21_11 COMMAND worldpainter_checks --tunnels-export
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/tunnels-12111.world" 12111 "${CMAKE_CURRENT_BINARY_DIR}/tunnels-1.21.11"
+        e71f629a501dfb3ce1f8a0adb3f53d2d3daace5b9d8d7fd4ab568f5852dc9600)
+    add_test(NAME tunnels_objects_export_1_21_11 COMMAND worldpainter_checks --tunnels-objects-export
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/tunnels-objects-12111.world" 12111 "${CMAKE_CURRENT_BINARY_DIR}/tunnels-objects-1.21.11"
+        30d731112bf1fcd4aabbef8472f3d96a72537692db84ed2db309c54702f49206)
+    add_test(NAME tunnels_objects_export_1_12 COMMAND worldpainter_checks --tunnels-objects-export
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/tunnels-objects-112.world" 112 "${CMAKE_CURRENT_BINARY_DIR}/tunnels-objects-1.12"
+        b554e5e6707b662cc84e12dc0ffbb58f6e603e9d06eaa03b0b82d5c5104bd36e)
+    add_test(NAME tunnels_roof_export_1_21_11 COMMAND worldpainter_checks --tunnels-objects-export
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/tunnels-roof-12111.world" 12111 "${CMAKE_CURRENT_BINARY_DIR}/tunnels-roof-1.21.11"
+        eb4fa9be5009d31fb2367af27f88fea4e55c085294f89b49dc0b8aa585465140)
+    add_test(NAME tunnels_roof_export_1_12 COMMAND worldpainter_checks --tunnels-objects-export
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/tunnels-roof-112.world" 112 "${CMAKE_CURRENT_BINARY_DIR}/tunnels-roof-1.12"
+        716e31fa0e0936f3b2c58a411fa8e5bcea70732fe54f4b8dd5954c364cb3d7c4)
+    add_test(NAME tunnels_floating_export_1_21_11 COMMAND worldpainter_checks --tunnels-floating-export
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/tunnels-floating-12111.world" 12111 "${CMAKE_CURRENT_BINARY_DIR}/tunnels-floating-1.21.11"
+        07ef632ea80070e85a7e937d59f2823a17a3c646f1daafdbc92fa2b944b99a4d)
+    add_test(NAME tunnels_floating_export_1_12 COMMAND worldpainter_checks --tunnels-floating-export
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/tunnels-floating-112.world" 112 "${CMAKE_CURRENT_BINARY_DIR}/tunnels-floating-1.12"
+        71080cef1f246499099e3480cf8108a1e70b4f1458dbdd50747f640d7b2c4ca1)
+    add_test(NAME tunnels_cavefloor_export_1_21_11 COMMAND worldpainter_checks --tunnels-floating-export
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/tunnels-cavefloor-12111.world" 12111 "${CMAKE_CURRENT_BINARY_DIR}/tunnels-cavefloor-1.21.11"
+        bd5715a7e710a3e89d01682403f6637b1f053d9efcbd2920ae63cb4fa6ea0005)
+    add_test(NAME tunnels_cavefloor_export_1_12 COMMAND worldpainter_checks --tunnels-floating-export
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/tunnels-cavefloor-112.world" 112 "${CMAKE_CURRENT_BINARY_DIR}/tunnels-cavefloor-1.12"
+        9bb5cb310e0d52d2f0d8841056dafb6fc9f843c1cd7120d5d33a03ceab044cb6)
+    add_test(NAME floating_layers_export_1_21_11 COMMAND worldpainter_checks --tunnels-floating-export
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/floating-layers-12111.world" 12111 "${CMAKE_CURRENT_BINARY_DIR}/floating-layers-1.21.11"
+        6d6e1a9f0af2011e62bb504b3d1f4d212b30d44c6f29a91e8dd493956d1103aa)
+    add_test(NAME floating_layers_export_1_12 COMMAND worldpainter_checks --tunnels-floating-export
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/floating-layers-112.world" 112 "${CMAKE_CURRENT_BINARY_DIR}/floating-layers-1.12"
+        e0f1a526fca032b628362a853e4d07fd69c7525fd614e7597a05912c4bbaba71)
+    add_test(NAME cavefloor_layers_export_1_21_11 COMMAND worldpainter_checks --tunnels-floating-export
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/cavefloor-layers-12111.world" 12111 "${CMAKE_CURRENT_BINARY_DIR}/cavefloor-layers-1.21.11"
+        dbefdf2b1b16d2846a35ab00c3fb9061157653399c0488924d6d24b78fbae551)
+    add_test(NAME cavefloor_layers_export_1_12 COMMAND worldpainter_checks --tunnels-floating-export
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/cavefloor-layers-112.world" 112 "${CMAKE_CURRENT_BINARY_DIR}/cavefloor-layers-1.12"
+        0a56632c3998769c8c7226186576fe5c7dc0e3b1502a0d27eef160699ce9366c)
+    add_test(NAME floating_biomes_export_1_21_11 COMMAND worldpainter_checks --tunnels-floating-export
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/floating-biomes-12111.world" 12111 "${CMAKE_CURRENT_BINARY_DIR}/floating-biomes-1.21.11"
+        49f9895a47207c72d034e060fce1078a5bb09d72bf8bd399b153bf22a1afcb09)
+    add_test(NAME floating_biomes_export_1_12 COMMAND worldpainter_checks --tunnels-floating-export
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/floating-biomes-112.world" 112 "${CMAKE_CURRENT_BINARY_DIR}/floating-biomes-1.12"
+        503c215e4a4fc6c08863f1d665d13396585a2b200775f11a36f637284f21e907)
+    add_test(NAME floating_beyond_export_1_21_11 COMMAND worldpainter_checks --tunnels-floating-export
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/floating-beyond-12111.world" 12111 "${CMAKE_CURRENT_BINARY_DIR}/floating-beyond-1.21.11"
+        a8197fa215ac8268e28c6bb0ac2c28b93423cb12a920ad98f4b70300cfc9f686)
+    add_test(NAME floating_beyond_export_1_12 COMMAND worldpainter_checks --tunnels-floating-export
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/floating-beyond-112.world" 112 "${CMAKE_CURRENT_BINARY_DIR}/floating-beyond-1.12"
+        3f7ecdab0a7713ee9ca5a6e1e49cd27f1dc64d02580a2f2721c84b8a4887e81f)
+    add_test(NAME ceiling_caves_export_1_21_11 COMMAND worldpainter_checks --tunnels-floating-export
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/ceiling-caves-12111.world" 12111 "${CMAKE_CURRENT_BINARY_DIR}/ceiling-caves-1.21.11"
+        12da440e9dee56a154caeb341e2afc38d81fc26bb3f82008973c60075eb121d1)
+    add_test(NAME ceiling_caves_export_1_12 COMMAND worldpainter_checks --tunnels-floating-export
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/ceiling-caves-112.world" 112 "${CMAKE_CURRENT_BINARY_DIR}/ceiling-caves-1.12"
+        70010a0d4e920980d962f39cfaa156410c861a789f6ca14c95151fc8e2147ae1)
+    add_test(NAME ceiling_features_export_1_21_11 COMMAND worldpainter_checks --tunnels-floating-export
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/ceiling-features-12111.world" 12111 "${CMAKE_CURRENT_BINARY_DIR}/ceiling-features-1.21.11"
+        87b222f3edd2182584153a8a0326717b18b8c10db827f393084b9d9fc6db380a)
+    add_test(NAME ceiling_features_export_1_12 COMMAND worldpainter_checks --tunnels-floating-export
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/ceiling-features-112.world" 112 "${CMAKE_CURRENT_BINARY_DIR}/ceiling-features-1.12"
+        518ba746a71388f4d61fb78213971e82ad3dce2080344b24640c447fb2ee52a9)
+    add_test(NAME tunnels_export_1_12 COMMAND worldpainter_checks --tunnels-export
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/tunnels-112.world" 112 "${CMAKE_CURRENT_BINARY_DIR}/tunnels-1.12"
+        1028547212c972aaf7a6e5750b981f9f378ca131bf0760cbc566c32539b20cc7)
     add_test(NAME plants_export_1_21_11 COMMAND worldpainter_checks --plants-export
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/plants-1.21.11.world" 12111 "${CMAKE_CURRENT_BINARY_DIR}/plants-1.21.11"
         f55880d6283dc283bf4147bfcdf30ffc609d4d517f6454e7e3c2ff2cc7979c77)

@@ -362,6 +362,42 @@ void exportPlants(const World &world, const PlantLayer &layer, ObjectWorld &targ
     }
 }
 
+void applyIncidentalPlant(const PlantLayer &layer, qint32 layerHash, ObjectWorld &target, int x, int y, int z, int intensity, qint64 seed,
+                          JavaRandom &plantsRandom, const std::function<int(int x, int y)> &terrainHeight, bool bottomless) {
+    PlantProvider provider(layer);
+    if (provider.empty()) { return; }
+    const qint64 columnSeed = qint64(quint64(seed) + quint64(qint64(x)) + quint64(qint64(y) * 4099) + quint64(qint64(z) * 65537) +
+                                     quint64(qint64(layerHash)));
+    JavaRandom random(columnSeed);
+    if (!(intensity >= 100 || (intensity > 0 && random.nextInt(100) < intensity))) { return; }
+    provider.setSeed(qint64(quint64(columnSeed) + 1));
+    const bool nameBased = target.nameBased();
+    auto plant = provider.next(nameBased, plantsRandom);
+    const auto category = plantFoundation(plant, target, x, y, z - 1, layer.onlyOnValidBlocks);
+    if (!category || z >= target.maxHeight() - 1) { return; }
+    const auto render = [&](int atZ) { renderObject(target, plantShape(plant), x, y, atZ, terrainHeight, bottomless); };
+    if (*category == PlantCategory::Floating) {
+        // Java passes z + 1 here and the search starts one block higher still.
+        int at = z + 1;
+        const int maxHeight = target.maxHeight();
+        ObjectBlock existing;
+        do {
+            ++at;
+            existing = target.blockAt(x, y, at);
+        } while (at < maxHeight && existing.containsWater);
+        if (at < maxHeight && existing.info.veryInsubstantial && !existing.named(u"minecraft:lava")) { render(at); }
+    } else if (*category == PlantCategory::Crops) {
+        if (target.blockAt(x, y, z - 1).named(u"minecraft:farmland")) {
+            render(z);
+        } else if (layer.generateFarmland) {
+            target.setBlock(x, y, z - 1, resolveTerrainMaterial("minecraft:farmland", {{"moisture", "4"}}));
+            render(z);
+        }
+    } else {
+        render(z);
+    }
+}
+
 namespace {
 
 const ObjectBlock &air() {

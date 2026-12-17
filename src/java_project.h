@@ -58,6 +58,7 @@ TerrainMaterial readJavaMaterial(const java::Object &material);
 void writeJavaProject(const Project &project, const QString &path, std::optional<qint64> clockMillis = std::nullopt);
 void writeJavaTerrainPreset(const CustomTerrain &terrain, const QString &path);
 void writeJavaObjectLayerPreset(const CustomObjectLayer &layer, const QString &path);
+void writeJavaTunnelLayerPreset(const QString &id, const TunnelLayer &layer, const QString &path);
 void writeJavaPlantLayerPreset(const QString &id, const PlantLayer &settings, const QString &path);
 void writeJavaCombinedLayerPreset(const QString &id, const World &world, const QString &path);
 void writeJavaGroundCoverPreset(const QString &id, const GroundCoverSettings &settings, const QString &path);

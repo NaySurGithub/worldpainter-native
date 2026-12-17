@@ -82,7 +82,8 @@ bool matches(const World &world, const Cell &cell, QPoint point, const BrushTarg
     if (const auto *biome = std::get_if<Biome>(&target)) { return cell.biome == *biome; }
     if (const auto *layer = std::get_if<Layer>(&target)) { return hasLayer(cell, *layer); }
     if (const auto *layer = std::get_if<CustomLayerTarget>(&target)) {
-        if (layer->type == CustomLayerTarget::Type::GroundCover || layer->type == CustomLayerTarget::Type::Plants) {
+        if (layer->type == CustomLayerTarget::Type::GroundCover || layer->type == CustomLayerTarget::Type::Plants ||
+            layer->type == CustomLayerTarget::Type::Tunnel) {
             return world.hasBitLayer(layer->id, point);
         }
         if (layer->type == CustomLayerTarget::Type::Combined) {
@@ -359,6 +360,19 @@ bool World::hasGroundCover(const GroundCoverLayer &layer, QPoint point) const {
     return !layer.painted.isEmpty() && bounds.contains(point) && layer.painted.testBit(index(point));
 }
 
+bool validTunnelLayer(const TunnelLayer &layer) {
+    const auto noise = [](const std::optional<TunnelLayer::Noise> &value) {
+        return !value || (value->range >= 0 && value->range <= 4096 && value->roughness >= 0 && value->roughness <= 9 &&
+                          std::isfinite(value->scale) && value->scale > 0);
+    };
+    const auto material = [](const std::optional<CustomTerrain> &value) { return !value || validCustomTerrain(*value); };
+    return !layer.name.trimmed().isEmpty() && layer.name.size() <= 4096 && std::isfinite(layer.opacity) &&
+           layer.floorWallDepth >= 0 && layer.floorWallDepth <= 64 && layer.roofWallDepth >= 0 && layer.roofWallDepth <= 64 &&
+           layer.fillLightLevel >= 0 && layer.fillLightLevel <= 15 && noise(layer.floorNoise) && noise(layer.roofNoise) &&
+           noise(layer.wallNoise) && material(layer.floorMaterial) && material(layer.wallMaterial) && material(layer.roofMaterial) &&
+           material(layer.fillMaterial) && (layer.fill != TunnelLayer::Fill::MixedMaterial || layer.fillMaterial);
+}
+
 bool validPlantLayer(const PlantLayer &layer) {
     if (layer.name.trimmed().isEmpty() || layer.name.size() > 4096 || !std::isfinite(layer.opacity) || layer.opacity < 0 ||
         layer.opacity > 1 || layer.plants.size() > 1024) { return false; }
@@ -374,6 +388,7 @@ bool validPlantLayer(const PlantLayer &layer) {
 QBitArray *World::bitLayerPaint(const QString &id) {
     if (auto cover = groundCover.find(id); cover != groundCover.end()) { return &cover->painted; }
     if (auto plants = plantLayers.find(id); plants != plantLayers.end()) { return &plants->painted; }
+    if (auto tunnel = tunnelLayers.find(id); tunnel != tunnelLayers.end()) { return &tunnel->painted; }
     return nullptr;
 }
 
@@ -381,6 +396,7 @@ const QBitArray *World::bitLayerPaint(const QString &id) const {
     // constFind: a non-const lookup would detach the shared maps and invalidate callers' iterators.
     if (const auto cover = groundCover.constFind(id); cover != groundCover.cend()) { return &cover->painted; }
     if (const auto plants = plantLayers.constFind(id); plants != plantLayers.cend()) { return &plants->painted; }
+    if (const auto tunnel = tunnelLayers.constFind(id); tunnel != tunnelLayers.cend()) { return &tunnel->painted; }
     return nullptr;
 }
 
@@ -391,7 +407,7 @@ bool World::hasBitLayer(const QString &id, QPoint point) const {
 
 bool World::hasCustomLayer(const QString &id) const {
     return groundCover.contains(id) || undergroundPockets.contains(id) || combinedLayers.contains(id) || plantLayers.contains(id) ||
-           objectLayers.contains(id);
+           objectLayers.contains(id) || tunnelLayers.contains(id);
 }
 
 quint8 World::pocketIntensity(const UndergroundPockets &pockets, QPoint point) const {
@@ -978,6 +994,16 @@ World Document::resizedWorld(QRect bounds, const QSet<QPoint> &newTiles) const {
             }
         }
     }
+    for (auto it = next.tunnelLayers.begin(); it != next.tunnelLayers.end(); ++it) {
+        it->painted.clear();
+        if (overlap.isEmpty() || world_.tunnelLayers.constFind(it.key())->painted.isEmpty()) { continue; }
+        it->painted.resize(next.cells.size());
+        for (int z = overlap.top(); z <= overlap.bottom(); ++z) {
+            for (int x = overlap.left(); x <= overlap.right(); ++x) {
+                if (world_.hasBitLayer(it.key(), {x, z})) { it->painted.setBit(next.index({x, z})); }
+            }
+        }
+    }
     for (auto it = next.plantLayers.begin(); it != next.plantLayers.end(); ++it) {
         it->painted.clear();
         if (overlap.isEmpty() || world_.plantLayers.constFind(it.key())->painted.isEmpty()) { continue; }
@@ -1173,6 +1199,37 @@ void Document::setObjectLayer(QString id, std::optional<CustomObjectLayer> setti
     if (layers != world_.objectLayers) {
         history_.push(new CustomLayerCommand(*this, &World::objectLayers, std::move(layers),
                                             settings ? "Edit Custom Objects layer" : "Remove Custom Objects layer"));
+    }
+}
+
+void Document::setTunnelLayer(QString id, std::optional<TunnelLayer> settings) {
+    endStroke();
+    auto layers = world_.tunnelLayers;
+    require(!id.isEmpty() && id.size() <= 4096 && (layers.contains(id) || !world_.hasCustomLayer(id)), "Choose a valid Custom Cave/Tunnel layer identity.");
+    if (settings) {
+        require(layers.contains(id) || layers.size() < 1024, "This dimension has reached the Custom Cave/Tunnel layer limit.");
+        settings->name = settings->name.trimmed();
+        require(validTunnelLayer(*settings), "Enter a name and valid cave settings.");
+        const auto previous = layers.constFind(id);
+        settings->painted = previous != layers.cend() ? previous->painted : QBitArray();
+        // The Java form only stays valid while the definition is unchanged.
+        if (previous != layers.cend()) {
+            auto original = previous.value();
+            auto edited = *settings;
+            original.java.clear();
+            edited.java.clear();
+            settings->java = original == edited ? previous->java : QByteArray();
+        } else {
+            settings->java.clear();
+        }
+        layers.insert(id, std::move(*settings));
+    } else {
+        require(!usesCombinedComponent(world_, id), "This Custom Cave/Tunnel layer is used by a Combined Layer.");
+        layers.remove(id);
+    }
+    if (layers != world_.tunnelLayers) {
+        history_.push(new CustomLayerCommand(*this, &World::tunnelLayers, std::move(layers),
+                                            settings ? "Edit Custom Cave/Tunnel layer" : "Remove Custom Cave/Tunnel layer"));
     }
 }
 
@@ -1624,6 +1681,11 @@ void Document::importLayerPresets(QMap<QString, CustomLayerPreset> presets) {
                     "The Custom Objects preset is invalid or the layer limit has been reached.");
             objects->painted.clear();
             next.objectLayers.insert(it.key(), std::move(*objects));
+        } else if (auto *tunnel = std::get_if<TunnelLayer>(&it.value())) {
+            require(validTunnelLayer(*tunnel) && next.tunnelLayers.size() < 1024,
+                    "The Custom Cave/Tunnel preset is invalid or the layer limit has been reached.");
+            tunnel->painted.clear();
+            next.tunnelLayers.insert(it.key(), std::move(*tunnel));
         } else if (auto *plants = std::get_if<PlantLayer>(&it.value())) {
             require(validPlantLayer(*plants) && next.plantLayers.size() < 1024, "The Plants preset is invalid or the layer limit has been reached.");
             plants->painted.clear();
@@ -1674,7 +1736,8 @@ void Document::importLayerPresets(QMap<QString, CustomLayerPreset> presets) {
         }
     }
     if (next.groundCover == world_.groundCover && next.undergroundPockets == world_.undergroundPockets &&
-        next.combinedLayers == world_.combinedLayers && next.plantLayers == world_.plantLayers && next.objectLayers == world_.objectLayers) { return; }
+        next.combinedLayers == world_.combinedLayers && next.plantLayers == world_.plantLayers && next.objectLayers == world_.objectLayers &&
+        next.tunnelLayers == world_.tunnelLayers) { return; }
     history_.push(new ResizeCommand(*this, std::move(next), "Import layer presets"));
 }
 
@@ -2980,10 +3043,12 @@ static void writeWorld(const World &world, QIODevice &file) {
             return material.biome == Biome::MushroomFields;
         });
     // Version 28 stores the intensities of the four tree layers and their settings.
-    const bool forests = std::any_of(world.treeSettings.cbegin(), world.treeSettings.cend(), [](const auto &settings) { return settings.has_value(); }) ||
+    const bool treeData = std::any_of(world.treeSettings.cbegin(), world.treeSettings.cend(), [](const auto &settings) { return settings.has_value(); }) ||
         std::any_of(world.cells.cbegin(), world.cells.cend(), [](const auto &cell) {
             return std::any_of(cell.forest.cbegin(), cell.forest.cend(), [](quint8 level) { return level != 0; });
         });
+    // Version 29 adds Custom Cave/Tunnel layers; from 28 on, cells carry the tree layer intensities.
+    const bool forests = treeData || !world.tunnelLayers.isEmpty();
     const bool annotations = forests || extended || !world.objectLayers.isEmpty() || !world.plantLayers.isEmpty() || !world.combinedLayers.isEmpty() || cavePatches || world.annotationSettings || std::any_of(world.cells.cbegin(), world.cells.cend(), [](const auto &cell) {
         return cell.annotation != 0;
     });
@@ -3014,7 +3079,7 @@ static void writeWorld(const World &world, QIODevice &file) {
     // Store bounded byte lengths so file input never allocates through QDataStream's container deserializers.
     const quint8 anchors = world.surfaceSettings ?
         quint8(world.surfaceSettings->topLayersFollowTerrain) | (quint8(world.surfaceSettings->subsurfaceLayersFollowTerrain) << 1) : 0;
-    const quint16 version = forests ? 28 : !world.objectLayers.isEmpty() ? 27 : extended ? 26 : !world.plantLayers.isEmpty() ? 25 : !world.combinedLayers.isEmpty() ? 24 : lushPatches ? 23 : cavePatches ? 22 : annotations ? 21 : !world.undergroundPockets.isEmpty() ? 20 : !world.groundCover.isEmpty() ? 19
+    const quint16 version = !world.tunnelLayers.isEmpty() ? 29 : forests ? 28 : !world.objectLayers.isEmpty() ? 27 : extended ? 26 : !world.plantLayers.isEmpty() ? 25 : !world.combinedLayers.isEmpty() ? 24 : lushPatches ? 23 : cavePatches ? 22 : annotations ? 21 : !world.undergroundPockets.isEmpty() ? 20 : !world.groundCover.isEmpty() ? 19
         : !world.customTerrain.isEmpty() || anchors ? 18 : world.tileFactory ? 17 : 16;
     stream << version << world.seed << qint16(world.seaLevel) << world.bounds << world.spawn << quint16(title.size());
     require(stream.writeRawData(title.constData(), title.size()) == title.size(), file.errorString());
@@ -3140,6 +3205,11 @@ static void writeWorld(const World &world, QIODevice &file) {
                    << qint32(settings->mushroomIncidence) << std::bit_cast<quint32>(settings->mushroomChance) << qint32(settings->layerStrengthCap);
         }
     }
+    if (version >= 29) {
+        const auto tunnels = encodeTunnelLayers(world.tunnelLayers);
+        stream << quint32(tunnels.size());
+        require(stream.writeRawData(tunnels.constData(), tunnels.size()) == tunnels.size(), "Could not write the Custom Cave/Tunnel layers.");
+    }
     require(file.write(payload) == payload.size() && stream.status() == QDataStream::Ok, file.errorString());
 }
 
@@ -3152,7 +3222,7 @@ static World readWorld(QIODevice &file, qint64 length) {
     quint16 version, titleSize;
     qint16 sea;
     stream >> version >> world.seed >> sea >> world.bounds >> world.spawn >> titleSize;
-    require(stream.status() == QDataStream::Ok && version >= 1 && version <= 28, "Unsupported Native project format.");
+    require(stream.status() == QDataStream::Ok && version >= 1 && version <= 29, "Unsupported Native project format.");
     validateBounds(world.bounds);
     require(sea >= MinY && sea <= MaxY && titleSize <= 4096 && world.bounds.contains(world.spawn),
             "Invalid project metadata.");
@@ -3412,6 +3482,18 @@ static World readWorld(QIODevice &file, qint64 length) {
             require(stream.status() == QDataStream::Ok && chance > 0 && incidence > 0 && cap >= 0 && minimum >= 0 && minimum <= 15 &&
                     std::isfinite(mushroomChance), "Invalid tree layer settings.");
             settings = TreeLayerSettings{minimum, water, chance, incidence, mushroomChance, cap};
+        }
+    }
+    if (version >= 29) {
+        quint32 length;
+        stream >> length;
+        require(stream.status() == QDataStream::Ok && length < end - file.pos(), "Invalid Custom Cave/Tunnel layer data.");
+        const auto tunnels = file.read(length);
+        require(tunnels.size() == qsizetype(length), "Incomplete Custom Cave/Tunnel layer data.");
+        world.tunnelLayers = decodeTunnelLayers(tunnels, qsizetype(world.bounds.width()) * world.bounds.height());
+        for (auto it = world.tunnelLayers.cbegin(); it != world.tunnelLayers.cend(); ++it) {
+            require(!world.groundCover.contains(it.key()) && !world.plantLayers.contains(it.key()) && !world.objectLayers.contains(it.key()) &&
+                    !world.undergroundPockets.contains(it.key()) && !world.combinedLayers.contains(it.key()), "Invalid Custom Cave/Tunnel layer identity.");
         }
     }
     const int cellBytes = version == 1 ? FirstCellBytes : version == 2 ? SecondCellBytes : version < 5 ? ResourceCellBytes

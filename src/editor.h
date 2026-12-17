@@ -75,6 +75,7 @@ private:
     void manageCustomTerrain();
     void manageGroundCover();
     void managePlants();
+    void manageTunnelLayers();
     void manageObjectLayers();
     void manageUndergroundPockets();
     void manageCombinedLayers();
@@ -83,7 +84,7 @@ private:
     void transformDimension(bool rotate);
     void placeText();
     bool importLayerPresets(QStringList paths = {});
-    enum class PresetKind { GroundCover, UndergroundPockets, Combined, Plants, Objects };
+    enum class PresetKind { GroundCover, UndergroundPockets, Combined, Plants, Objects, Tunnel };
     void exportLayerPreset(const QString &id, PresetKind kind);
     void editTerrainLayers();
     bool importTerrainPresets(QStringList paths = {}, std::optional<Terrain> replace = std::nullopt);

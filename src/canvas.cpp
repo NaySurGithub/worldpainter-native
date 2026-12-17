@@ -144,6 +144,7 @@ void Canvas::rebuild(QRect area) {
     std::vector<PocketPaint> pockets;
     std::vector<const CombinedLayer *> combined;
     std::vector<const PlantLayer *> plants;
+    std::vector<const TunnelLayer *> tunnels;
     std::vector<const CustomObjectLayer *> objects;
     if (layersVisible_ && view_ != View::Elevation && view_ != View::Biomes) {
         for (auto it = world.groundCover.cbegin(); it != world.groundCover.cend(); ++it) {
@@ -161,6 +162,9 @@ void Canvas::rebuild(QRect area) {
         }
         for (const auto &layer : world.plantLayers) {
             if (!layer.hidden && !layer.painted.isEmpty()) { plants.push_back(&layer); }
+        }
+        for (const auto &layer : world.tunnelLayers) {
+            if (!layer.hidden && !layer.painted.isEmpty()) { tunnels.push_back(&layer); }
         }
         for (const auto &layer : world.objectLayers) {
             if (!layer.hidden && !layer.painted.isEmpty()) { objects.push_back(&layer); }
@@ -239,6 +243,11 @@ void Canvas::rebuild(QRect area) {
                 for (const auto *layer : plants) {
                     if (layer->painted.testBit(world.index({x, z}))) {
                         pixel = paintColumn(pixel, layer->color, layer->opacity, nullptr, x, z);
+                    }
+                }
+                for (const auto *layer : tunnels) {
+                    if (layer->painted.testBit(world.index({x, z}))) {
+                        pixel = paintColumn(pixel, layer->color, layer->opacity * 0.6f, nullptr, x, z);
                     }
                 }
                 for (const auto *layer : combined) {

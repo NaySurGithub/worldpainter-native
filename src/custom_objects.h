@@ -1,6 +1,7 @@
 #pragma once
 
 #include <limits>
+#include <functional>
 #include <memory>
 
 #include "java_random.h"
@@ -9,6 +10,7 @@
 #include "object_render.h"
 
 #include <QRect>
+#include <unordered_map>
 #include <vector>
 
 // WorldPainter 2.27.1's Custom Objects layer (org.pepsoft.worldpainter.layers.Bo2Layer): the object formats it reads
@@ -33,6 +35,31 @@ TerrainMaterial rotateMaterial(const TerrainMaterial &material, int steps, bool 
 // axis: 0 = mirror in the X axis (Direction.SOUTH), 1 = mirror in the Y axis (Direction.EAST).
 TerrainMaterial mirrorMaterial(const TerrainMaterial &material, int axis, bool nameBased);
 
+// Material.invert: flips the vertical orientation (half, type, up/down, vertical_direction). For a legacy (block ID)
+// format only when the flipped block has a block ID.
+TerrainMaterial invertMaterial(const TerrainMaterial &material, bool nameBased);
+
+// InvertedWorld: a view of a world upside down around maxHeight + minHeight - delta - 1, with flipped materials.
+class InvertedObjectWorld : public ObjectWorld {
+public:
+    explicit InvertedObjectWorld(ObjectWorld &world, int delta = 0);
+    const ObjectBlock &blockAt(int x, int y, int z) override;
+    void setBlock(int x, int y, int z, const TerrainMaterial &material) override;
+    int highestNonAirBlock(int x, int y) override;
+    int minHeight() const override { return world_.minHeight(); }
+    int maxHeight() const override { return world_.maxHeight(); }
+    bool nameBased() const override { return world_.nameBased(); }
+    bool waterloggedLeaves() const override { return world_.waterloggedLeaves(); }
+    void addBlockEntity(int x, int y, const QByteArray &compound) override;
+
+private:
+    bool inside(int z) const { return maxZ_ - z >= minHeight() && maxZ_ - z < maxHeight(); }
+    ObjectWorld &world_;
+    int maxZ_;
+    ObjectBlock air_;
+    std::unordered_map<QString, ObjectBlock> inverted_;
+};
+
 // An object as placed: possibly mirrored, then rotated (MirroredObject, RotatedObject).
 struct PlacedObject {
     ObjectVector size;
@@ -54,6 +81,8 @@ struct ObjectPlacementFixup {
     int x, y, z;
     bool floating;
     std::shared_ptr<const PlacedObject> object;
+    // Terrain heights of the dimension the object was placed in (a tunnel floor); the world's own heights when empty.
+    std::function<int(int x, int y)> heights = {};
     // Box with exclusive upper bounds (WPObjectExporter.getBounds).
     int x1() const { return x + object->offset().x; }
     int x2() const { return x1() + object->size.x; }
@@ -71,6 +100,12 @@ bool applyObjectFixup(const World &world, const ObjectPlacementFixup &fixup, Obj
 // objects that do not fit in the exported region are returned as fixups like WorldPainter's WPObjectFixup.
 std::vector<ObjectPlacementFixup> exportCustomObjects(const World &world, const CustomObjectLayer &layer, ObjectWorld &target,
                                                       QRect area, QRect exported, qint64 seed, bool bottomless);
+
+// Bo2LayerExporter.apply (IncidentalLayerExporter): possibly places one object at x, y, z for an intensity of 0 to 100,
+// measuring terrain with heights (the tunnel floor). Returns a fixup when the object extends past the exported area.
+std::optional<ObjectPlacementFixup> applyCustomObject(const World &world, const CustomObjectLayer &layer, qint32 layerHash,
+                                                      ObjectWorld &target, int x, int y, int z, int intensity, qint64 seed,
+                                                      QRect exported, bool bottomless, std::function<int(int x, int y)> heights);
 
 // Native project storage of a world's Custom Objects layers.
 QByteArray encodeObjectLayers(const QMap<QString, CustomObjectLayer> &layers);

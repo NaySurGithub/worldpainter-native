@@ -938,6 +938,156 @@ int main(int argc, char **argv) {
             std::cout << digest.constData() << '\n';
             return 0;
         }
+        if ((arguments.size() == 5 || arguments.size() == 6) && (arguments[1] == "--tunnels-export" || arguments[1] == "--tunnels-objects-export" ||
+                                                                  arguments[1] == "--tunnels-floating-export")) {
+            const bool floating = arguments[1] == "--tunnels-floating-export";
+            const bool objectsOnly = arguments[1] == "--tunnels-objects-export";
+            // --tunnels-export <project.world> <12111|112> <output> [Java region or SHA-256 digest]
+            const auto imported = readLegacyWorld(arguments[2]);
+            require(floating || imported.world.tunnelLayers.size() == 3, "The tunnel fixture has its Custom Cave/Tunnel layers");
+            if (floating && imported.world.tunnelLayers.isEmpty()) {
+                const auto project = imported.project();
+                const auto roof = project.dimensions.constFind(DimensionKey{.inverted = true});
+                require(roof != project.dimensions.cend() && ((roof->plantLayers.contains("Reference ceiling fungi") &&
+                        roof->objectLayers.contains("Reference ceiling grove")) || roof->tunnelLayers.contains("Reference ceiling tunnel")),
+                        "The ceiling's layers import from Java");
+            } else if (floating && imported.world.tunnelLayers.contains("Reference tunnel floored")) {
+                const auto &layer = imported.world.tunnelLayers.value("Reference tunnel floored");
+                require(layer.floorMode == TunnelLayer::Mode::CustomDimension && layer.floorDimensionId == 0 &&
+                        imported.project().dimensions.contains(DimensionKey{.role = DimensionKey::Role::CaveFloor, .layer = 0}),
+                        "The cave floor dimension imports from Java");
+            } else if (floating) {
+                const auto &layers = imported.world.tunnelLayers;
+                require(layers.size() == 2 && layers.value("Reference floating islands").floating &&
+                        layers.value("Reference floating islands").floorDimensionId == 0, "The Floating Dimension layers import from Java");
+                const auto project = imported.project();
+                require(project.dimensions.contains(DimensionKey{.role = DimensionKey::Role::FloatingFloor, .layer = 0}) &&
+                        project.dimensions.contains(DimensionKey{.role = DimensionKey::Role::FloatingFloor, .layer = 1}),
+                        "The floating dimensions import from Java");
+            } else if (objectsOnly) {
+                const auto &floor = imported.world.tunnelLayers.value("Reference tunnel cave").floorLayers;
+                require(floor.size() == 2 && floor[1].objects && floor[1].objects->objects.size() == 2,
+                        "The cave floor carries its Custom Objects layer");
+                QTemporaryDir directory;
+                require(directory.isValid(), "Could not create a tunnel test directory");
+                Document document;
+                document.replace(imported.project());
+                const auto workspace = directory.filePath("objects.wpnative");
+                writeWorkspace(document.project(), workspace);
+                require(readWorkspace(workspace).dimensions.constFind(Overworld)->tunnelLayers == imported.world.tunnelLayers,
+                        "Native projects keep Custom Objects cave floor layers");
+            } else if (arguments[3] == "12111") {
+                QTemporaryDir directory;
+                require(directory.isValid(), "Could not create a tunnel test directory");
+                const QString cave = "Reference tunnel cave";
+                const auto &layers = imported.world.tunnelLayers;
+                const auto &settings = layers.value(cave);
+                require(settings.floorMode == TunnelLayer::Mode::FixedHeight && settings.floorLevel == 20 &&
+                        settings.roofMode == TunnelLayer::Mode::FixedHeightAboveFloor && settings.roofLevel == 10 &&
+                        settings.floodLevel == 18 && settings.tunnelBiome == 175 && settings.wallMaterial && settings.floorNoise,
+                        "The Custom Cave/Tunnel settings import from Java");
+                require(layers.value("Reference tunnel lava").fill == TunnelLayer::Fill::Light &&
+                        layers.value("Reference tunnel inverted").fill == TunnelLayer::Fill::MixedMaterial, "The fill modes import from Java");
+                Document document;
+                document.replace(imported.project());
+                const QPoint spot(100, 5);
+                require(!document.world().hasBitLayer(cave, spot), "The test column starts without the cave");
+                document.applyBrush(Brush{.tool = Tool::Layer, .shape = BrushShape::Square, .radius = 1, .strength = 100, .groundCover = cave}, spot);
+                require(document.world().hasBitLayer(cave, spot), "The layer brush paints a Custom Cave/Tunnel layer");
+                const auto painted = document.world().tunnelLayers;
+                document.history().undo();
+                require(document.world().tunnelLayers == imported.world.tunnelLayers, "Undo restores the cave paint");
+                document.history().redo();
+                require(document.world().tunnelLayers == painted, "Redo repaints the cave");
+                const auto workspace = directory.filePath("tunnels.wpnative");
+                writeWorkspace(document.project(), workspace);
+                require(readWorkspace(workspace).dimensions.constFind(Overworld)->tunnelLayers == painted, "Native projects keep Custom Cave/Tunnel layers");
+                const auto unchanged = directory.filePath("unchanged.world");
+                writeLegacyCopy(imported.sourceBytes, imported.project(), unchanged);
+                QFile copy(unchanged);
+                require(copy.open(QIODevice::ReadOnly) && copy.readAll() == imported.sourceBytes, "An unedited Java copy keeps its bytes");
+                const auto saved = directory.filePath("painted.world");
+                writeLegacyCopy(imported.sourceBytes, document.project(), saved);
+                require(readLegacyWorld(saved).world.tunnelLayers == painted, "Java copies keep the cave paint");
+                auto edited = document.project();
+                edited.dimensions[Overworld].tunnelLayers[cave].floorLevel = 21;
+                bool refused = false;
+                try { writeLegacyCopy(imported.sourceBytes, edited, directory.filePath("edited.world")); } catch (const std::runtime_error &) { refused = true; }
+                require(refused, "Java copies refuse a changed Custom Cave/Tunnel definition");
+                document.setTunnelLayer(cave, edited.dimensions[Overworld].tunnelLayers[cave]);
+                require(document.world().tunnelLayers.value(cave).floorLevel == 21 && document.world().tunnelLayers.value(cave).java.isEmpty() &&
+                        document.world().hasBitLayer(cave, spot), "Editing a cave keeps its paint and drops the Java form");
+                document.history().undo();
+                require(document.world().tunnelLayers == painted, "Undo restores the cave definition");
+                const auto preset = directory.filePath("cave.layer");
+                writeJavaTunnelLayerPreset(cave, settings, preset);
+                auto [presetId, presetLayer] = readJavaLayerPreset(preset);
+                auto *read = std::get_if<TunnelLayer>(&presetLayer);
+                auto expected = settings;
+                expected.painted.clear();
+                require(presetId == cave && read && *read == expected, "A cave preset reads back unchanged");
+                if (arguments.size() == 6) {
+                    QFile java(QFileInfo(arguments[2]).dir().filePath("tunnel-cave.layer")), written(preset);
+                    require(java.open(QIODevice::ReadOnly) && written.open(QIODevice::ReadOnly) && java.readAll() == written.readAll(),
+                            "The cave preset differs from Java's");
+                }
+                {
+                    auto authored = settings;
+                    authored.java.clear();
+                    const auto native = directory.filePath("cave-native.layer");
+                    writeJavaTunnelLayerPreset(cave, authored, native);
+                    auto [nativeId, nativeLayer] = readJavaLayerPreset(native);
+                    auto *nativeRead = std::get_if<TunnelLayer>(&nativeLayer);
+                    require(nativeId == cave && nativeRead, "A natively written cave preset reads back");
+                    nativeRead->java.clear();
+                    nativeRead->painted.clear();
+                    authored.painted.clear();
+                    require(*nativeRead == authored, "A natively written cave preset keeps every setting");
+                    if (arguments.size() == 6) {
+                        QFile java(QFileInfo(arguments[2]).dir().filePath("tunnel-cave.layer")), written(native);
+                        require(java.open(QIODevice::ReadOnly) && written.open(QIODevice::ReadOnly) && java.readAll() == written.readAll(),
+                                "A natively written cave preset differs from Java's");
+                    }
+                }
+                {
+                    // A new Java project written natively keeps the layers and their paint.
+                    auto project = imported.project();
+                    for (auto &layer : project.dimensions[Overworld].tunnelLayers) { layer.java.clear(); }
+                    project.legacySource.clear();
+                    const auto authored = qEnvironmentVariableIsSet("WP_TUNNEL_WORLD") ? qEnvironmentVariable("WP_TUNNEL_WORLD")
+                                                                                       : directory.filePath("authored.world");
+                    writeJavaProject(project, authored, 1700000000000LL);
+                    auto reread = readLegacyWorld(authored).world.tunnelLayers;
+                    for (auto &layer : reread) { layer.java.clear(); }
+                    require(reread == project.dimensions[Overworld].tunnelLayers, "A new Java project keeps its Custom Cave/Tunnel layers");
+                }
+                Document fresh;
+                fresh.replace(imported.project());
+                fresh.setTunnelLayer(cave, std::nullopt);
+                fresh.importLayerPresets({{presetId, presetLayer}});
+                require(fresh.world().tunnelLayers.value(cave).java == settings.java, "Importing a cave preset restores the layer");
+            }
+            const auto edition = arguments[3] == "112" ? ExportSettings::Edition::Java112 : ExportSettings::Edition::Java12111;
+            const ExportSettings options{.mode = ExportSettings::Mode::Survival, .allowCommands = false, .edition = edition,
+                .layout = ExportSettings::Layout::WorldPainter, .subsurface = ExportSettings::Subsurface::Project,
+                .includeCaverns = true, .scheduleFluids = true, .clockMillis = 1700000000000LL, .plantSeed = imported.world.seed};
+            QDir(arguments[4]).removeRecursively();
+            exportAnvil(imported.project(), arguments[4], options);
+            QFile region(QDir(arguments[4]).filePath("region/r.0.0.mca"));
+            require(region.open(QIODevice::ReadOnly), "The tunnel export wrote its region");
+            const auto bytes = region.readAll();
+            const auto digest = QCryptographicHash::hash(bytes, QCryptographicHash::Sha256).toHex();
+            if (arguments.size() == 6) {
+                QFile expected(arguments[5]);
+                if (expected.exists()) {
+                    require(expected.open(QIODevice::ReadOnly) && expected.readAll() == bytes, "The tunnel region differs from the Java reference");
+                } else {
+                    require(digest == arguments[5].toLatin1(), "The tunnel region digest differs from the Java reference");
+                }
+            }
+            std::cout << digest.constData() << '\n';
+            return 0;
+        }
         if ((arguments.size() == 5 || arguments.size() == 6) && arguments[1] == "--plants-export") {
             // --plants-export <project.world> <12111|112> <output> [Java region or SHA-256 digest]
             const auto imported = readLegacyWorld(arguments[2]);
