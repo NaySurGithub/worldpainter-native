@@ -983,7 +983,7 @@ int main(int argc, char **argv) {
                 document.history().undo();
                 require(document.world().tunnelLayers == painted, "Undo restores the cave definition");
                 const auto preset = directory.filePath("cave.layer");
-                writeJavaTunnelLayerPreset(settings, preset);
+                writeJavaTunnelLayerPreset(cave, settings, preset);
                 auto [presetId, presetLayer] = readJavaLayerPreset(preset);
                 auto *read = std::get_if<TunnelLayer>(&presetLayer);
                 auto expected = settings;
@@ -993,6 +993,36 @@ int main(int argc, char **argv) {
                     QFile java(QFileInfo(arguments[2]).dir().filePath("tunnel-cave.layer")), written(preset);
                     require(java.open(QIODevice::ReadOnly) && written.open(QIODevice::ReadOnly) && java.readAll() == written.readAll(),
                             "The cave preset differs from Java's");
+                }
+                {
+                    auto authored = settings;
+                    authored.java.clear();
+                    const auto native = directory.filePath("cave-native.layer");
+                    writeJavaTunnelLayerPreset(cave, authored, native);
+                    auto [nativeId, nativeLayer] = readJavaLayerPreset(native);
+                    auto *nativeRead = std::get_if<TunnelLayer>(&nativeLayer);
+                    require(nativeId == cave && nativeRead, "A natively written cave preset reads back");
+                    nativeRead->java.clear();
+                    nativeRead->painted.clear();
+                    authored.painted.clear();
+                    require(*nativeRead == authored, "A natively written cave preset keeps every setting");
+                    if (arguments.size() == 6) {
+                        QFile java(QFileInfo(arguments[2]).dir().filePath("tunnel-cave.layer")), written(native);
+                        require(java.open(QIODevice::ReadOnly) && written.open(QIODevice::ReadOnly) && java.readAll() == written.readAll(),
+                                "A natively written cave preset differs from Java's");
+                    }
+                }
+                {
+                    // A new Java project written natively keeps the layers and their paint.
+                    auto project = imported.project();
+                    for (auto &layer : project.dimensions[Overworld].tunnelLayers) { layer.java.clear(); }
+                    project.legacySource.clear();
+                    const auto authored = qEnvironmentVariableIsSet("WP_TUNNEL_WORLD") ? qEnvironmentVariable("WP_TUNNEL_WORLD")
+                                                                                       : directory.filePath("authored.world");
+                    writeJavaProject(project, authored, 1700000000000LL);
+                    auto reread = readLegacyWorld(authored).world.tunnelLayers;
+                    for (auto &layer : reread) { layer.java.clear(); }
+                    require(reread == project.dimensions[Overworld].tunnelLayers, "A new Java project keeps its Custom Cave/Tunnel layers");
                 }
                 Document fresh;
                 fresh.replace(imported.project());

@@ -176,6 +176,11 @@ public:
         return java::write(schema_);
     }
 
+    QByteArray writeTunnelLayerPreset(const QString &id, const TunnelLayer &settings) {
+        schema_.roots = {&tunnelLayer(id, settings, {})};
+        return java::write(schema_);
+    }
+
     QByteArray writePlantLayerPreset(const QString &id, const PlantLayer &settings) {
         schema_.roots = {&plantLayer(id, settings)};
         return java::write(schema_);
@@ -374,6 +379,105 @@ private:
             plants.children[i] = &entry;
         }
         value.fields["settings"] = &plants;
+        return value;
+    }
+
+    Object &noiseSettings(const TunnelLayer::Noise &settings) {
+        auto &noise = clone(field(type("customMaterial"), "variation"));
+        noise.scalars["range"] = settings.range;
+        noise.scalars["roughness"] = settings.roughness;
+        noise.scalars["scale"] = std::bit_cast<quint32>(settings.scale);
+        noise.scalars["seed"] = settings.seed;
+        return noise;
+    }
+
+    Object &tunnelLayer(const QString &id, const TunnelLayer &settings, const QMap<Terrain, CustomTerrain> &shared) {
+        if (id.isEmpty() || !validTunnelLayer(settings)) { throw std::runtime_error("Invalid Custom Cave/Tunnel layer definition."); }
+        const auto &prototype = type("tunnelLayer");
+        auto &value = clone(prototype);
+        value.fields["id"] = &string(id);
+        // TunnelLayer passes its name as the description too, so Java writes one string for both.
+        const auto *name = &string(settings.name);
+        value.fields["name"] = name;
+        value.fields["description"] = settings.description.isNull() ? nullptr : settings.description == settings.name ? name : &string(settings.description);
+        value.fields["palette"] = layerPalette(settings.palette);
+        value.fields["index"] = settings.exportIndex ? &integer(*settings.exportIndex) : nullptr;
+        value.fields["paletteIndex"] = settings.paletteIndex ? &integer(*settings.paletteIndex) : nullptr;
+        const auto &bytes = field(*tallTile_, "terrain");
+        value.fields["storedIcon"] = settings.icon.isEmpty() ? nullptr : &array(bytes, settings.icon);
+        value.fields["storedPattern"] = settings.pattern.isEmpty() ? nullptr : &array(bytes, settings.pattern);
+        value.scalars["colour"] = qint32(settings.color);
+        value.scalars["biome"] = settings.biome;
+        value.scalars["discrete"] = settings.discrete;
+        value.scalars["hide"] = settings.hidden;
+        value.scalars["export"] = settings.exportLayer;
+        value.scalars["opacity"] = std::bit_cast<quint32>(settings.opacity);
+        static constexpr const char *modes[]{"FIXED_HEIGHT", "CONSTANT_DEPTH", "INVERTED_DEPTH", "CUSTOM_DIMENSION", "FIXED_HEIGHT_ABOVE_FLOOR"};
+        static constexpr const char *fills[]{"CAVE_AIR", "AIR", "LIGHT", "MIXED_MATERIAL"};
+        static constexpr const char *edges[]{"SHEER", "LINEAR", "SMOOTH", "ROUNDED"};
+        value.fields["roofMode"] = &constant("tunnelModes", QLatin1String(modes[int(settings.roofMode)]));
+        value.fields["floorMode"] = &constant("tunnelModes", QLatin1String(modes[int(settings.floorMode)]));
+        value.fields["fillMode"] = &constant("tunnelFills", QLatin1String(fills[int(settings.fill)]));
+        value.fields["mode"] = &constant("tunnelLayerModes", QLatin1String(settings.floating ? "FLOATING" : "CAVE"));
+        value.fields["bottomEdgeShape"] = &constant("tunnelEdges", QLatin1String(edges[int(settings.bottomEdge)]));
+        value.scalars["roofLevel"] = settings.roofLevel;
+        value.scalars["floorLevel"] = settings.floorLevel;
+        value.scalars["floorWallDepth"] = settings.floorWallDepth;
+        value.scalars["roofWallDepth"] = settings.roofWallDepth;
+        value.scalars["roofMin"] = settings.roofMin;
+        value.scalars["roofMax"] = settings.roofMax;
+        value.scalars["floorMin"] = settings.floorMin;
+        value.scalars["floorMax"] = settings.floorMax;
+        value.scalars["floodLevel"] = settings.floodLevel;
+        value.scalars["stalactites"] = settings.stalactites;
+        value.scalars["stalagmites"] = settings.stalagmites;
+        value.scalars["floodWithLava"] = settings.floodWithLava;
+        value.scalars["removeWater"] = settings.removeWater;
+        value.scalars["fillLightLevel"] = settings.fillLightLevel;
+        value.scalars["applyBiomesAboveGround"] = settings.applyBiomesAboveGround;
+        value.scalars["applyBiomesBelowGround"] = settings.applyBiomesBelowGround;
+        value.scalars["biomeHeightAboveGround"] = settings.biomeHeightAboveGround;
+        value.scalars["wpVersion"] = 5;
+        const auto material = [&](const char *name, const std::optional<CustomTerrain> &terrain) {
+            value.fields[name] = terrain ? &layerMixedMaterial(id + "." + name, *terrain, shared) : nullptr;
+        };
+        material("floorMaterial", settings.floorMaterial);
+        material("wallMaterial", settings.wallMaterial);
+        material("roofMaterial", settings.roofMaterial);
+        material("fillMaterial", settings.fillMaterial);
+        value.fields["floorNoise"] = settings.floorNoise ? &noiseSettings(*settings.floorNoise) : nullptr;
+        value.fields["roofNoise"] = settings.roofNoise ? &noiseSettings(*settings.roofNoise) : nullptr;
+        value.fields["wallNoise"] = settings.wallNoise ? &noiseSettings(*settings.wallNoise) : nullptr;
+        value.fields["tunnelBiome"] = settings.tunnelBiome ? &integer(*settings.tunnelBiome) : nullptr;
+        value.fields["floorDimensionId"] = settings.floorDimensionId ? &integer(*settings.floorDimensionId) : nullptr;
+        value.fields["roofDimensionId"] = nullptr;
+        value.fields["floorLayers"] = nullptr;
+        const auto &floorList = field(prototype, "orderedFloorLayers");
+        const Object *entryPrototype = nullptr;
+        for (const auto *child : floorList.children) { if (child) { entryPrototype = child; break; } }
+        if (const auto *items = floorList.get("elementData"); !entryPrototype && items) {
+            for (const auto *child : items->children) { if (child) { entryPrototype = child; break; } }
+        }
+        const auto layers = [&](const QVector<TunnelLayer::LayerSettings> &entries) -> Object * {
+            // An unset list (the TunnelLayer default) is written as null.
+            if (entries.isEmpty()) { return nullptr; }
+            std::vector<const Object *> items;
+            for (const auto &entry : entries) {
+                if (!entry.plants) { throw std::runtime_error("Only Plants floor layers of Custom Cave/Tunnel layers can be saved to Java projects for now."); }
+                if (!entryPrototype) { throw std::runtime_error("The Java project schema has no tunnel layer settings."); }
+                auto &item = clone(*entryPrototype);
+                item.scalars["intensity"] = entry.intensity;
+                item.scalars["minLevel"] = entry.minLevel;
+                item.scalars["maxLevel"] = entry.maxLevel;
+                item.scalars["invert"] = entry.invert;
+                item.fields["variation"] = entry.variation ? &noiseSettings(*entry.variation) : nullptr;
+                item.fields["layer"] = &plantLayer(entry.id, *entry.plants);
+                items.push_back(&item);
+            }
+            return &list(floorList, items);
+        };
+        value.fields["orderedFloorLayers"] = layers(settings.floorLayers);
+        value.fields["orderedRoofLayers"] = layers(settings.roofLayers);
         return value;
     }
 
@@ -1055,6 +1159,11 @@ private:
         }
         for (auto it = world.plantLayers.cbegin(); it != world.plantLayers.cend(); ++it) {
             const auto *definition = &plantLayer(it.key(), it.value());
+            covers.insert(it.key(), definition);
+            customLayers.push_back(definition);
+        }
+        for (auto it = world.tunnelLayers.cbegin(); it != world.tunnelLayers.cend(); ++it) {
+            const auto *definition = &tunnelLayer(it.key(), it.value(), world.customTerrain);
             covers.insert(it.key(), definition);
             customLayers.push_back(definition);
         }
@@ -1780,11 +1889,9 @@ void writeJavaObjectLayerPreset(const CustomObjectLayer &layer, const QString &p
     writeJavaFile(layer.java, path);
 }
 
-void writeJavaTunnelLayerPreset(const TunnelLayer &layer, const QString &path) {
-    if (layer.java.isEmpty()) {
-        throw std::runtime_error("Only Custom Cave/Tunnel layers read from Java WorldPainter can be exported as .layer presets for now.");
-    }
-    writeJavaFile(layer.java, path);
+void writeJavaTunnelLayerPreset(const QString &id, const TunnelLayer &layer, const QString &path) {
+    // A layer read from Java keeps its exact Java form; others are written from their settings.
+    writeJavaFile(layer.java.isEmpty() ? ProjectWriter(projectSchema(), 0).writeTunnelLayerPreset(id, layer) : layer.java, path);
 }
 
 void writeJavaPlantLayerPreset(const QString &id, const PlantLayer &settings, const QString &path) {

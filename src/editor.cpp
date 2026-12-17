@@ -1060,7 +1060,7 @@ void Editor::manageObjectLayers() {
         const bool existing = choices->currentIndex() > 0;
         edit->setText(existing ? "Edit" : "Create");
         remove->setEnabled(existing);
-        exportPreset->setEnabled(existing && !layers.value(choices->currentData().toString()).java.isEmpty());
+        exportPreset->setEnabled(existing);
     };
     connect(choices, &QComboBox::currentIndexChanged, &picker, refresh);
     connect(buttons, &QDialogButtonBox::accepted, &picker, &QDialog::accept);
@@ -1178,7 +1178,7 @@ void Editor::manageTunnelLayers() {
         const bool existing = choices->currentIndex() > 0;
         edit->setText(existing ? "Edit" : "Create");
         remove->setEnabled(existing);
-        exportPreset->setEnabled(existing && !layers.value(choices->currentData().toString()).java.isEmpty());
+        exportPreset->setEnabled(existing);
     };
     connect(choices, &QComboBox::currentIndexChanged, &picker, refresh);
     connect(buttons, &QDialogButtonBox::accepted, &picker, &QDialog::accept);
@@ -1643,7 +1643,7 @@ void Editor::exportLayerPreset(const QString &id, PresetKind kind) {
     };
     try {
         if (kind == PresetKind::Tunnel) {
-            writeJavaTunnelLayerPreset(world.tunnelLayers.value(id), path);
+            writeJavaTunnelLayerPreset(id, world.tunnelLayers.value(id), path);
         } else if (kind == PresetKind::Objects) {
             writeJavaObjectLayerPreset(world.objectLayers.value(id), path);
         } else if (kind == PresetKind::Plants) {

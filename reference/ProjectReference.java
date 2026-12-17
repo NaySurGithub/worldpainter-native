@@ -9,6 +9,7 @@ import java.io.ObjectInputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.List;
 import java.util.BitSet;
 import java.util.Date;
 import java.util.HashMap;
@@ -619,6 +620,26 @@ public final class ProjectReference {
             }
             plants.setSettings(0, setting);
             types.put("plantLayer", plants);
+            final var tunnel = new org.pepsoft.worldpainter.layers.tunnel.TunnelLayer("Schema tunnel",
+                    org.pepsoft.worldpainter.layers.tunnel.TunnelLayer.LayerMode.CAVE, Color.ORANGE, DefaultPlugin.JAVA_ANVIL_1_21_11);
+            tunnel.setFloorNoise(new NoiseSettings(1L, 1, 1, 1.0f));
+            tunnel.setRoofNoise(new NoiseSettings(2L, 1, 1, 1.0f));
+            tunnel.setWallNoise(new NoiseSettings(3L, 1, 1, 1.0f));
+            tunnel.setFloorMaterial((MixedMaterial) types.get("customMaterial"));
+            tunnel.setWallMaterial((MixedMaterial) types.get("customMaterial"));
+            tunnel.setRoofMaterial((MixedMaterial) types.get("customMaterial"));
+            tunnel.setFillMaterial((MixedMaterial) types.get("customMaterial"));
+            tunnel.setTunnelBiome(175);
+            final var floorSetting = new org.pepsoft.worldpainter.layers.tunnel.TunnelLayer.LayerSettings(0, 1);
+            floorSetting.setLayer(plants);
+            floorSetting.setVariation(new NoiseSettings(4L, 1, 1, 1.0f));
+            tunnel.setFloorLayers(new ArrayList<>(List.of(floorSetting)));
+            tunnel.setRoofLayers(new ArrayList<>());
+            types.put("tunnelLayer", tunnel);
+            types.put("tunnelModes", org.pepsoft.worldpainter.layers.tunnel.TunnelLayer.Mode.values());
+            types.put("tunnelFills", org.pepsoft.worldpainter.layers.tunnel.TunnelLayer.FillMode.values());
+            types.put("tunnelLayerModes", org.pepsoft.worldpainter.layers.tunnel.TunnelLayer.LayerMode.values());
+            types.put("tunnelEdges", org.pepsoft.worldpainter.layers.tunnel.TunnelLayer.EdgeShape.values());
         } catch (ReflectiveOperationException e) {
             throw new RuntimeException(e);
         }
