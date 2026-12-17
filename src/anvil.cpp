@@ -3240,6 +3240,301 @@ void carveTunnels(RenderCache &chunks, const World &world, const SurfacePattern 
     }
 }
 
+
+// WorldPainter's NoiseHeightMap over NoiseSettings (range, roughness, scale), seeded with the dimension seed plus an offset.
+class NoiseHeight {
+public:
+    NoiseHeight(const CustomTerrain::Variation &settings, qint64 seed, qint64 offset)
+        : noise_(qint64(quint64(seed) + quint64(offset))), height_(settings.range * 2.0), scale_(double(settings.scale / 5.0f)),
+          octaves_(settings.roughness + 1) {}
+    double height() const { return height_; }
+    double value(int x, int y) const {
+        const double sx = x / double(65.537f) / scale_, sy = y / double(65.537f) / scale_;
+        if (octaves_ == 1) { return (noise_.sample(sx, sy) + 0.5) * height_; }
+        double sum = 0;
+        for (int i = 0; i < octaves_; ++i) { sum += noise_.sample(sx * (1 << i), sy * (1 << i)); }
+        return (sum / octaves_ + 0.5) * height_;
+    }
+    double value(int x, int y, int z) const {
+        const double sx = x / double(65.537f) / scale_, sy = y / double(65.537f) / scale_, sz = z / double(65.537f) / scale_;
+        if (octaves_ == 1) { return (noise_.sample(sx, sy, sz) + 0.5) * height_; }
+        double sum = 0;
+        for (int i = 0; i < octaves_; ++i) { sum += noise_.sample(sx * (1 << i), sy * (1 << i), sz * (1 << i)); }
+        return (sum / octaves_ + 0.5) * height_;
+    }
+private:
+    PerlinNoise noise_;
+    double height_, scale_;
+    int octaves_;
+};
+
+int javaRound(double value) { return int(qint64(std::floor(value + 0.5))); }
+int clampInt(int minimum, int value, int maximum) { return value < minimum ? minimum : value > maximum ? maximum : value; }
+
+// The tiles holding a bit layer and Dimension.getDistancesToEdge over them.
+class TunnelDistances {
+public:
+    TunnelDistances(const World &world, const QBitArray &painted, float maximum) : world_(world), painted_(painted), maximum_(maximum) {
+        const auto bounds = world.bounds;
+        if (painted.isEmpty()) { return; }
+        for (qsizetype i = 0; i < painted.size(); ++i) {
+            if (!painted.testBit(i)) { continue; }
+            const QPoint point(bounds.left() + int(i % bounds.width()), bounds.top() + int(i / bounds.width()));
+            tiles_.insert({point.x() >> 7, point.y() >> 7});
+        }
+        if (tiles_.empty()) { return; }
+        int x1 = std::numeric_limits<int>::max(), x2 = std::numeric_limits<int>::min(), y1 = x1, y2 = x2;
+        for (const auto &[x, y] : tiles_) { x1 = std::min(x1, x); x2 = std::max(x2, x); y1 = std::min(y1, y); y2 = std::max(y2, y); }
+        range_ = QRect(QPoint(x1, y1), QPoint(x2, y2));
+        for (const auto &tile : tiles_) { cache_[tile].fill(maximum); }
+        std::set<std::pair<int, int>> process = tiles_;
+        for (const auto &[x, y] : tiles_) {
+            for (const QPoint step : {QPoint(0, -1), QPoint(1, 0), QPoint(0, 1), QPoint(-1, 0)}) { process.insert({x + step.x(), y + step.y()}); }
+        }
+        const int r = int(std::ceil(maximum));
+        std::vector<float> distances((r * 2 + 1) * (r * 2 + 1));
+        for (int dx = 0; dx <= r; ++dx) {
+            for (int dy = 0; dy <= r; ++dy) {
+                const float d = float(std::sqrt(double(dx * dx + dy * dy)));
+                for (const int sx : {r + dx, r - dx}) {
+                    for (const int sy : {r + dy, r - dy}) { distances[sx * (r * 2 + 1) + sy] = d; }
+                }
+            }
+        }
+        for (const auto &[tileX, tileY] : process) {
+            for (int x = 0; x < 128; ++x) {
+                for (int y = 0; y < 128; ++y) {
+                    const int worldX = (tileX << 7) | x, worldY = (tileY << 7) | y;
+                    if (set(worldX, worldY) || !(set(worldX - 1, worldY) || set(worldX, worldY - 1) || set(worldX + 1, worldY) || set(worldX, worldY + 1))) {
+                        continue;
+                    }
+                    for (int dx = -r; dx <= r; ++dx) {
+                        for (int dy = -r; dy <= r; ++dy) { lower(worldX + dx, worldY + dy, distances[(dx + r) * (r * 2 + 1) + dy + r]); }
+                    }
+                }
+            }
+        }
+    }
+    bool set(int x, int y) const {
+        if (!tiles_.contains({x >> 7, y >> 7})) { return false; }
+        const QPoint point(x, y);
+        return world_.bounds.contains(point) && painted_.testBit(world_.index(point));
+    }
+    bool tileHasLayer(int tileX, int tileY) const { return tiles_.contains({tileX, tileY}); }
+    double height(int x, int y) const {
+        const auto found = cache_.find({x >> 7, y >> 7});
+        return found == cache_.end() ? 0.0 : double(found->second[(x & 127) * 128 + (y & 127)]);
+    }
+private:
+    void lower(int x, int y, float value) {
+        const auto tile = std::pair{x >> 7, y >> 7};
+        // Java's cache only covers the tiles in the range of the painted tiles; other entries are dropped.
+        if (!range_.contains(tile.first, tile.second)) { return; }
+        const auto found = cache_.find(tile);
+        if (found == cache_.end()) { return; }
+        auto &cell = found->second[(x & 127) * 128 + (y & 127)];
+        if (value < cell) { cell = value; }
+    }
+    const World &world_;
+    const QBitArray &painted_;
+    float maximum_;
+    std::set<std::pair<int, int>> tiles_;
+    QRect range_;
+    std::map<std::pair<int, int>, std::array<float, 128 * 128>> cache_;
+};
+
+// TunnelLayerHelper: floor and roof levels and ledges of a Custom Cave/Tunnel layer.
+class TunnelHelper {
+public:
+    TunnelHelper(const World &world, const TunnelLayer &layer, qint64 seed)
+        : layer_(layer), distances_(world, layer.painted, float(std::max(layer.floorWallDepth, layer.roofWallDepth))) {
+        if (layer.floorNoise) { floorNoise_.emplace(*layer.floorNoise, seed, 177766561LL); floorOffset_ = layer.floorNoise->range; }
+        if (layer.roofNoise) { roofNoise_.emplace(*layer.roofNoise, seed, 184818453LL); roofOffset_ = layer.roofNoise->range; }
+    }
+    const TunnelDistances &distances() const { return distances_; }
+    int roofLevel(int x, int y, int terrainHeight, int minZ, int maxZ, int floorLevel) const {
+        const int noise = roofNoise_ ? int(roofNoise_->value(x, y)) - roofOffset_ : 0;
+        switch (layer_.roofMode) {
+            case TunnelLayer::Mode::ConstantDepth:
+                return clampInt(minZ, clampInt(layer_.roofMin, terrainHeight - layer_.roofLevel, layer_.roofMax) + noise, maxZ);
+            case TunnelLayer::Mode::FixedHeight: return clampInt(minZ, layer_.roofLevel + noise, maxZ);
+            case TunnelLayer::Mode::InvertedDepth:
+                return clampInt(minZ, clampInt(layer_.roofMin, layer_.roofLevel - (terrainHeight - layer_.roofLevel), layer_.roofMax) + noise, maxZ);
+            case TunnelLayer::Mode::FixedHeightAboveFloor:
+                return clampInt(minZ, clampInt(layer_.roofMin, floorLevel + layer_.roofLevel, layer_.roofMax) + noise, maxZ);
+            default: throw std::runtime_error("This Custom Cave/Tunnel roof mode is not supported.");
+        }
+    }
+    int floorLevel(int x, int y, int terrainHeight, int minZ, int maxZ) const {
+        const int noise = floorNoise_ ? int(floorNoise_->value(x, y)) - floorOffset_ : 0;
+        switch (layer_.floorMode) {
+            case TunnelLayer::Mode::ConstantDepth:
+                return clampInt(minZ, clampInt(layer_.floorMin, terrainHeight - layer_.floorLevel, layer_.floorMax) + noise, maxZ);
+            case TunnelLayer::Mode::FixedHeight: return clampInt(minZ, layer_.floorLevel + noise, maxZ);
+            case TunnelLayer::Mode::InvertedDepth:
+                return clampInt(minZ, clampInt(layer_.floorMin, layer_.floorLevel - (terrainHeight - layer_.floorLevel), layer_.floorMax) + noise, maxZ);
+            default: throw std::runtime_error("Custom Cave/Tunnel layers with a floor dimension are not supported yet.");
+        }
+    }
+    static int ledge(int depth, float distanceToWall) {
+        if (distanceToWall > depth) { return 0; }
+        const float a = depth - distanceToWall;
+        return javaRound(depth - std::sqrt(double(float(depth * depth) - a * a)));
+    }
+    int topLedge(int x, int y) const { return ledge(layer_.roofWallDepth, float(distances_.height(x, y)) - 1); }
+    int bottomLedge(int x, int y) const { return ledge(layer_.floorWallDepth, float(distances_.height(x, y)) - 1); }
+private:
+    const TunnelLayer &layer_;
+    TunnelDistances distances_;
+    std::optional<NoiseHeight> floorNoise_, roofNoise_;
+    int floorOffset_ = 0, roofOffset_ = 0;
+};
+
+struct TunnelColumn { int x, y, terrainHeight, floor, floorLedge, roof, roofLedge; };
+
+// AbstractTunnelLayerExporter.visitChunksForLayerInAreaForEditing with whereTunnelIsRealisedDo: the columns of the area where
+// the tunnel has room, in Java's order (tiles, then chunks, X before Z).
+template <class Visit>
+void visitTunnelColumns(RenderCache &chunks, const World &world, const TunnelLayer &layer, const TunnelHelper &helper, QRect area,
+                        int minZ, int maxZ, Visit visit) {
+    const int chunkX1 = area.left() >> 4, chunkX2 = area.right() >> 4, chunkZ1 = area.top() >> 4, chunkZ2 = area.bottom() >> 4;
+    for (int tileX = chunkX1 >> 3; tileX <= chunkX2 >> 3; ++tileX) {
+        for (int tileY = chunkZ1 >> 3; tileY <= chunkZ2 >> 3; ++tileY) {
+            if (!helper.distances().tileHasLayer(tileX, tileY)) { continue; }
+            for (int cx = 0; cx < 8; ++cx) {
+                for (int cz = 0; cz < 8; ++cz) {
+                    const int chunkX = (tileX << 3) | cx, chunkZ = (tileY << 3) | cz;
+                    if (chunkX < chunkX1 || chunkX > chunkX2 || chunkZ < chunkZ1 || chunkZ > chunkZ2) { continue; }
+                    const auto found = chunks.find({chunkX, chunkZ});
+                    if (found == chunks.end() || found->second.blocks.empty()) { continue; }
+                    for (int dx = 0; dx < 16; ++dx) {
+                        for (int dz = 0; dz < 16; ++dz) {
+                            const int x = (chunkX << 4) | dx, y = (chunkZ << 4) | dz;
+                            if (!helper.distances().set(x, y)) { continue; }
+                            const int terrainHeight = javaRound(world.at({x, y}).height);
+                            int floor = helper.floorLevel(x, y, terrainHeight, minZ, maxZ);
+                            int roof = helper.roofLevel(x, y, terrainHeight, minZ, maxZ, floor);
+                            if (roof <= floor) { continue; }
+                            const int floorLedge = helper.bottomLedge(x, y), roofLedge = helper.topLedge(x, y);
+                            floor += floorLedge;
+                            roof -= roofLedge;
+                            if (roof <= floor) { continue; }
+                            visit(found->second, TunnelColumn{x, y, terrainHeight, floor, floorLedge, roof, roofLedge});
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// TunnelLayerExporter.carve for a Custom Cave/Tunnel layer without a floor dimension.
+void carveTunnelLayer(RenderCache &chunks, const World &world, const TunnelLayer &layer, QRect area, int minHeight, int minZ,
+                      int maxZ, qint64 seed, BlockCatalog &catalog, bool nameBased, bool biomes3D) {
+    const TunnelHelper helper(world, layer, seed);
+    constexpr qint64 MaterialSeed = 0x688b2af137c77e0cLL;
+    std::optional<CustomTerrainPattern> floorMaterial, wallMaterial, roofMaterial, fillMaterial;
+    if (layer.floorMaterial) { floorMaterial.emplace(*layer.floorMaterial, catalog, MaterialSeed); }
+    if (layer.wallMaterial) { wallMaterial.emplace(*layer.wallMaterial, catalog, MaterialSeed); }
+    if (layer.roofMaterial) { roofMaterial.emplace(*layer.roofMaterial, catalog, MaterialSeed); }
+    const auto present = [&](int x, int y) { return world.contains({x, y}); };
+    const auto heightAt = [&](int x, int y) { return present(x, y) ? javaRound(world.at({x, y}).height) : std::numeric_limits<int>::min(); };
+    const auto waterAt = [&](int x, int y) { return present(x, y) ? int(world.at({x, y}).water) : std::numeric_limits<int>::min(); };
+    const auto voidAt = [&](int x, int y) { return present(x, y) && hasLayer(world.at({x, y}), Layer::Void); };
+    const bool removeWater = layer.removeWater;
+    const auto setIfSolid = [&](RenderedChunk &chunk, int x, int y, int z, const CustomTerrainPattern &material, bool flooded,
+                                int terrainHeight, int waterLevel) {
+        if (z < minZ || z > maxZ) { return; }
+        if (!(removeWater || !flooded || z <= terrainHeight || z > waterLevel)) { return; }
+        (void)chunk;
+        Block *block = blockForEditing(chunks, x, y, z);
+        if (!block || catalog.empty(*block) || catalog.info(*block).insubstantial) { return; }
+        *block = material.sample({x, y}, float(z), 0, false);
+    };
+    if (floorMaterial || wallMaterial || roofMaterial) {
+        visitTunnelColumns(chunks, world, layer, helper, area, minZ, maxZ, [&](RenderedChunk &chunk, const TunnelColumn &column) {
+            const int x = column.x, y = column.y;
+            if (voidAt(x, y)) { return; }
+            int terrainHeight = column.terrainHeight;
+            int waterLevel = waterAt(x, y);
+            bool flooded = waterLevel > terrainHeight;
+            const int start = std::min(removeWater ? std::max(terrainHeight, waterLevel) : terrainHeight, column.roof);
+            for (int z = start; z > column.floor; --z) {
+                if (column.floorLedge == 0 && floorMaterial) { setIfSolid(chunk, x, y, z - 1, *floorMaterial, flooded, terrainHeight, waterLevel); }
+                if (wallMaterial) {
+                    if (column.floorLedge > 0) { setIfSolid(chunk, x, y, z - 1, *wallMaterial, flooded, terrainHeight, waterLevel); }
+                    if (column.roofLedge > 0) { setIfSolid(chunk, x, y, z + 1, *wallMaterial, flooded, terrainHeight, waterLevel); }
+                }
+                if (column.roofLedge == 0 && roofMaterial) { setIfSolid(chunk, x, y, z + 1, *roofMaterial, flooded, terrainHeight, waterLevel); }
+            }
+            if (wallMaterial) {
+                for (const QPoint step : {QPoint(-1, 0), QPoint(0, -1), QPoint(1, 0), QPoint(0, 1)}) {
+                    const int nx = x + step.x(), ny = y + step.y();
+                    terrainHeight = heightAt(nx, ny);
+                    waterLevel = waterAt(nx, ny);
+                    flooded = waterLevel > terrainHeight;
+                    const int top = std::min(removeWater ? std::max(terrainHeight, waterLevel) : terrainHeight, column.roof);
+                    for (int z = top; z > column.floor; --z) { setIfSolid(chunk, nx, ny, z, *wallMaterial, flooded, terrainHeight, waterLevel); }
+                }
+            }
+        });
+    }
+    std::optional<Block> single;
+    switch (layer.fill) {
+        case TunnelLayer::Fill::CaveAir:
+            single = nameBased ? catalog.add(resolveTerrainMaterial("minecraft:cave_air", {})) : Block::Air;
+            break;
+        case TunnelLayer::Fill::Air: single = Block::Air; break;
+        case TunnelLayer::Fill::Light:
+            {
+                auto light = resolveTerrainMaterial("minecraft:light", {{"level", "8"}, {"waterlogged", "false"}});
+                light.propertyOrder = {"level", "waterlogged"};
+                single = catalog.add(light);
+            }
+            break;
+        case TunnelLayer::Fill::MixedMaterial: fillMaterial.emplace(*layer.fillMaterial, catalog, seed); break;
+    }
+    const Block water = catalog.addFlowing(true), lava = catalog.addFlowing(false);
+    std::optional<Biome> biome;
+    if (layer.tunnelBiome && biomes3D) {
+        const auto known = std::find(std::begin(JavaBiomeIds), std::end(JavaBiomeIds), *layer.tunnelBiome);
+        if (known == std::end(JavaBiomeIds)) { throw std::runtime_error("This Custom Cave/Tunnel layer uses a biome the exporter does not support."); }
+        biome = Biome(known - std::begin(JavaBiomeIds));
+    }
+    const auto setBlock = [&](RenderedChunk &chunk, int x, int y, int z, Block block) {
+        const int section = floorDiv(z, ChunkSize) - chunk.firstSection;
+        if (section < 0 || section >= int(chunk.blocks.size())) { return false; }
+        chunk.blocks[section][(z & 15) * ChunkColumns + (y & 15) * ChunkSize + (x & 15)] = block;
+        return true;
+    };
+    visitTunnelColumns(chunks, world, layer, helper, area, minZ, maxZ, [&](RenderedChunk &chunk, const TunnelColumn &column) {
+        const int x = column.x, y = column.y;
+        if (voidAt(x, y)) { return; }
+        const int waterLevel = waterAt(x, y), terrainHeight = column.terrainHeight;
+        const int flood = layer.floodLevel;
+        for (int z = std::min(removeWater ? std::max(terrainHeight, waterLevel) : terrainHeight, column.roof); z > column.floor; --z) {
+            if (!(removeWater || z <= terrainHeight || z > waterLevel)) { continue; }
+            if (z <= flood) { setBlock(chunk, x, y, z, layer.floodWithLava ? lava : water); }
+            else { setBlock(chunk, x, y, z, single ? *single : fillMaterial->sample({x, y}, float(z), 0, false)); }
+            if (biome) {
+                if (chunk.caveBiomes.empty()) {
+                    BiomeSection unpainted;
+                    unpainted.fill(Biome::Count);
+                    chunk.caveBiomes.resize(chunk.blocks.size(), unpainted);
+                }
+                const int section = floorDiv(z, ChunkSize) - chunk.firstSection;
+                if (section >= 0 && section < int(chunk.caveBiomes.size())) {
+                    chunk.caveBiomes[section][((z & 15) / 4) * 16 + ((y & 15) / 4) * 4 + (x & 15) / 4] = *biome;
+                }
+            }
+        }
+        if (column.floor == minHeight) {
+            if (flood > minHeight) { setBlock(chunk, x, y, minHeight, layer.floodWithLava ? Block::Lava : Block::Water); }
+            else { setBlock(chunk, x, y, minHeight, single ? *single : fillMaterial->sample({x, y}, float(minHeight), 0, false)); }
+        }
+    });
+}
+
 void scheduleFluidUpdates(RenderCache &chunks, const QRect &target, JavaRandom &random, const BlockCatalog &catalog) {
     // Catalogue blocks follow Java's Material rules: plants that hold water count as water, and a block is solid unless
     // it is very insubstantial. Any block named water or lava counts, whatever its level.
@@ -4853,6 +5148,26 @@ static void exportDimension(const World &world, const World *ceiling, const QDir
     std::stable_sort(plantLayers.begin(), plantLayers.end(), [](const auto &a, const auto &b) {
         return plantLayerOrder(*a.second, a.first, *b.second, b.first);
     });
+    // Custom Cave/Tunnel layers (priority 22) carve between Chasms and Caves, in Layer.compareTo order.
+    std::vector<const TunnelLayer *> tunnelLayers;
+    if (settings.includeCaverns) {
+        std::vector<std::pair<QString, const TunnelLayer *>> ordered;
+        for (auto it = world.tunnelLayers.cbegin(); it != world.tunnelLayers.cend(); ++it) {
+            if (it->floating) { throw std::runtime_error("Floating dimension layers are not supported by this exporter yet."); }
+            if (it->exportLayer && !it->painted.isEmpty() && it->painted.count(true)) { ordered.emplace_back(it.key(), &it.value()); }
+        }
+        std::stable_sort(ordered.begin(), ordered.end(), [](const auto &a, const auto &b) {
+            const auto &x = *a.second, &y = *b.second;
+            if (x.exportIndex || y.exportIndex) {
+                if (x.exportIndex && y.exportIndex) { return *x.exportIndex < *y.exportIndex; }
+                return x.exportIndex.has_value();
+            }
+            if (!x.palette.isNull() && !y.palette.isNull() && x.palette != y.palette) { return x.palette < y.palette; }
+            if (x.palette.isNull() != y.palette.isNull()) { return !x.palette.isNull(); }
+            return x.name < y.name || (x.name == y.name && a.first < b.first);
+        });
+        for (const auto &[id, layer] : ordered) { tunnelLayers.push_back(layer); }
+    }
     // Second pass custom layers in Layer.compareTo order: export index, then priority (Plants 35, Custom Objects 50),
     // palette and name.
     struct FeatureLayer {
@@ -5210,6 +5525,14 @@ static void exportDimension(const World &world, const World *ceiling, const QDir
         const auto area = core.adjusted(-16, -16, 16, 16);
         phase("caves");
         TunnelCuts cuts;
+        if (!tunnelLayers.empty()) {
+            const auto seed = world.surfaceSettings ? world.surfaceSettings->terrainSeed : world.seed;
+            const bool nameBased = settings.edition != Edition::Java112 && settings.edition != Edition::McRegion;
+            for (const auto *layer : tunnelLayers) {
+                carveTunnelLayer(cache, world, *layer, area, minY, pattern.bottomless() ? minY : minY + 1, maxY, seed, catalog, nameBased,
+                                 settings.edition <= Edition::Java115);
+            }
+        }
         if (tunnels) { carveTunnels(cache, world, pattern, core, minY, maxY, caves, decorateTunnels ? &cuts : nullptr, catalog); }
         if (decorateCaverns) { decorateCaveLayer(cache, world, pattern, area, Layer::Caverns, caverns, settings.edition, minY, maxY, dripstoneBlocks, lushBlocks, plantVariants); }
         if (decorateChasms) { decorateCaveLayer(cache, world, pattern, area, Layer::Chasms, chasms, settings.edition, minY, maxY, dripstoneBlocks, lushBlocks, plantVariants); }

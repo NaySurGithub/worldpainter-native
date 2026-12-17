@@ -8,7 +8,7 @@ qt_standard_project_setup()
 
 add_library(worldpainter_core STATIC src/terrain.cpp src/upstream_terrain.cpp src/nbt.cpp src/anvil.cpp src/java_serialization.cpp
     src/java_project.cpp src/java_terrain.cpp src/legacy_world.cpp src/height_map.cpp src/custom_terrain.cpp src/combined_layers.cpp
-    src/object_render.cpp src/plants.cpp src/surface_objects.cpp src/builtin_terrain.cpp src/custom_objects.cpp)
+    src/object_render.cpp src/plants.cpp src/surface_objects.cpp src/builtin_terrain.cpp src/custom_objects.cpp src/tunnel_layers.cpp)
 qt_add_resources(worldpainter_core "java_project" PREFIX "/worldpainter" BASE resources FILES resources/java-project-schema.gz)
 set(MINECRAFT_DATA "${CMAKE_CURRENT_SOURCE_DIR}/resources/minecraft")
 qt_add_resources(worldpainter_core "minecraft_materials" PREFIX "/worldpainter" BASE "${MINECRAFT_DATA}"
@@ -171,6 +171,12 @@ if(BUILD_TESTING)
         ab8f7cb0e4ba4827113e02b1508aa30f8159bfcf192db29d14b4e76b136e8182)
     add_test(NAME terrains_roundtrip COMMAND worldpainter_checks --terrains-roundtrip
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/terrains-1.21.11.world" 66)
+    add_test(NAME tunnels_export_1_21_11 COMMAND worldpainter_checks --tunnels-export
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/tunnels-12111.world" 12111 "${CMAKE_CURRENT_BINARY_DIR}/tunnels-1.21.11"
+        416aca3632bc62886617f3d43b17e1ef2cf7b49066a41a01b07d02428bc893c4)
+    add_test(NAME tunnels_export_1_12 COMMAND worldpainter_checks --tunnels-export
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/tunnels-112.world" 112 "${CMAKE_CURRENT_BINARY_DIR}/tunnels-1.12"
+        2dbf5eec06a22e3da6d19de922df67b3708dcdd1ba0da3bd1b45b068975196ab)
     add_test(NAME plants_export_1_21_11 COMMAND worldpainter_checks --plants-export
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/plants-1.21.11.world" 12111 "${CMAKE_CURRENT_BINARY_DIR}/plants-1.21.11"
         f55880d6283dc283bf4147bfcdf30ffc609d4d517f6454e7e3c2ff2cc7979c77)

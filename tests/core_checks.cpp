@@ -935,6 +935,31 @@ int main(int argc, char **argv) {
             std::cout << digest.constData() << '\n';
             return 0;
         }
+        if ((arguments.size() == 5 || arguments.size() == 6) && arguments[1] == "--tunnels-export") {
+            // --tunnels-export <project.world> <12111|112> <output> [Java region or SHA-256 digest]
+            const auto imported = readLegacyWorld(arguments[2]);
+            require(imported.world.tunnelLayers.size() == 3, "The tunnel fixture has its Custom Cave/Tunnel layers");
+            const auto edition = arguments[3] == "112" ? ExportSettings::Edition::Java112 : ExportSettings::Edition::Java12111;
+            const ExportSettings options{.mode = ExportSettings::Mode::Survival, .allowCommands = false, .edition = edition,
+                .layout = ExportSettings::Layout::WorldPainter, .subsurface = ExportSettings::Subsurface::Project,
+                .includeCaverns = true, .scheduleFluids = true, .clockMillis = 1700000000000LL, .plantSeed = imported.world.seed};
+            QDir(arguments[4]).removeRecursively();
+            exportAnvil(imported.project(), arguments[4], options);
+            QFile region(QDir(arguments[4]).filePath("region/r.0.0.mca"));
+            require(region.open(QIODevice::ReadOnly), "The tunnel export wrote its region");
+            const auto bytes = region.readAll();
+            const auto digest = QCryptographicHash::hash(bytes, QCryptographicHash::Sha256).toHex();
+            if (arguments.size() == 6) {
+                QFile expected(arguments[5]);
+                if (expected.exists()) {
+                    require(expected.open(QIODevice::ReadOnly) && expected.readAll() == bytes, "The tunnel region differs from the Java reference");
+                } else {
+                    require(digest == arguments[5].toLatin1(), "The tunnel region digest differs from the Java reference");
+                }
+            }
+            std::cout << digest.constData() << '\n';
+            return 0;
+        }
         if ((arguments.size() == 5 || arguments.size() == 6) && arguments[1] == "--plants-export") {
             // --plants-export <project.world> <12111|112> <output> [Java region or SHA-256 digest]
             const auto imported = readLegacyWorld(arguments[2]);

@@ -1,0 +1,277 @@
+import java.awt.Color;
+import java.awt.Point;
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
+import java.io.ObjectInputStream;
+import java.io.ObjectOutputStream;
+import java.io.RandomAccessFile;
+import java.nio.ByteBuffer;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.Date;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.UUID;
+import java.util.zip.GZIPInputStream;
+import java.util.zip.GZIPOutputStream;
+import org.pepsoft.minecraft.Material;
+import org.pepsoft.minecraft.MC118AnvilChunk;
+import org.pepsoft.minecraft.RegionFile;
+import org.pepsoft.worldpainter.Configuration;
+import org.pepsoft.worldpainter.DefaultPlugin;
+import org.pepsoft.worldpainter.Dimension;
+import org.pepsoft.worldpainter.MixedMaterial;
+import org.pepsoft.worldpainter.NoiseSettings;
+import org.pepsoft.worldpainter.Terrain;
+import org.pepsoft.worldpainter.Tile;
+import org.pepsoft.worldpainter.TileFactoryFactory;
+import org.pepsoft.worldpainter.WPContext;
+import org.pepsoft.worldpainter.World2;
+import org.pepsoft.worldpainter.WorldIO;
+import org.pepsoft.worldpainter.exporting.JavaWorldExporter;
+import org.pepsoft.worldpainter.exporting.WorldExportSettings;
+import org.pepsoft.worldpainter.layers.CustomLayer;
+import org.pepsoft.worldpainter.layers.Layer;
+import org.pepsoft.worldpainter.layers.Resources;
+import org.pepsoft.worldpainter.layers.tunnel.TunnelLayer;
+import org.pepsoft.worldpainter.plugins.WPPluginManager;
+import org.pepsoft.worldpainter.themes.SimpleTheme;
+
+/**
+ * Tunnel layer (Custom Cave/Tunnel) fixtures for the native port.
+ *
+ * world  <12111|112> <out.world>      build the fixture project
+ * export <in.world> <folder>           export a project with caves on and lighting, leaves and resources off
+ * preset <in.world> <layer id> <out>   write one layer as a .layer preset
+ * check-preset <preset> <in.world>     read a preset written natively and compare it with the project's layer
+ */
+public final class TunnelsReference {
+    private static final long FIXED_TIME = 1700000000000L;
+
+    public static void main(String[] args) throws Exception {
+        Configuration.setInstance(new Configuration());
+        WPPluginManager.initialise(UUID.fromString("315a64a1-1458-4b13-8a01-f4d95eae057c"), WPContext.INSTANCE);
+        switch (args[0]) {
+            case "world" -> build(args[1].equals("112"), new File(args[2]));
+            case "export" -> export(load(args[1]), new File(args[2]));
+            case "preset" -> {
+                final var layer = find(load(args[1]).getDimension(Dimension.Anchor.NORMAL_DETAIL), args[2]);
+                try (var out = new ObjectOutputStream(new GZIPOutputStream(Files.newOutputStream(Path.of(args[3]))))) {
+                    out.writeObject(layer);
+                }
+            }
+            case "check-preset" -> {
+                final TunnelLayer layer;
+                try (var in = new ObjectInputStream(new GZIPInputStream(Files.newInputStream(Path.of(args[1]))))) {
+                    layer = (TunnelLayer) in.readObject();
+                }
+                final var expected = find(load(args[2]).getDimension(Dimension.Anchor.NORMAL_DETAIL), layer.getId());
+                if (!layer.getName().equals(expected.getName()) || layer.getFloorMode() != expected.getFloorMode()
+                        || layer.getRoofMode() != expected.getRoofMode() || layer.getFloorLevel() != expected.getFloorLevel()
+                        || layer.getRoofLevel() != expected.getRoofLevel() || layer.getFloodLevel() != expected.getFloodLevel()
+                        || layer.getFillMode() != expected.getFillMode()) {
+                    throw new IllegalStateException("The native preset differs from " + expected.getName());
+                }
+                System.out.println("Java read tunnel layer " + layer.getName());
+            }
+            default -> throw new IllegalArgumentException(args[0]);
+        }
+    }
+
+    private static TunnelLayer find(Dimension dimension, String id) {
+        for (CustomLayer layer : dimension.getCustomLayers()) {
+            if (layer.getId().equals(id)) { return (TunnelLayer) layer; }
+        }
+        throw new IllegalArgumentException(id);
+    }
+
+    private static World2 load(String path) throws Exception {
+        final var io = new WorldIO();
+        try (var source = new FileInputStream(path)) { io.load(source); }
+        return io.getWorld();
+    }
+
+    private static MixedMaterial material(String name, String uuid, Material... materials) throws Exception {
+        final MixedMaterial result;
+        if (materials.length == 1) {
+            result = MixedMaterial.create(name, materials[0]);
+        } else {
+            final var rows = new MixedMaterial.Row[materials.length];
+            for (int i = 0; i < materials.length; i++) { rows[i] = new MixedMaterial.Row(materials[i], 100 * (i + 1), 1.0f); }
+            result = new MixedMaterial(name, rows, -1, null, 1.0f); // Blobs: Java seeds them, unlike Noise
+        }
+        final var id = MixedMaterial.class.getDeclaredField("id");
+        id.setAccessible(true);
+        id.set(result, UUID.fromString(uuid));
+        return result;
+    }
+
+    private static TunnelLayer layer(String id, String name, Color colour) throws Exception {
+        final var layer = new TunnelLayer(name, TunnelLayer.LayerMode.CAVE, colour, DefaultPlugin.JAVA_ANVIL_1_21_11);
+        final var field = Layer.class.getDeclaredField("id");
+        field.setAccessible(true);
+        field.set(layer, id);
+        return layer;
+    }
+
+    private static void build(boolean legacy, File file) throws Exception {
+        final var platform = legacy ? DefaultPlugin.JAVA_ANVIL : DefaultPlugin.JAVA_ANVIL_1_21_11;
+        final int minHeight = legacy ? 0 : -64, maxHeight = legacy ? 256 : 320;
+        final var factory = TileFactoryFactory.createFlatTileFactory(123L, Terrain.STONE, minHeight, maxHeight, 58, minHeight, false, false);
+        factory.setTheme(SimpleTheme.createSingleTerrain(Terrain.STONE, minHeight, maxHeight, minHeight));
+        final var world = new World2(platform, 123L, factory);
+        world.setName("Controlled Tunnels");
+        world.setSpawnPoint(new Point(64, 64));
+        world.setMapFeatures(false);
+        world.setCreateGoodiesChest(false);
+        final var surface = world.getDimension(Dimension.Anchor.NORMAL_DETAIL);
+        surface.setSubsurfaceMaterial(Terrain.STONE);
+        surface.setTopLayerMinDepth(3);
+        surface.setTopLayerVariation(0);
+        surface.setLayerSettings(Resources.INSTANCE, null);
+        final Tile tile = factory.createTile(0, 0), second = factory.createTile(1, 0);
+        surface.addTile(tile);
+        surface.addTile(second);
+        for (Tile area : List.of(tile, second)) {
+            for (int x = 0; x < 128; x++) {
+                for (int z = 0; z < 128; z++) {
+                    area.setHeight(x, z, 52 + (x * 7 + z * 3 + area.getX() * 11) % 13);
+                    area.setTerrain(x, z, (x / 16 + z / 16) % 3 == 0 ? Terrain.DIRT : Terrain.STONE);
+                }
+            }
+        }
+        for (int x = 70; x < 105; x++) {
+            for (int z = 72; z < 100; z++) {
+                tile.setHeight(x, z, 48);
+                tile.setWaterLevel(x, z, 61);
+            }
+        }
+
+        final var gravel = material("Tunnel gravel", "11111111-2222-4333-8444-555555555501", Material.GRAVEL);
+        final var cobble = material("Tunnel walls", "11111111-2222-4333-8444-555555555502", Material.COBBLESTONE, Material.MOSSY_COBBLESTONE);
+        final var roof = material("Tunnel roof", "11111111-2222-4333-8444-555555555503", Material.ANDESITE);
+        final var glass = material("Tunnel fill", "11111111-2222-4333-8444-555555555504", Material.AIR, Material.GLASS);
+
+        final var cave = layer("Reference tunnel cave", "Cave", Color.ORANGE);
+        cave.setFloorMode(TunnelLayer.Mode.FIXED_HEIGHT);
+        cave.setFloorLevel(20);
+        cave.setRoofMode(TunnelLayer.Mode.FIXED_HEIGHT_ABOVE_FLOOR);
+        cave.setRoofLevel(10);
+        cave.setFloorWallDepth(4);
+        cave.setRoofWallDepth(3);
+        cave.setFloorNoise(new NoiseSettings(5L, 4, 2, 1.5f));
+        cave.setRoofNoise(new NoiseSettings(7L, 3, 1, 1.0f));
+        cave.setFloorMaterial(gravel);
+        cave.setWallMaterial(cobble);
+        cave.setRoofMaterial(roof);
+        cave.setFloodLevel(23);
+        if (!legacy) { cave.setTunnelBiome(175); }
+
+        final var lava = layer("Reference tunnel lava", "Lava tube", Color.RED);
+        lava.setFloorMode(TunnelLayer.Mode.CONSTANT_DEPTH);
+        lava.setFloorLevel(25);
+        lava.setFloorMin(5);
+        lava.setRoofMode(TunnelLayer.Mode.CONSTANT_DEPTH);
+        lava.setRoofLevel(8);
+        lava.setFloorWallDepth(2);
+        lava.setRoofWallDepth(2);
+        lava.setFloodLevel(30);
+        lava.setFloodWithLava(true);
+        lava.setRemoveWater(true);
+        lava.setWallMaterial(cobble);
+        lava.setFillMode(legacy ? TunnelLayer.FillMode.AIR : TunnelLayer.FillMode.LIGHT);
+
+        final var inverted = layer("Reference tunnel inverted", "Inverted", Color.CYAN);
+        inverted.setFloorMode(TunnelLayer.Mode.INVERTED_DEPTH);
+        inverted.setFloorLevel(30);
+        inverted.setFloorMin(10);
+        inverted.setFloorMax(40);
+        inverted.setRoofMode(TunnelLayer.Mode.FIXED_HEIGHT);
+        inverted.setRoofLevel(45);
+        inverted.setRoofNoise(new NoiseSettings(9L, 6, 3, 2.0f));
+        inverted.setFloorWallDepth(0);
+        inverted.setRoofWallDepth(5);
+        inverted.setFillMode(TunnelLayer.FillMode.MIXED_MATERIAL);
+        inverted.setFillMaterial(glass);
+        inverted.setRoofMaterial(gravel);
+
+        surface.setCustomLayers(new ArrayList<>(List.of(cave, lava, inverted)));
+        for (int x = 10; x < 60; x++) {
+            for (int z = 10; z < 50; z++) { tile.setBitLayerValue(cave, x, z, true); }
+        }
+        for (int x = 78; x < 103; x++) {
+            for (int z = 18; z < 43; z++) {
+                if ((x - 90) * (x - 90) + (z - 30) * (z - 30) <= 144) { tile.setBitLayerValue(cave, x, z, true); }
+            }
+        }
+        for (int x = 20; x < 110; x++) {
+            for (int z = 70; z < 116; z++) { tile.setBitLayerValue(lava, x, z, true); }
+        }
+        for (Tile area : List.of(tile, second)) {
+            for (int x = 0; x < 128; x++) {
+                for (int z = 52; z < 63; z++) {
+                    if (area == second && x > 40) { continue; }
+                    area.setBitLayerValue(inverted, x, z, true);
+                }
+            }
+        }
+        final var method = WorldIO.class.getDeclaredMethod("getMetadata");
+        method.setAccessible(true);
+        @SuppressWarnings("unchecked")
+        final var metadata = (Map<String, Object>) method.invoke(new WorldIO(world));
+        metadata.put(World2.METADATA_KEY_TIMESTAMP, new Date(FIXED_TIME));
+        try (var out = new ObjectOutputStream(new GZIPOutputStream(new FileOutputStream(file)))) {
+            out.writeObject(metadata);
+            out.writeObject(world);
+        }
+    }
+
+    private static void export(World2 world, File folder) throws Exception {
+        Files.createDirectories(folder.toPath());
+        final var skip = Set.of(WorldExportSettings.Step.LIGHTING, WorldExportSettings.Step.LEAVES, WorldExportSettings.Step.RESOURCES);
+        for (final Class<?> chunkClass : List.<Class<?>>of(MC118AnvilChunk.class, org.pepsoft.minecraft.MC115AnvilChunk.class)) {
+            final var fluidRandom = chunkClass.getDeclaredField("RANDOM");
+            fluidRandom.setAccessible(true);
+            ((java.util.Random) fluidRandom.get(null)).setSeed(FIXED_TIME);
+        }
+        new JavaWorldExporter(world, new WorldExportSettings(null, null, skip)).export(folder, world.getName(), null, null);
+        normalizeClock(folder.toPath().resolve(world.getName()));
+    }
+
+    private static void fixTimestamp(byte[] nbt, String tag) {
+        final byte[] name = tag.getBytes(java.nio.charset.StandardCharsets.US_ASCII);
+        final byte[] marker = ByteBuffer.allocate(3 + name.length).put((byte) 4).putShort((short) name.length).put(name).array();
+        for (int i = 0; i <= nbt.length - marker.length - 8; i++) {
+            if (java.util.Arrays.equals(nbt, i, i + marker.length, marker, 0, marker.length)) {
+                ByteBuffer.wrap(nbt).putLong(i + marker.length, FIXED_TIME);
+                return;
+            }
+        }
+        throw new IllegalStateException(tag + " was not written");
+    }
+
+    private static void normalizeClock(Path world) throws Exception {
+        final Path path = world.resolve("level.dat");
+        final byte[] level;
+        try (var in = new GZIPInputStream(Files.newInputStream(path))) { level = in.readAllBytes(); }
+        fixTimestamp(level, "LastPlayed");
+        try (var out = new GZIPOutputStream(Files.newOutputStream(path))) { out.write(level); }
+        Files.write(world.resolve("session.lock"), ByteBuffer.allocate(8).putLong(FIXED_TIME).array());
+        try (var files = Files.walk(world)) {
+            for (var region : files.filter(entry -> entry.toString().endsWith(".mca")).toList()) {
+                try (var file = new RandomAccessFile(region.toFile(), "rw")) {
+                    for (int slot = 0; slot < 1024; slot++) {
+                        file.seek(4L * slot);
+                        if (file.readInt() != 0) {
+                            file.seek(4096 + 4L * slot);
+                            file.writeInt((int) (FIXED_TIME / 1000));
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

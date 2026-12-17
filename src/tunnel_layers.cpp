@@ -1,0 +1,184 @@
+// Storage of WorldPainter's Custom Cave/Tunnel layers (TunnelLayer) in native projects.
+#include "custom_terrain.h"
+#include "terrain.h"
+
+#include <QDataStream>
+#include <QIODevice>
+#include <stdexcept>
+
+namespace wp {
+
+namespace {
+
+constexpr quint16 TunnelStorageVersion = 1;
+
+void require(bool condition, const char *message) {
+    if (!condition) { throw std::runtime_error(message); }
+}
+
+void writeBytes(QDataStream &stream, const QByteArray &bytes) {
+    require(bytes.size() <= 64 * 1024 * 1024, "Custom Cave/Tunnel layer data exceeds the supported size.");
+    stream << quint32(bytes.size());
+    stream.writeRawData(bytes.constData(), int(bytes.size()));
+}
+
+QByteArray readBytes(QDataStream &stream) {
+    quint32 length;
+    stream >> length;
+    require(stream.status() == QDataStream::Ok && length <= 64 * 1024 * 1024, "Invalid Custom Cave/Tunnel layer data.");
+    QByteArray bytes(qsizetype(length), Qt::Uninitialized);
+    require(stream.readRawData(bytes.data(), int(length)) == int(length), "Incomplete Custom Cave/Tunnel layer data.");
+    return bytes;
+}
+
+void writeMaterial(QDataStream &stream, const std::optional<CustomTerrain> &material) {
+    writeBytes(stream, material ? encodeCustomTerrain({{Terrain::CustomFirst, *material}}) : QByteArray());
+}
+
+std::optional<CustomTerrain> readMaterial(QDataStream &stream) {
+    const auto bytes = readBytes(stream);
+    if (bytes.isEmpty()) { return std::nullopt; }
+    const auto decoded = decodeCustomTerrain(bytes);
+    require(decoded.size() == 1, "Invalid Custom Cave/Tunnel material.");
+    return decoded.first();
+}
+
+void writeNoise(QDataStream &stream, const std::optional<TunnelLayer::Noise> &noise) {
+    stream << quint8(noise.has_value());
+    if (noise) { stream << qint32(noise->range) << qint32(noise->roughness) << noise->scale << qint64(noise->seed); }
+}
+
+std::optional<TunnelLayer::Noise> readNoise(QDataStream &stream) {
+    quint8 present;
+    stream >> present;
+    if (!present) { return std::nullopt; }
+    qint32 range, roughness;
+    float scale;
+    qint64 seed;
+    stream >> range >> roughness >> scale >> seed;
+    return TunnelLayer::Noise{range, roughness, scale, seed};
+}
+
+void writeOptional(QDataStream &stream, const std::optional<int> &value) {
+    stream << quint8(value.has_value()) << qint32(value.value_or(0));
+}
+
+std::optional<int> readOptional(QDataStream &stream) {
+    quint8 present;
+    qint32 value;
+    stream >> present >> value;
+    return present ? std::optional(int(value)) : std::nullopt;
+}
+
+} // namespace
+
+QByteArray encodeTunnelLayers(const QMap<QString, TunnelLayer> &layers) {
+    QByteArray bytes;
+    QDataStream stream(&bytes, QIODevice::WriteOnly);
+    stream.setVersion(QDataStream::Qt_6_5);
+    stream.setFloatingPointPrecision(QDataStream::SinglePrecision);
+    stream << TunnelStorageVersion << quint32(layers.size());
+    for (auto it = layers.cbegin(); it != layers.cend(); ++it) {
+        const auto &layer = it.value();
+        for (const auto *text : {&it.key(), &layer.name, &layer.description, &layer.palette}) { writeBytes(stream, text->toUtf8()); }
+        const quint16 flags = quint16(layer.hidden) | (quint16(layer.exportLayer) << 1) | (quint16(layer.discrete) << 2) |
+            (quint16(layer.palette.isNull()) << 3) | (quint16(layer.floating) << 4) | (quint16(layer.stalactites) << 5) |
+            (quint16(layer.stalagmites) << 6) | (quint16(layer.floodWithLava) << 7) | (quint16(layer.removeWater) << 8) |
+            (quint16(layer.applyBiomesAboveGround) << 9) | (quint16(layer.applyBiomesBelowGround) << 10);
+        writeOptional(stream, layer.exportIndex);
+        writeOptional(stream, layer.paletteIndex);
+        stream << quint32(layer.color) << layer.opacity << qint32(layer.biome) << flags << quint8(layer.roofMode) << quint8(layer.floorMode)
+               << qint32(layer.roofLevel) << qint32(layer.floorLevel) << qint32(layer.floorWallDepth) << qint32(layer.roofWallDepth)
+               << qint32(layer.roofMin) << qint32(layer.roofMax) << qint32(layer.floorMin) << qint32(layer.floorMax)
+               << qint32(layer.floodLevel) << quint8(layer.fill) << qint32(layer.fillLightLevel) << quint8(layer.bottomEdge)
+               << qint32(layer.biomeHeightAboveGround) << qint32(layer.floorLayerCount) << qint32(layer.roofLayerCount);
+        writeOptional(stream, layer.tunnelBiome);
+        writeOptional(stream, layer.floorDimensionId);
+        for (const auto *material : {&layer.floorMaterial, &layer.wallMaterial, &layer.roofMaterial, &layer.fillMaterial}) {
+            writeMaterial(stream, *material);
+        }
+        for (const auto *noise : {&layer.floorNoise, &layer.roofNoise, &layer.wallNoise}) { writeNoise(stream, *noise); }
+        writeBytes(stream, layer.icon);
+        writeBytes(stream, layer.pattern);
+        writeBytes(stream, layer.java);
+        writeBytes(stream, layer.painted.isEmpty() ? QByteArray() : QByteArray(layer.painted.bits(), (layer.painted.size() + 7) / 8));
+    }
+    return bytes;
+}
+
+QMap<QString, TunnelLayer> decodeTunnelLayers(const QByteArray &bytes, qsizetype cells) {
+    QDataStream stream(bytes);
+    stream.setVersion(QDataStream::Qt_6_5);
+    stream.setFloatingPointPrecision(QDataStream::SinglePrecision);
+    quint16 version;
+    quint32 count;
+    stream >> version >> count;
+    require(stream.status() == QDataStream::Ok && version == TunnelStorageVersion && count <= 1024, "Unsupported Custom Cave/Tunnel layer data.");
+    QMap<QString, TunnelLayer> layers;
+    for (quint32 i = 0; i < count; ++i) {
+        TunnelLayer layer;
+        const auto id = QString::fromUtf8(readBytes(stream));
+        layer.name = QString::fromUtf8(readBytes(stream));
+        layer.description = QString::fromUtf8(readBytes(stream));
+        layer.palette = QString::fromUtf8(readBytes(stream));
+        layer.exportIndex = readOptional(stream);
+        layer.paletteIndex = readOptional(stream);
+        quint32 color;
+        qint32 biome, roofLevel, floorLevel, floorWall, roofWall, roofMin, roofMax, floorMin, floorMax, flood, light, biomeHeight, floorLayers, roofLayers;
+        quint16 flags;
+        quint8 roofMode, floorMode, fill, edge;
+        stream >> color >> layer.opacity >> biome >> flags >> roofMode >> floorMode >> roofLevel >> floorLevel >> floorWall >> roofWall
+               >> roofMin >> roofMax >> floorMin >> floorMax >> flood >> fill >> light >> edge >> biomeHeight >> floorLayers >> roofLayers;
+        require(stream.status() == QDataStream::Ok && roofMode <= 4 && floorMode <= 4 && fill <= 3 && edge <= 3, "Invalid Custom Cave/Tunnel layer settings.");
+        if (flags & 8) { layer.palette = QString(); }
+        layer.color = color;
+        layer.biome = biome;
+        layer.hidden = flags & 1;
+        layer.exportLayer = flags & 2;
+        layer.discrete = flags & 4;
+        layer.floating = flags & 16;
+        layer.stalactites = flags & 32;
+        layer.stalagmites = flags & 64;
+        layer.floodWithLava = flags & 128;
+        layer.removeWater = flags & 256;
+        layer.applyBiomesAboveGround = flags & 512;
+        layer.applyBiomesBelowGround = flags & 1024;
+        layer.roofMode = TunnelLayer::Mode(roofMode);
+        layer.floorMode = TunnelLayer::Mode(floorMode);
+        layer.roofLevel = roofLevel;
+        layer.floorLevel = floorLevel;
+        layer.floorWallDepth = floorWall;
+        layer.roofWallDepth = roofWall;
+        layer.roofMin = roofMin;
+        layer.roofMax = roofMax;
+        layer.floorMin = floorMin;
+        layer.floorMax = floorMax;
+        layer.floodLevel = flood;
+        layer.fill = TunnelLayer::Fill(fill);
+        layer.fillLightLevel = light;
+        layer.bottomEdge = TunnelLayer::Edge(edge);
+        layer.biomeHeightAboveGround = biomeHeight;
+        layer.floorLayerCount = floorLayers;
+        layer.roofLayerCount = roofLayers;
+        layer.tunnelBiome = readOptional(stream);
+        layer.floorDimensionId = readOptional(stream);
+        for (auto *material : {&layer.floorMaterial, &layer.wallMaterial, &layer.roofMaterial, &layer.fillMaterial}) {
+            *material = readMaterial(stream);
+        }
+        for (auto *noise : {&layer.floorNoise, &layer.roofNoise, &layer.wallNoise}) { *noise = readNoise(stream); }
+        layer.icon = readBytes(stream);
+        layer.pattern = readBytes(stream);
+        layer.java = readBytes(stream);
+        const auto paint = readBytes(stream);
+        if (!paint.isEmpty()) {
+            require(paint.size() == (cells + 7) / 8, "Invalid Custom Cave/Tunnel layer paint.");
+            layer.painted = QBitArray::fromBits(paint.constData(), cells);
+        }
+        require(stream.status() == QDataStream::Ok && !id.isEmpty() && !layers.contains(id) && validTunnelLayer(layer),
+                "Invalid Custom Cave/Tunnel layer.");
+        layers.insert(id, std::move(layer));
+    }
+    return layers;
+}
+
+} // namespace wp

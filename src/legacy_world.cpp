@@ -265,6 +265,115 @@ std::optional<PlantLayer> readPlantLayer(const Object &layer) {
     return result;
 }
 
+bool isTunnelLayer(const Object &layer) {
+    return layer.is("org.pepsoft.worldpainter.layers.tunnel.TunnelLayer");
+}
+
+std::optional<TunnelLayer> readTunnelLayer(const Object &layer) {
+    TunnelLayer result;
+    if (const auto *name = layer.get("name")) { result.name = name->text; }
+    if (const auto *description = layer.get("description")) { result.description = description->text; }
+    if (const auto *palette = layer.get("palette")) { result.palette = palette->text; }
+    else { result.palette = QString(); }
+    if (const auto *index = layer.get("index")) { result.exportIndex = int(index->number("value")); }
+    if (const auto *index = layer.get("paletteIndex")) { result.paletteIndex = int(index->number("value")); }
+    const int layerVersion = int(layer.number("version", 4));
+    result.color = QRgb(layer.number("colour", qint64(result.color)));
+    result.opacity = layerVersion < 4 ? 1 : std::bit_cast<float>(quint32(layer.number("opacity", 0x3f800000)));
+    if (!std::isfinite(result.opacity)) { return std::nullopt; }
+    result.biome = layerVersion < 1 ? -1 : int(layer.number("biome", -1));
+    result.hidden = layer.number("hide");
+    result.exportLayer = layerVersion < 3 || layer.number("export");
+    result.discrete = layer.number("discrete");
+    result.icon = array(layer, "storedIcon").toByteArray();
+    result.pattern = array(layer, "storedPattern").toByteArray();
+    const auto mode = [&](const char *field, TunnelLayer::Mode fallback) {
+        const auto *value = layer.get(field);
+        if (!value) { return std::optional(fallback); }
+        static const QStringList names{"FIXED_HEIGHT", "CONSTANT_DEPTH", "INVERTED_DEPTH", "CUSTOM_DIMENSION", "FIXED_HEIGHT_ABOVE_FLOOR"};
+        const auto found = names.indexOf(value->text);
+        return found < 0 ? std::optional<TunnelLayer::Mode>() : std::optional(TunnelLayer::Mode(found));
+    };
+    const auto roofMode = mode("roofMode", TunnelLayer::Mode::FixedHeightAboveFloor), floorMode = mode("floorMode", TunnelLayer::Mode::FixedHeight);
+    if (!roofMode || !floorMode) { return std::nullopt; }
+    result.roofMode = *roofMode;
+    result.floorMode = *floorMode;
+    const int wpVersion = int(layer.number("wpVersion"));
+    result.roofLevel = int(layer.number("roofLevel"));
+    result.floorLevel = int(layer.number("floorLevel"));
+    result.floorWallDepth = int(layer.number("floorWallDepth"));
+    result.roofWallDepth = int(layer.number("roofWallDepth"));
+    result.roofMin = int(layer.number("roofMin"));
+    result.roofMax = int(layer.number("roofMax"));
+    result.floorMin = int(layer.number("floorMin"));
+    result.floorMax = int(layer.number("floorMax"));
+    result.floodLevel = int(layer.number("floodLevel"));
+    if (wpVersion < 1) {
+        if (result.roofMin == 0) { result.roofMin = std::numeric_limits<int>::min(); }
+        if (result.floorMin == 0) { result.floorMin = std::numeric_limits<int>::min(); }
+        if (result.floodLevel == 0) { result.floodLevel = std::numeric_limits<int>::min(); }
+    }
+    result.stalactites = layer.number("stalactites");
+    result.stalagmites = layer.number("stalagmites");
+    result.floodWithLava = layer.number("floodWithLava");
+    result.removeWater = layer.number("removeWater");
+    const auto material = [&](const char *field, std::optional<CustomTerrain> &target) {
+        const auto *value = layer.get(field);
+        if (!value) { return true; }
+        target = decodeMixedMaterial(*value);
+        return target.has_value();
+    };
+    if (!material("floorMaterial", result.floorMaterial) || !material("wallMaterial", result.wallMaterial) ||
+        !material("roofMaterial", result.roofMaterial) || !material("fillMaterial", result.fillMaterial)) { return std::nullopt; }
+    const auto noise = [&](const char *field) -> std::optional<TunnelLayer::Noise> {
+        const auto *value = layer.get(field);
+        if (!value) { return std::nullopt; }
+        return TunnelLayer::Noise{int(value->number("range")), int(value->number("roughness")),
+                                  std::bit_cast<float>(quint32(value->number("scale", 0x3f800000))), value->number("seed")};
+    };
+    result.floorNoise = noise("floorNoise");
+    result.roofNoise = noise("roofNoise");
+    result.wallNoise = noise("wallNoise");
+    if (const auto *biome = layer.get("tunnelBiome")) { result.tunnelBiome = int(biome->number("value")); }
+    if (wpVersion < 3) {
+        result.fill = TunnelLayer::Fill::Air;
+        result.fillLightLevel = 8;
+    } else {
+        static const QStringList fills{"CAVE_AIR", "AIR", "LIGHT", "MIXED_MATERIAL"};
+        const auto *fill = layer.get("fillMode");
+        const auto found = fill ? fills.indexOf(fill->text) : 0;
+        if (found < 0) { return std::nullopt; }
+        result.fill = TunnelLayer::Fill(found);
+        result.fillLightLevel = int(layer.number("fillLightLevel", 8));
+    }
+    if (const auto *layerMode = layer.get("mode"); layerMode && wpVersion >= 4) { result.floating = layerMode->text == "FLOATING"; }
+    if (const auto *floor = layer.get("floorDimensionId")) { result.floorDimensionId = int(floor->number("value")); }
+    if (wpVersion < 5) {
+        result.bottomEdge = TunnelLayer::Edge::Linear;
+        result.biomeHeightAboveGround = 16;
+    } else {
+        static const QStringList edges{"SHEER", "LINEAR", "SMOOTH", "ROUNDED"};
+        const auto *edge = layer.get("bottomEdgeShape");
+        const auto found = edge ? edges.indexOf(edge->text) : 2;
+        if (found < 0) { return std::nullopt; }
+        result.bottomEdge = TunnelLayer::Edge(found);
+        result.biomeHeightAboveGround = int(layer.number("biomeHeightAboveGround", 16));
+    }
+    result.applyBiomesAboveGround = layer.number("applyBiomesAboveGround");
+    result.applyBiomesBelowGround = layer.number("applyBiomesBelowGround");
+    const auto count = [](const Object *list) {
+        if (!list) { return 0; }
+        // ArrayList: the elements follow the size in the serialized block.
+        int total = 0;
+        for (const auto *child : list->children) { total += child != nullptr; }
+        return total;
+    };
+    result.floorLayerCount = count(layer.get("orderedFloorLayers")) + count(layer.get("floorLayers")) / 2;
+    result.roofLayerCount = count(layer.get("orderedRoofLayers"));
+    if (!validTunnelLayer(result)) { return std::nullopt; }
+    return result;
+}
+
 bool isCombinedLayer(const Object &layer) {
     return layer.is("org.pepsoft.worldpainter.layers.CombinedLayer");
 }
@@ -410,7 +519,7 @@ Masks layers(const Object &tile, bool &converted) {
                 if (layer == "DeciduousForest") { masks.deciduous = value->data; }
                 masks.forests.push_back(value->data);
                 converted = true;
-            } else if (isGroundCover(*key) || isPlantLayer(*key)) {
+            } else if (isGroundCover(*key) || isPlantLayer(*key) || isTunnelLayer(*key)) {
                 masks.groundCover.insert(customLayerId(*key), {key, array(*value, "bits")});
             } else if (isUndergroundPockets(*key)) {
                 masks.undergroundPockets.insert(customLayerId(*key), {key, value->data});
@@ -612,6 +721,15 @@ public:
         if (plants && !id.isEmpty()) { world_.plantLayers.insert(id, std::move(*plants)); }
         else { converted_ = true; }
     }
+    void addTunnel(const Object &definition, const QString &id) {
+        if (world_.tunnelLayers.contains(id)) { return; }
+        auto tunnel = readTunnelLayer(definition);
+        if (tunnel && !id.isEmpty()) {
+            tunnel->java = reserializeJavaLayer(definition);
+            world_.tunnelLayers.insert(id, std::move(*tunnel));
+        }
+        else { converted_ = true; }
+    }
     void addObjects(const Object &definition, const QString &id) {
         if (world_.objectLayers.contains(id)) { return; }
         auto objects = readCustomObjectLayer(definition);
@@ -625,6 +743,7 @@ public:
         const auto id = customLayerId(definition);
         if (isCustomObjectLayer(definition)) { addObjects(definition, id); }
         else if (isPlantLayer(definition)) { addPlants(definition, id); }
+        else if (isTunnelLayer(definition)) { addTunnel(definition, id); }
         else if (isGroundCover(definition)) { addGroundCover(definition, id); }
         else if (isUndergroundPockets(definition)) { addPockets(definition, id); }
         else if (isCombinedLayer(definition) && !world_.combinedLayers.contains(id)) {
@@ -969,6 +1088,11 @@ std::pair<QString, CustomLayerPreset> readJavaLayerPreset(const QString &path) {
         if (auto settings = readUndergroundPockets(layer)) { return {std::move(id), std::move(*settings)}; }
     } else if (isPlantLayer(layer)) {
         if (auto settings = readPlantLayer(layer)) { return {std::move(id), std::move(*settings)}; }
+    } else if (isTunnelLayer(layer)) {
+        if (auto settings = readTunnelLayer(layer)) {
+            settings->java = reserializeJavaLayer(layer);
+            return {std::move(id), std::move(*settings)};
+        }
     } else if (isCustomObjectLayer(layer)) {
         if (auto settings = readCustomObjectLayer(layer)) {
             settings->java = reserializeJavaLayer(layer);
