@@ -81,6 +81,9 @@ void Canvas::fitWorld() {
 
 void Canvas::zoomBy(double factor) { adjustZoom(factor, rect().center()); }
 void Canvas::setGrid(bool visible) { grid_ = visible; update(); }
+void Canvas::setViewDistance(bool visible) { viewDistance_ = visible; update(); }
+void Canvas::setViewDistanceChunks(int chunks) { viewDistanceChunks_ = std::clamp(chunks, 2, 64); update(); }
+void Canvas::setWalkingDistance(bool visible) { walkingDistance_ = visible; update(); }
 void Canvas::setContours(bool visible) { contours_ = visible; rebuild(document_.world().bounds); }
 void Canvas::setView(View view) { view_ = view; rebuild(document_.world().bounds); }
 void Canvas::setLayersVisible(bool visible) { layersVisible_ = visible; rebuild(document_.world().bounds); }
@@ -414,6 +417,25 @@ void Canvas::drawCursor(QPainter &painter) {
         painter.setPen(QPen(QColor("#68e2dd"), 1.5, Qt::DashLine));
         painter.drawRect(target);
         return;
+    }
+    if (viewDistance_ || walkingDistance_) {
+        painter.save();
+        painter.setBrush(Qt::NoBrush);
+        const auto circle = [&](int blocks, Qt::PenStyle style, const QString &label) {
+            const double radius = blocks * zoom_;
+            painter.setPen(QPen(QColor(19, 25, 30, 200), 3, style));
+            painter.drawEllipse(pointer_, radius, radius);
+            painter.setPen(QPen(QColor("#9fd3ff"), 1, style));
+            painter.drawEllipse(pointer_, radius, radius);
+            if (!label.isEmpty()) { painter.drawText(pointer_ + QPointF(-radius + 3, 0), label); }
+        };
+        if (viewDistance_) { circle(viewDistanceChunks_ * 16, Qt::DashLine, {}); }
+        if (walkingDistance_) {
+            circle(5120, Qt::DashDotLine, QStringLiteral("day + night"));
+            circle(3328, Qt::DashDotLine, QStringLiteral("1 day"));
+            circle(1280, Qt::DashDotLine, QStringLiteral("5 min."));
+        }
+        painter.restore();
     }
     if (brush_.tool == Tool::Pan) { return; }
     if (!document_.world().contains(world.toPoint())) { return; }

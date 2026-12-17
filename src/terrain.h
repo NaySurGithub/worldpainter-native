@@ -145,7 +145,12 @@ struct Brush {
     // WorldPainter's Pencil instead of Spray Paint: no dithering, full pressure, a radius of 0 paints single columns, and
     // dragging draws straight lines between the brush positions.
     bool pencil = false;
+    // Brush rotation in degrees, clockwise, like WorldPainter's RotatedBrush (bicubic resampling of the brush shape).
+    int rotation = 0;
 };
+// The strength of a brush at an offset from its centre, including its rotation, and how far that strength reaches.
+float brushStrength(const Brush &brush, int dx, int dz);
+int brushReach(const Brush &brush);
 
 struct ResourceDeposit {
     QString material;

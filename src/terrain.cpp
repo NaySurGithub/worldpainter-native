@@ -126,6 +126,47 @@ float radialStrength(BrushShape shape, int dx, int dz, int radius) {
     Q_UNREACHABLE();
 }
 
+} // namespace
+
+int brushReach(const Brush &brush) {
+    const int degrees = ((brush.rotation % 360) + 360) % 360;
+    if (degrees % 90 == 0) { return brush.radius; }
+    const double angle = degrees * std::numbers::pi / 180;
+    return int(std::ceil((brush.radius + 0.5) * (std::abs(std::cos(angle)) + std::abs(std::sin(angle)))));
+}
+
+float brushStrength(const Brush &brush, int dx, int dz) {
+    const int degrees = ((brush.rotation % 360) + 360) % 360;
+    const int radius = brush.radius;
+    switch (degrees) {
+        case 0: return radialStrength(brush.shape, dx, dz, radius);
+        case 90: return radialStrength(brush.shape, dz, -dx, radius);
+        case 180: return radialStrength(brush.shape, -dx, -dz, radius);
+        case 270: return radialStrength(brush.shape, -dz, dx, radius);
+        default: break;
+    }
+    // Map the column back into the unrotated brush and resample it bicubically (Catmull-Rom, like TYPE_BICUBIC).
+    const double angle = degrees * std::numbers::pi / 180;
+    const double sx = dx * std::cos(angle) + dz * std::sin(angle);
+    const double sz = -dx * std::sin(angle) + dz * std::cos(angle);
+    const int ix = int(std::floor(sx)), iz = int(std::floor(sz));
+    const double fx = sx - ix, fz = sz - iz;
+    const auto weight = [](double t) {
+        t = std::abs(t);
+        return t <= 1 ? (1.5 * t - 2.5) * t * t + 1 : t < 2 ? ((-0.5 * t + 2.5) * t - 4) * t + 2 : 0.0;
+    };
+    double value = 0;
+    for (int j = -1; j <= 2; ++j) {
+        for (int i = -1; i <= 2; ++i) {
+            const float sample = std::floor(radialStrength(brush.shape, ix + i, iz + j, radius) * 255) / 255;
+            value += sample * weight(i - fx) * weight(j - fz);
+        }
+    }
+    return float(std::clamp(std::round(value * 255) / 255, 0.0, 1.0));
+}
+
+namespace {
+
 class HeightSamples {
 public:
     HeightSamples(const World &world, QRect area) : area_(area), width_(area.width() + 1),
@@ -2347,12 +2388,12 @@ void Document::flood(QPoint point) {
 
 void Document::paintRiver(QPoint center) {
     if (riverDepth_ < 0) { return; }
-    const int radius = brush_.radius;
-    const auto area = QRect(center - QPoint(radius, radius), QSize(radius * 2 + 1, radius * 2 + 1))
+    const int reach = brushReach(brush_);
+    const auto area = QRect(center - QPoint(reach, reach), QSize(reach * 2 + 1, reach * 2 + 1))
         .intersected(world_.bounds);
     const auto strengthAt = [&](QPoint column) {
         const auto delta = column - center;
-        return filterStrength(column, radialStrength(brush_.shape, delta.x(), delta.y(), radius));
+        return filterStrength(column, brushStrength(brush_, delta.x(), delta.y()));
     };
     constexpr float floodThreshold = 0.25f;
     constexpr std::array neighbors{QPoint(-1, 0), QPoint(0, -1), QPoint(1, 0), QPoint(0, 1)};
@@ -2411,11 +2452,12 @@ void Document::erode(QPoint center) {
         return world_.contains(point) ? world_.at(point).rawHeight() : std::numeric_limits<qint32>::min();
     };
     QRect dirty;
-    for (int x = center.x() - radius; x <= center.x() + radius; ++x) {
-        for (int z = center.y() - radius; z <= center.y() + radius; ++z) {
+    const int reach = brushReach(brush_);
+    for (int x = center.x() - reach; x <= center.x() + reach; ++x) {
+        for (int z = center.y() - reach; z <= center.y() + reach; ++z) {
             const QPoint point(x, z);
             const auto occupied = world_.contains(point);
-            float strength = radialStrength(brush_.shape, x - center.x(), z - center.y(), radius) * level;
+            float strength = brushStrength(brush_, x - center.x(), z - center.y()) * level;
             if (occupied) { strength = filterStrength(point, strength); }
             if (strength != 1 && erosionRandom_.nextFloat() >= strength) { continue; }
             const int dx = erosionRandom_.nextBoolean() ? -1 : 1;
@@ -2542,10 +2584,11 @@ void Document::paintPoint(QPoint center, float dynamicLevel) {
     } else {
         const float level = brush_.strength / 100.0f;
         const bool dither = !brush_.pencil;
-        for (int y = center.y() - radius; y <= center.y() + radius; ++y) {
-            for (int x = center.x() - radius; x <= center.x() + radius; ++x) {
+        const int reach = brushReach(brush_);
+        for (int y = center.y() - reach; y <= center.y() + reach; ++y) {
+            for (int x = center.x() - reach; x <= center.x() + reach; ++x) {
                 const QPoint column(x, y);
-                const float full = radialStrength(brush_.shape, x - center.x(), y - center.y(), radius);
+                const float full = brushStrength(brush_, x - center.x(), y - center.y());
                 bool paint;
                 if (!dither) {
                     paint = dynamicLevel * filterStrength(column, full) > 0.75f;
@@ -2606,7 +2649,8 @@ void Document::applyStamp(QPointF point) {
     const auto intensity = builtInLayer ? intensityField(brush_.layer) : IntensityField{};
     const bool chunkLayer = builtInLayer && brush_.layer == Layer::ReadOnly;
     if (timed || intensity || pockets || combined || chunkLayer) { point = point.toPoint(); }
-    const QRect area = QRect(point.toPoint() - QPoint(radius, radius), QSize(radius * 2 + 1, radius * 2 + 1))
+    const int reach = brushReach(brush_);
+    const QRect area = QRect(point.toPoint() - QPoint(reach, reach), QSize(reach * 2 + 1, reach * 2 + 1))
         .intersected(world_.bounds);
     if (area.isEmpty()) { return; }
     const QRect sample = area.adjusted(-5, -5, 5, 5).intersected(world_.bounds);
@@ -2616,8 +2660,8 @@ void Document::applyStamp(QPointF point) {
     const float dynamicLevel = pressure_ * level * 2;
     const float heightAdjustment = float(double(dynamicLevel) * dynamicLevel);
     const auto center = point.toPoint();
-    const bool oneTile = ((center.x() - radius) >> 7) == ((center.x() + radius) >> 7) &&
-                         ((center.y() - radius) >> 7) == ((center.y() + radius) >> 7);
+    const bool oneTile = ((center.x() - reach) >> 7) == ((center.x() + reach) >> 7) &&
+                         ((center.y() - reach) >> 7) == ((center.y() + reach) >> 7);
     const float peak = world_.contains(center) ? world_.at(center).height - MinY : 0;
     const float peakHeight = std::clamp(peak + (inverted_ ? -heightAdjustment : heightAdjustment), 0.0f, float(MaxY - MinY));
     const auto minimum = float(brush_.outsideElevation ? brush_.maxHeight : brush_.minHeight);
@@ -2630,7 +2674,7 @@ void Document::applyStamp(QPointF point) {
             const double dx = std::abs(x - point.x());
             const double dz = std::abs(z - point.y());
             const double distance = (isSquareBrush(brush_.shape) ? std::max(dx, dz) : std::hypot(dx, dz)) / radius;
-            if (!timed && distance > 1) { continue; }
+            if (!timed && distance > 1 && brush_.rotation % 90 == 0) { continue; }
             const auto &current = world_.at({x, z});
             if (!current.present) { continue; }
             auto next = current;
@@ -2644,8 +2688,9 @@ void Document::applyStamp(QPointF point) {
                 }
                 continue;
             }
-            const float strength = !timed && !intensity && !pockets && !combined && !chunkLayer && brush_.shape == BrushShape::Soft ? 1 - distance * distance
-                : radialStrength(brush_.shape, x - center.x(), z - center.y(), radius);
+            const float strength = !timed && !intensity && !pockets && !combined && !chunkLayer && brush_.shape == BrushShape::Soft &&
+                    brush_.rotation % 360 == 0 ? 1 - distance * distance
+                : brushStrength(brush_, x - center.x(), z - center.y());
             const float weight = filterStrength({x, z}, strength);
             if (!(weight > 0)) { continue; }
             const float amount = pressure_ * (weight * level);

@@ -16,6 +16,10 @@ public:
     void fitWorld();
     void zoomBy(double factor);
     void setGrid(bool visible);
+    // WorldPainter's view distance (render distance in chunks) and walking distance circles around the pointer.
+    void setViewDistance(bool visible);
+    void setViewDistanceChunks(int chunks);
+    void setWalkingDistance(bool visible);
     void setContours(bool visible);
     void setView(View view);
     void setLayersVisible(bool visible);
@@ -93,6 +97,9 @@ private:
     bool navigating_ = false;
     bool painting_ = false;
     bool grid_ = false;
+    bool viewDistance_ = false;
+    int viewDistanceChunks_ = 12;
+    bool walkingDistance_ = false;
     bool contours_ = true;
     bool layersVisible_ = true;
 };

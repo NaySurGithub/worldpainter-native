@@ -447,6 +447,7 @@ QWidget *Editor::buildInspector() {
     // Radius 0 paints single columns with the Pencil; the other brushes use at least 1.
     slider("Radius", 24, 0, 256, &Brush::radius, " blocks");
     slider("Strength", 55, 1, 100, &Brush::strength, "%");
+    slider("Rotation", 0, -180, 180, &Brush::rotation, "°");
     layout->addSpacing(4);
     layout->addWidget(line());
     layout->addWidget(label("TOOL OPTIONS", "Eyebrow"));
@@ -597,6 +598,15 @@ QWidget *Editor::buildInspector() {
     checkbox("Contour lines", true, &Canvas::setContours);
     checkbox("Chunk and tile grid", false, &Canvas::setGrid);
     checkbox("Layer colors", true, &Canvas::setLayersVisible);
+    checkbox("View distance", false, &Canvas::setViewDistance);
+    auto *distance = new QSpinBox;
+    distance->setRange(2, 64);
+    distance->setValue(12);
+    distance->setPrefix("Render distance ");
+    distance->setSuffix(" chunks");
+    connect(distance, &QSpinBox::valueChanged, canvas_, &Canvas::setViewDistanceChunks);
+    layout->addWidget(distance);
+    checkbox("Walking distance", false, &Canvas::setWalkingDistance);
     layout->addStretch();
     return panel;
 }

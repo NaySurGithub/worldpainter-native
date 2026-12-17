@@ -308,7 +308,7 @@ private:
             tool("terrain_sample", "Read one terrain column at Minecraft X and Z.", schema({{"x", coordinate}, {"z", coordinate}},
                                                                                        {"x", "z"}), true),
             tool("terrain_stamp", "Apply a single brush tick to the open terrain as one undoable edit.",
-                schema({{"x", coordinate}, {"z", coordinate}, {"radius", integerSchema(0, 256)},
+                schema({{"x", coordinate}, {"z", coordinate}, {"radius", integerSchema(0, 256)}, {"rotation", integerSchema(-360, 360)},
                         {"strength", integerSchema(1, 100)}, {"tool", QJsonObject{{"type", "string"}, {"enum", QJsonArray{
                              "raise", "lower", "smooth", "flatten", "erode", "flood", "lava", "river", "sponge", "mountain", "pyramid", "rotated_pyramid",
                              "material", "biome", "layer", "select"}}}},
@@ -407,6 +407,7 @@ private:
             brush.tool = types.value(selected);
             brush.pencil = boolean(arguments, "pencil");
             brush.radius = integer(arguments, "radius", brush.pencil ? 0 : 1, 256, 24);
+            brush.rotation = integer(arguments, "rotation", -360, 360, 0);
             brush.strength = integer(arguments, "strength", 1, 100, 55);
             brush.floodWithLava = selected == "lava";
             if (arguments.contains("shape")) { brush.shape = paletteValue(arguments.value("shape").toString(), BrushShape::Count); }
