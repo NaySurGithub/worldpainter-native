@@ -151,6 +151,12 @@ if(BUILD_TESTING)
     add_test(NAME combined_layer_preset COMMAND worldpainter_checks --combined-layer-preset
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/combined-layers.world" "Reference combined outer"
         "${CMAKE_CURRENT_BINARY_DIR}/combined-outer.layer" "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/combined-layer-outer.layer")
+    add_test(NAME trees_export_1_21_11 COMMAND worldpainter_checks --export-region
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/trees-1.21.11.world" 12111 "${CMAKE_CURRENT_BINARY_DIR}/trees-1.21.11"
+        378d4caa8bba0cfda66da88b83682c3c37ba65f1812633de173af6246cf55fe4)
+    add_test(NAME trees_export_1_12 COMMAND worldpainter_checks --export-region
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/trees-1.12.world" 112 "${CMAKE_CURRENT_BINARY_DIR}/trees-1.12"
+        c917d1aa0eaa5bcb62111ec840e4ab062f9c50487fbf7e424f60539266550c2a)
     add_test(NAME surface_objects_1_21_11 COMMAND worldpainter_checks --export-region
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/surface-objects-1.21.11.world" 12111 "${CMAKE_CURRENT_BINARY_DIR}/surface-objects-1.21.11"
         01281f9900e6102f2876bf7c6d2fbca81cab49cb9a2d73eddd308a60676b94c4)

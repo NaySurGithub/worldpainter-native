@@ -824,6 +824,7 @@ public final class ExportReference {
                     if (x >= 20 && x < 108 && z >= 20 && z < 108) { tile.setLayerValue(layer, x, z, 8 + (x * 3 + z) % 8); }
                 }
             }
+        }
         if (args[0].startsWith("controlledSurface")) {
             // Terrain surface objects: flowers, grass and ferns on Grass, sugar cane at the water's edge, seagrass and
             // kelp under water on Grass and Beaches, nothing under lava.
