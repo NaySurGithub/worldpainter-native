@@ -709,7 +709,13 @@ private:
         if (material.identity.isNull()) {
             material.identity = QUuid::createUuidV5(QUuid("{f122669e-eacd-415b-93be-a45a8e49b90b}"), id.toUtf8());
         }
-        return mixedMaterial(Terrain::CustomFirst, material);
+        // Java shares one MixedMaterial instance per identity, so a material used by several layers is written once and
+        // referenced after that.
+        const auto known = layerMaterials_.constFind(material.identity);
+        if (known != layerMaterials_.cend() && known->first == material) { return *known->second; }
+        const auto &written = mixedMaterial(Terrain::CustomFirst, material);
+        layerMaterials_.insert(material.identity, {material, &written});
+        return written;
     }
 
     Object *tile(const World &world, int tileX, int tileZ, int minimum, int maximum, const QMap<QString, const Object *> &covers = {},
@@ -1216,6 +1222,7 @@ private:
 
     java::Stream schema_;
     std::vector<std::pair<TerrainMaterial, const Object *>> materials_;
+    QHash<QUuid, std::pair<CustomTerrain, const Object *>> layerMaterials_;
     QMap<QUuid, std::pair<CustomTerrain, const Object *>> mixes_;
     qint64 time_;
     const Object *metadata_ = nullptr;
