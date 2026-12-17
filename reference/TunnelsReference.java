@@ -62,6 +62,7 @@ public final class TunnelsReference {
             case "world" -> build(args[1].equals("112"), new File(args[2]), false, false);
             case "objects-world" -> build(args[1].equals("112"), new File(args[2]), true, false);
             case "ceiling-world" -> buildCeiling(args[1].equals("112"), new File(args[2]));
+            case "ceiling-floors-world" -> buildCeilingFloors(args[1].equals("112"), new File(args[2]), args.length > 3 && args[3].equals("biomes"));
             case "ceiling-caves-world" -> buildCeilingCaves(args[1].equals("112"), new File(args[2]), args.length < 4 || !args[3].equals("tunnels-only"));
             case "cavefloor-world" -> buildCaveFloor(args[1].equals("112"), new File(args[2]), args.length > 3 && args[3].equals("layers"),
                     args.length > 3 && args[3].equals("cover"));
@@ -422,6 +423,97 @@ public final class TunnelsReference {
             }
         }
         world.addDimension(roof);
+        final var method = WorldIO.class.getDeclaredMethod("getMetadata");
+        method.setAccessible(true);
+        @SuppressWarnings("unchecked")
+        final var metadata = (Map<String, Object>) method.invoke(new WorldIO(world));
+        metadata.put(World2.METADATA_KEY_TIMESTAMP, new Date(FIXED_TIME));
+        try (var out = new ObjectOutputStream(new GZIPOutputStream(new FileOutputStream(file)))) {
+            out.writeObject(metadata);
+            out.writeObject(world);
+        }
+    }
+
+    // A thick ceiling with a Custom Cave/Tunnel layer whose floor comes from a cave floor dimension and a Floating
+    // Dimension layer, both anchored to the ceiling, with Plants, Custom Objects, Frost and Ground Cover on their floors.
+    private static void buildCeilingFloors(boolean legacy, File file, boolean biomes) throws Exception {
+        final var platform = legacy ? DefaultPlugin.JAVA_ANVIL : DefaultPlugin.JAVA_ANVIL_1_21_11;
+        final int minHeight = legacy ? 0 : -64, maxHeight = legacy ? 256 : 320;
+        final var factory = TileFactoryFactory.createFlatTileFactory(123L, Terrain.STONE, minHeight, maxHeight, 58, minHeight, false, false);
+        factory.setTheme(org.pepsoft.worldpainter.themes.SimpleTheme.createSingleTerrain(Terrain.STONE, minHeight, maxHeight, minHeight));
+        final var world = new World2(platform, 123L, factory);
+        world.setName("Controlled Tunnels");
+        world.setSpawnPoint(new Point(64, 64));
+        world.setMapFeatures(false);
+        world.setCreateGoodiesChest(false);
+        final var surface = world.getDimension(Dimension.Anchor.NORMAL_DETAIL);
+        surface.setSubsurfaceMaterial(Terrain.STONE);
+        surface.setLayerSettings(Resources.INSTANCE, null);
+        surface.addTile(factory.createTile(0, 0));
+        final var roofFactory = TileFactoryFactory.createFlatTileFactory(123L, Terrain.GRASS, minHeight, maxHeight, minHeight + 50, minHeight, false, false);
+        final var roof = new Dimension(world, "Overworld Ceiling", 123L, roofFactory, Dimension.Anchor.NORMAL_DETAIL_CEILING);
+        roof.setSubsurfaceMaterial(Terrain.STONE);
+        roof.setTopLayerMinDepth(3);
+        roof.setTopLayerVariation(0);
+        roof.setLayerSettings(Resources.INSTANCE, null);
+        roof.setCeilingHeight(legacy ? 230 : 281);
+        final Tile roofTile = roofFactory.createTile(0, 0);
+        roof.addTile(roofTile);
+        for (int x = 0; x < 128; x++) {
+            for (int z = 0; z < 128; z++) { roofTile.setHeight(x, z, minHeight + 45 + (x * 5 + z * 3) % 9); }
+        }
+        world.addDimension(roof);
+        final var cave = layer("Reference ceiling floored", "Ceiling floored cave", Color.ORANGE);
+        cave.setFloorMode(TunnelLayer.Mode.CUSTOM_DIMENSION);
+        cave.setRoofMode(TunnelLayer.Mode.FIXED_HEIGHT_ABOVE_FLOOR);
+        cave.setRoofLevel(9);
+        cave.setFloorWallDepth(3);
+        cave.setRoofWallDepth(3);
+        final var caveFloorFactory = TileFactoryFactory.createNoiseTileFactory(124L, Terrain.GRASS, minHeight, maxHeight, minHeight + 30, minHeight + 4, false, false, 4, 1.0f);
+        final var caveFloor = new Dimension(world, null, 124L, caveFloorFactory, new Dimension.Anchor(0, Dimension.Role.CAVE_FLOOR, true, 0));
+        caveFloor.setLayerSettings(Resources.INSTANCE, null);
+        world.addDimension(caveFloor);
+        cave.setFloorDimensionId(0);
+        final var island = new TunnelLayer("Ceiling islands", TunnelLayer.LayerMode.FLOATING, Color.CYAN, platform);
+        final var islandId = Layer.class.getDeclaredField("id");
+        islandId.setAccessible(true);
+        islandId.set(island, "Reference ceiling islands");
+        island.setFloorMode(TunnelLayer.Mode.CUSTOM_DIMENSION);
+        island.setRoofMode(TunnelLayer.Mode.FIXED_HEIGHT_ABOVE_FLOOR);
+        island.setRoofLevel(12);
+        island.setRoofWallDepth(5);
+        island.setBottomEdgeShape(TunnelLayer.EdgeShape.ROUNDED);
+        if (biomes) {
+            // AbstractWorldExporter.mergeCeilingChunk does not copy the ceiling chunk's biomes, so these do not reach
+            // the export.
+            island.setApplyBiomesAboveGround(true);
+            island.setApplyBiomesBelowGround(true);
+            island.setBiomeHeightAboveGround(10);
+        }
+        final var islandFactory = TileFactoryFactory.createNoiseTileFactory(125L, Terrain.GRASS, minHeight, maxHeight, 20, 30, false, false, 8, 1.0f);
+        final var islandFloor = new Dimension(world, null, 125L, islandFactory, new Dimension.Anchor(0, Dimension.Role.FLOATING_FLOOR, true, 1));
+        islandFloor.setLayerSettings(Resources.INSTANCE, null);
+        world.addDimension(islandFloor);
+        island.setFloorDimensionId(1);
+        roof.setCustomLayers(new ArrayList<>(List.of(cave, island)));
+        for (int x = 0; x < 128; x++) {
+            for (int z = 0; z < 128; z++) {
+                if (x >= 10 && x < 60 && z >= 10 && z < 110) { roofTile.setBitLayerValue(cave, x, z, true); }
+                if ((x - 95) * (x - 95) + (z - 64) * (z - 64) <= 700) { roofTile.setBitLayerValue(island, x, z, true); }
+            }
+        }
+        cave.updateFloorDimension(roof, "Ceiling cave Floor");
+        island.updateFloorDimension(roof, "Ceiling islands Floor");
+        paintFloorLayers(caveFloor, "cave");
+        paintFloorLayers(islandFloor, "island");
+        if (biomes) {
+            for (Tile area : islandFloor.getTiles()) {
+                for (int x = 0; x < 128; x++) {
+                    for (int z = 0; z < 128; z++) { area.setLayerValue(org.pepsoft.worldpainter.layers.Biome.INSTANCE, x, z, (x / 4 + z / 4) % 2 == 0 ? 4 : 1); }
+                }
+            }
+            islandFloor.setUndergroundBiome(legacy ? 3 : 174);
+        }
         final var method = WorldIO.class.getDeclaredMethod("getMetadata");
         method.setAccessible(true);
         @SuppressWarnings("unchecked")
