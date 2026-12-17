@@ -966,7 +966,16 @@ int main(int argc, char **argv) {
                 }
             };
             const auto existing = existingCopy.filePath("save");
-            copyDirectory(arguments[3], existing);
+            if (arguments[3].endsWith(".world")) {
+                // The existing save is the export of a project (Java's export, which the native export matches here).
+                const auto base = readLegacyWorld(arguments[3]);
+                ExportSettings exportSettings = settings;
+                exportSettings.includeLighting = exportSettings.calculateLeafDistances = false;
+                exportSettings.plantSeed = base.world.seed;
+                exportAnvil(base.project(), existing, exportSettings);
+            } else {
+                copyDirectory(arguments[3], existing);
+            }
             {
                 QFile level(QDir(existing).filePath("level.dat"));
                 require(level.open(QIODevice::ReadOnly), "The existing save has a level");
@@ -977,9 +986,16 @@ int main(int argc, char **argv) {
                         "Could not change the existing save's seed");
             }
             mergeAnvil(imported.project(), existing, arguments[4], options, settings);
-            QFile region(QDir(arguments[4]).filePath("region/r.0.0.mca"));
-            require(region.open(QIODevice::ReadOnly), "The merge wrote its region");
-            const auto digest = QCryptographicHash::hash(region.readAll(), QCryptographicHash::Sha256).toHex();
+            // The digest of the region files in name order (just the file for a single region).
+            QCryptographicHash hash(QCryptographicHash::Sha256);
+            const auto regionNames = QDir(QDir(arguments[4]).filePath("region")).entryList({"r.*.mca"}, QDir::Files, QDir::Name);
+            require(!regionNames.isEmpty(), "The merge wrote its region");
+            for (const auto &name : regionNames) {
+                QFile region(QDir(arguments[4]).filePath("region/" + name));
+                require(region.open(QIODevice::ReadOnly), "The merge wrote its region");
+                hash.addData(region.readAll());
+            }
+            const auto digest = hash.result().toHex();
             if (arguments.size() == 7) { require(digest == arguments[6].toLatin1(), "The merged region differs from Java's merge"); }
             QFile level(QDir(arguments[4]).filePath("level.dat"));
             require(level.open(QIODevice::ReadOnly), "The merge wrote its level");

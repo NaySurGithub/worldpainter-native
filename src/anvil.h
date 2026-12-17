@@ -6,6 +6,8 @@
 
 namespace wp {
 
+struct MergeFixupSink;
+
 struct ExportSettings {
     enum class Mode { Survival, Creative, Adventure };
     enum class Edition { Java12111, Java261, Java1205, Java119, Java118, Java117, Java115, Java112, McRegion };
@@ -43,6 +45,8 @@ struct ExportSettings {
     // Internal, for merging: write the chunks as WorldPainter's first and second passes leave them, without
     // post-processing, fluid updates, leaf distances, lighting or object fixups (JavaWorldMerger merges them first).
     bool firstPassesOnly = false;
+    // Internal, for merging: receives the object fixups of a firstPassesOnly export instead of dropping them.
+    MergeFixupSink *fixupSink = nullptr;
     // Seed for the shared generator bo3 RandomBlock lines draw from; it keeps its state between exports when absent,
     // like WorldPainter's.
     std::optional<qint64> objectSeed;

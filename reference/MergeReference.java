@@ -72,6 +72,11 @@ public class MergeReference {
                 }
                 try (var out = new FileOutputStream(args[2])) { new WorldIO(world).save(out); }
             }
+            case "shift" -> {
+                // shift <in.world> <out.world> <east>: moves the whole world east, like the Shift world dialog.
+                world.transform(new org.pepsoft.worldpainter.Translation(Integer.parseInt(args[3]), 0), null);
+                try (var out = new FileOutputStream(args[2])) { new WorldIO(world).save(out); }
+            }
             case "export" -> {
                 final var folder = Files.createDirectories(Path.of(args[2])).toFile();
                 new JavaWorldExporter(world, new WorldExportSettings(null, null, SKIPPED)).export(folder, world.getName(), null, null);

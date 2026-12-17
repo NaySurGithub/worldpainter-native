@@ -352,6 +352,10 @@ if(BUILD_TESTING)
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/merge-existing" "${CMAKE_CURRENT_BINARY_DIR}/merge-default-lit" default-lit c5d721c3866395aa068d94db8c059c696754b7a6840b0b7f297de17d6a0614e0)
     add_test(NAME merge_clear_lit COMMAND worldpainter_checks --merge "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/merge-edited.world"
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/merge-existing" "${CMAKE_CURRENT_BINARY_DIR}/merge-clear-lit" clear-lit 3b28f2e289acf69dc681cb017dacef31dc2ce957a409f2f5908ac33efda06fb6)
+    add_test(NAME merge_two_regions COMMAND worldpainter_checks --merge "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/merge-wide-edited.world"
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/merge-wide.world" "${CMAKE_CURRENT_BINARY_DIR}/merge-two-regions" default 982e4d5ba43371588d9fcd92edb028aee14af606175aa31543ef137cadbbcbe0)
+    add_test(NAME merge_two_regions_lit COMMAND worldpainter_checks --merge "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/merge-wide-edited.world"
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/merge-wide.world" "${CMAKE_CURRENT_BINARY_DIR}/merge-two-regions-lit" default-lit c561b356fb0e3472b9983e9c0608141d9e0c3e146eb4a76dd949d69ce0a1331d)
     add_test(NAME merge_underground COMMAND worldpainter_checks --merge "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/merge-edited.world"
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/merge-existing" "${CMAKE_CURRENT_BINARY_DIR}/merge-underground" underground 46e179233244fe8a7625460cf25627d93843f686c999d329e57b3e1851b767df)
     add_test(NAME factory_resize_maps COMMAND worldpainter_checks --edit-java-tiles

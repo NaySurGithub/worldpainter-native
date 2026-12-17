@@ -49,6 +49,15 @@
 #include <string_view>
 
 namespace wp {
+
+// The object fixups of an export with firstPassesOnly, by dimension and region, for a merge to perform (JavaWorldMerger
+// performs them on the merged map).
+struct MergeFixupSink {
+    std::map<int, std::map<std::pair<int, int>, std::vector<ObjectPlacementFixup>>> fixups;
+    // Each region's own rendering of the chunks around it (compressed chunk NBT), by dimension and region.
+    std::map<int, std::map<std::pair<int, int>, std::map<std::pair<int, int>, QByteArray>>> rings;
+};
+
 namespace {
 using namespace nbt;
 
@@ -2715,7 +2724,7 @@ struct FixupChunkAccess {
 };
 using FixupBlockProperties = BlockPropertiesCalculator<FixupChunkAccess>;
 
-void markFluidUpdates(FixupWorld &world, int x1, int x2, int y1, int y2, int minZ, int maxZ, JavaRandom &random) {
+template <typename FluidWorld> void markFluidUpdates(FluidWorld &world, int x1, int x2, int y1, int y2, int minZ, int maxZ, JavaRandom &random) {
     const int worldMin = world.minHeight(), worldMax = world.maxHeight() - 1;
     const auto anyWater = [](const ObjectBlock &block) { return block.containsWater || block.named(u"minecraft:water"); };
     for (int x = x1; x <= x2; ++x) {
@@ -6704,6 +6713,10 @@ static void exportDimension(const World &world, const World *ceiling, const QMap
         if (entityRegion) { entityRegion->finish(); }
         phase("fixups");
         if (objectFixups) {
+            if (settings.fixupSink && !job.fixups.empty()) {
+                auto &collected = settings.fixupSink->fixups[key.id][{job.rx, job.rz}];
+                collected.insert(collected.end(), job.fixups.cbegin(), job.fixups.cend());
+            }
             if (!job.fixups.empty()) { pendingFixups[QPoint(job.rx, job.rz)] = std::move(job.fixups); }
             exportedRegions.insert({job.rz, job.rx});
             performReadyFixups();
@@ -6911,6 +6924,15 @@ static void exportDimension(const World &world, const World *ceiling, const QMap
             }
         }
         for (auto &[position, chunk] : cache) { addFeatures(chunk, position.first, position.second); }
+        // JavaWorldMerger merges each region with its own rendering of the surrounding chunks (WorldRegion).
+        if (settings.fixupSink && settings.firstPassesOnly) {
+            auto &ring = settings.fixupSink->rings[key.id][{rx, rz}];
+            for (auto &[position, chunk] : cache) {
+                const auto [x, z] = position;
+                if (x >= minX && x <= maxX && z >= minZ && z <= maxZ) { continue; }
+                if (const auto data = chunkData(chunk, x, z, now, settings, catalog); !data.isEmpty()) { ring[position] = data; }
+            }
+        }
         phase("postprocess");
         if (!settings.firstPassesOnly) {
             const int maxHeight = (key == Overworld || oldHeight ? lastBuildHeight(settings.edition) : 255) + 1;
@@ -8478,6 +8500,148 @@ RegionChunks readRegion(const QDir &dimension, int rx, int rz) {
     return result;
 }
 
+// AbstractWorldExporter.performFixups during a merge: a CachingMinecraftWorld over the merged dimension's region files,
+// reading MC118AnvilChunks back from disk and writing the edited ones when closed or evicted.
+class DiskMergeWorld : public ObjectWorld {
+public:
+    DiskMergeWorld(QDir dimension, MergeMaterials &materials, int minHeight, int maxHeight, quint32 timestamp)
+        : dimension_(std::move(dimension)), materials_(materials), minHeight_(minHeight), maxHeight_(maxHeight), timestamp_(timestamp) {}
+    ~DiskMergeWorld() override = default;
+
+    const ObjectBlock &blockAt(int x, int y, int z) override { return materials_.describe(blockOf(x, y, z)).block; }
+    Block blockOf(int x, int y, int z) {
+        if (z < minHeight_ || z >= maxHeight_) { return Block::Air; }
+        auto *chunk = loadChunk(floorDiv(x, ChunkSize), floorDiv(y, ChunkSize));
+        return chunk ? chunk->block(wrap(x, ChunkSize), z, wrap(y, ChunkSize)) : Block::Air;
+    }
+    void setBlock(int x, int y, int z, const TerrainMaterial &material) override {
+        if (z < minHeight_ || z >= maxHeight_) { return; }
+        if (auto *chunk = editChunk(floorDiv(x, ChunkSize), floorDiv(y, ChunkSize))) {
+            chunk->setBlock(wrap(x, ChunkSize), z, wrap(y, ChunkSize), materials_.block(material));
+        }
+    }
+    int highestNonAirBlock(int x, int y) override {
+        auto *chunk = loadChunk(floorDiv(x, ChunkSize), floorDiv(y, ChunkSize));
+        return chunk ? chunk->highestNonAir(wrap(x, ChunkSize), wrap(y, ChunkSize)) : std::numeric_limits<int>::min();
+    }
+    int minHeight() const override { return minHeight_; }
+    int maxHeight() const override { return maxHeight_; }
+    bool nameBased() const override { return true; }
+    void addBlockEntity(int x, int y, const QByteArray &compound) override {
+        if (auto *chunk = editChunk(floorDiv(x, ChunkSize), floorDiv(y, ChunkSize))) { chunk->blockEntities().push_back(nbt::read(compound)); }
+    }
+    void addEntity(double x, double y, double height, const QByteArray &compound) override {
+        Q_UNUSED(height)
+        if (auto *chunk = editChunk(floorDiv(int(std::floor(x)), ChunkSize), floorDiv(int(std::floor(y)), ChunkSize))) {
+            chunk->entities().push_back(nbt::read(compound));
+        }
+    }
+    // MinecraftWorld.markForUpdateWorld with MC118AnvilChunk.markForUpdateChunk.
+    void markForUpdate(int x, int y, int z, bool lava, JavaRandom &random) {
+        Q_UNUSED(lava)
+        if (auto *chunk = editChunk(floorDiv(x, ChunkSize), floorDiv(y, ChunkSize))) {
+            chunk->addFluidTick(wrap(x, ChunkSize), z, wrap(y, ChunkSize), materials_.describe(chunk->block(wrap(x, ChunkSize), z, wrap(y, ChunkSize))), random);
+        }
+    }
+    Chunk118 *loadChunk(int x, int z) {
+        const QPoint point(x, z);
+        auto found = cache_.find({x, z});
+        if (found == cache_.end()) {
+            while (int(cache_.size()) >= CacheSize) {
+                const auto oldest = lru_.front();
+                lru_.pop_front();
+                if (dirty_.contains(oldest)) {
+                    save(oldest);
+                    dirty_.remove(oldest);
+                }
+                cache_.erase({oldest.x(), oldest.y()});
+            }
+            found = cache_.emplace(std::pair(x, z), read(x, z)).first;
+        } else {
+            lru_.remove(point);
+        }
+        lru_.push_back(point);
+        return found->second.get();
+    }
+    Chunk118 *editChunk(int x, int z) {
+        auto *chunk = loadChunk(x, z);
+        if (chunk) { dirty_[QPoint(x, z)] = true; }
+        return chunk;
+    }
+    void close() {
+        for (const auto &[point, value] : dirty_.ordered()) { save(point); }
+        dirty_ = JavaPointMap<bool>(CacheSize);
+        cache_.clear();
+        lru_.clear();
+        files_.clear();
+    }
+
+private:
+    static constexpr int CacheSize = 512;
+
+    QString file(const QString &type, int x, int z) const {
+        return dimension_.filePath(QStringLiteral("%1/r.%2.%3.mca").arg(type).arg(floorDiv(x, RegionSize)).arg(floorDiv(z, RegionSize)));
+    }
+    std::unique_ptr<Chunk118> read(int x, int z) {
+        const int rx = floorDiv(x, RegionSize), rz = floorDiv(z, RegionSize);
+        auto region = regions_.find({rx, rz});
+        if (region == regions_.end()) { region = regions_.emplace(std::pair(rx, rz), readRegion(dimension_, rx, rz)).first; }
+        const auto slot = std::size_t(wrap(z, RegionSize) * 32 + wrap(x, RegionSize));
+        const auto &tag = region->second.region[slot];
+        if (!tag) { return nullptr; }
+        const auto &entities = region->second.entities[slot];
+        return std::make_unique<Chunk118>(*tag, entities ? &*entities : nullptr, minHeight_, maxHeight_, materials_, false);
+    }
+    void save(QPoint point) {
+        const auto found = cache_.find({point.x(), point.y()});
+        if (found == cache_.end() || !found->second) { return; }
+        auto [tag, entities] = found->second->write(materials_);
+        const auto bytes = write(tag);
+        const auto writeTo = [&](const QString &path, const QByteArray &data) {
+            auto &target = files_[path];
+            if (!target) { target = std::make_unique<JavaRegionFile>(path); }
+            target->write(point.x(), point.y(), zip(data), timestamp_);
+        };
+        writeTo(file("region", point.x(), point.y()), bytes);
+        const int rx = floorDiv(point.x(), RegionSize), rz = floorDiv(point.y(), RegionSize);
+        const auto slot = std::size_t(wrap(point.y(), RegionSize) * 32 + wrap(point.x(), RegionSize));
+        auto &region = regions_[{rx, rz}];
+        region.region[slot] = nbt::read(bytes);
+        if (entities) {
+            const auto entityBytes = write(*entities);
+            writeTo(file("entities", point.x(), point.y()), entityBytes);
+            region.entities[slot] = nbt::read(entityBytes);
+        }
+    }
+
+    QDir dimension_;
+    MergeMaterials &materials_;
+    int minHeight_, maxHeight_;
+    quint32 timestamp_;
+    std::map<std::pair<int, int>, std::unique_ptr<Chunk118>> cache_;
+    std::list<QPoint> lru_;
+    JavaPointMap<bool> dirty_{CacheSize};
+    std::map<std::pair<int, int>, RegionChunks> regions_;
+    std::map<QString, std::unique_ptr<JavaRegionFile>> files_;
+};
+
+struct DiskChunkAccess {
+    using Chunk = Chunk118;
+    DiskMergeWorld *world;
+    Chunk *loadChunk(int x, int z) { return world->loadChunk(x, z); }
+    Chunk *editChunk(int x, int z) { return world->editChunk(x, z); }
+    static int chunkX(const Chunk &chunk) { return chunk.x(); }
+    static int chunkZ(const Chunk &chunk) { return chunk.z(); }
+    static bool holds(const Chunk &chunk, int y) { return chunk.holds(y); }
+    static Block get(Chunk &chunk, int x, int y, int z) { return chunk.block(x & 15, y, z & 15); }
+    static void set(Chunk &chunk, int x, int y, int z, Block block) { chunk.setBlock(x & 15, y, z & 15, block); }
+    template <typename IsAir> static int highestNonAir(const Chunk &chunk, IsAir) { return chunk.highestNonAir(); }
+    static quint8 sky(const Chunk &chunk, int x, int y, int z) { return quint8(chunk.skyLight(x & 15, y, z & 15)); }
+    static quint8 block(const Chunk &chunk, int x, int y, int z) { return quint8(chunk.blockLight(x & 15, y, z & 15)); }
+    static void setSky(Chunk &chunk, int x, int y, int z, quint8 value) { chunk.setSkyLight(x & 15, y, z & 15, value); }
+    static void setBlock(Chunk &chunk, int x, int y, int z, quint8 value) { chunk.setBlockLight(x & 15, y, z & 15, value); }
+};
+
 ExportSettings::Edition editionFor(int dataVersion) {
     using Edition = ExportSettings::Edition;
     if (dataVersion >= DataVersion261) { return Edition::Java261; }
@@ -8610,6 +8774,8 @@ MergeResult mergeAnvil(const Project &project, const QString &source, const QStr
     }
     auto rawSettings = settings;
     rawSettings.firstPassesOnly = true;
+    MergeFixupSink fixupSink;
+    rawSettings.fixupSink = &fixupSink;
     rawSettings.includeLighting = false;
     rawSettings.calculateLeafDistances = false;
     rawSettings.scheduleFluids = false;
@@ -8673,6 +8839,65 @@ MergeResult mergeAnvil(const Project &project, const QString &source, const QStr
             if (!QFileInfo::exists(path) || QFileInfo(path).size() == 0) { return; }
             require(QFile::copy(path, merged.filePath(name)), "Could not copy a region file.");
         };
+        // JavaWorldMerger's fixups: objects that reach past their region are placed on the merged map once every
+        // neighbouring region has been written (AbstractWorldExporter.performFixupsIfNecessary and performFixups).
+        JavaPointMap<std::vector<ObjectPlacementFixup>> pendingFixups;
+        std::set<std::pair<int, int>> exportedRegions;
+        const bool bottomless = world.surfaceSettings && world.surfaceSettings->bottomless;
+        const bool fixupFluids = settings.scheduleFluids;
+        const auto performFixups = [&](const std::vector<std::pair<QPoint, std::vector<ObjectPlacementFixup> *>> &batches) {
+            DiskMergeWorld target(merged, materials, minHeight, maxHeight, quint32(now / 1000));
+            std::optional<BlockPropertiesCalculator<DiskChunkAccess>> properties;
+            if (settings.includeLighting || settings.calculateLeafDistances) {
+                properties.emplace(DiskChunkAccess{&target}, materials.catalog(), minHeight, maxHeight, settings.includeLighting,
+                                   settings.calculateLeafDistances, 1);
+            }
+            JavaRandom fixupFrostRandom(now);
+            for (const auto &[regionPoint, fixups] : batches) {
+                for (const auto &fixup : *fixups) {
+                    if (!applyObjectFixup(world, fixup, target, bottomless)) { continue; }
+                    const int x1 = fixup.x1(), x2 = fixup.x2() - 1, y1 = fixup.y1(), y2 = fixup.y2() - 1;
+                    const QPoint at(fixup.x, fixup.y);
+                    if (world.contains(at) && hasLayer(world.at(at), Layer::Frost)) {
+                        frostColumns(target, world, x1, x2, y1, y2, FrostSettings{}, fixupFrostRandom);
+                    } else if (world.frostSettings && world.frostSettings->everywhere) {
+                        frostColumns(target, world, x1, x2, y1, y2, *world.frostSettings, fixupFrostRandom);
+                    }
+                    const int minZ = std::max(fixup.z1() - 1, minHeight), maxZ = std::min(fixup.z2() + 1, maxHeight) - 1;
+                    postProcessObjects(target, x1, x2, y1, y2, minZ, maxZ, !settings.calculateLeafDistances);
+                    removeUnsupportedPlants(target, x1, x2, y1, y2, minZ, maxZ);
+                    if (fixupFluids) { markFluidUpdates(target, x1, x2, y1, y2, minZ, maxZ, fluidRandom); }
+                    if (properties) {
+                        properties->run(fixup.x1() - 1, fixup.x2() + 1, std::clamp(minZ - 4, minHeight, maxHeight - 1), maxZ + 1,
+                                        fixup.y1() - 1, fixup.y2() + 1);
+                    }
+                }
+            }
+            target.close();
+        };
+        const auto performReadyFixups = [&] {
+            const auto ready = [&](QPoint regionPoint) {
+                for (int dz = -1; dz <= 1; ++dz) {
+                    for (int dx = -1; dx <= 1; ++dx) {
+                        if (dx == 0 && dz == 0) { continue; }
+                        const std::pair neighbor(regionPoint.x() + dx, regionPoint.y() + dz);
+                        if (all.contains(neighbor) && !exportedRegions.contains(neighbor)) { return false; }
+                    }
+                }
+                return true;
+            };
+            JavaPointMap<std::vector<ObjectPlacementFixup>> mine;
+            for (const auto &[regionPoint, fixups] : pendingFixups.ordered()) {
+                if (ready(regionPoint)) { mine[regionPoint] = std::move(*fixups); }
+            }
+            for (const auto &[regionPoint, fixups] : mine.ordered()) { pendingFixups.remove(regionPoint); }
+            if (!mine.empty()) {
+                std::vector<std::pair<QPoint, std::vector<ObjectPlacementFixup> *>> batches;
+                for (const auto &[regionPoint, fixups] : mine.ordered()) { batches.emplace_back(regionPoint, fixups); }
+                performFixups(batches);
+            }
+        };
+        auto &dimensionFixups = fixupSink.fixups[key.id];
         int finished = 0;
         for (const auto &[rx, rz] : order) {
             report(progress, 50 + 49 * finished++ / int(order.size()));
@@ -8680,11 +8905,15 @@ MergeResult mergeAnvil(const Project &project, const QString &source, const QStr
             if (!newRegions.contains({rx, rz})) {
                 copyFile(existing, "region/" + name);
                 copyFile(existing, "entities/" + name);
+                exportedRegions.emplace(rx, rz);
                 continue;
             }
             if (!existingRegions.contains({rx, rz})) {
+                // The full export already performed this region's own fixups.
                 copyFile(full, "region/" + name);
                 copyFile(full, "entities/" + name);
+                exportedRegions.emplace(rx, rz);
+                performReadyFixups();
                 continue;
             }
             // Merge: the new chunks of this region and the ring around it, and the existing chunks.
@@ -8699,10 +8928,15 @@ MergeResult mergeAnvil(const Project &project, const QString &source, const QStr
                 return chunk ? &*chunk : nullptr;
             };
             const auto tileAt = [&](int cx, int cz) { return tiles.contains({floorDiv(cx, 8), floorDiv(cz, 8)}); };
+            const auto &ringChunks = fixupSink.rings[key.id][{rx, rz}];
+            std::map<std::pair<int, int>, Tag> ringTags;
+            for (const auto &[position, data] : ringChunks) { ringTags.emplace(position, read(unzip(data, 64 * 1024 * 1024))); }
             for (int cz = rz * 32 - 1; cz <= rz * 32 + 32; ++cz) {
                 for (int cx = rx * 32 - 1; cx <= rx * 32 + 32; ++cx) {
                     if (!tileAt(cx, cz)) { continue; }
-                    if (const auto *tag = rawChunk(cx, cz)) {
+                    const bool inRegion = floorDiv(cx, RegionSize) == rx && floorDiv(cz, RegionSize) == rz;
+                    const auto ringTag = ringTags.find({cx, cz});
+                    if (const auto *tag = inRegion ? rawChunk(cx, cz) : ringTag != ringTags.end() ? &ringTag->second : nullptr) {
                         auto chunk = std::make_unique<Chunk118>(*tag, nullptr, minHeight, maxHeight, materials, true);
                         region.chunks[{cx, cz}] = chunk.get();
                         owned[{cx, cz}] = std::move(chunk);
@@ -8761,6 +8995,17 @@ MergeResult mergeAnvil(const Project &project, const QString &source, const QStr
             regionFile.finish();
             if (entityFile) { entityFile->finish(); }
             ++result.changedRegions;
+            if (const auto found = dimensionFixups.find({rx, rz}); found != dimensionFixups.end() && !found->second.empty()) {
+                pendingFixups[QPoint(rx, rz)] = std::move(found->second);
+            }
+            exportedRegions.emplace(rx, rz);
+            performReadyFixups();
+        }
+        // Fixups left over, like those of regions next to copied ones.
+        if (!pendingFixups.empty()) {
+            std::vector<std::pair<QPoint, std::vector<ObjectPlacementFixup> *>> batches;
+            for (const auto &[regionPoint, fixups] : pendingFixups.ordered()) { batches.emplace_back(regionPoint, fixups); }
+            performFixups(batches);
         }
     }
     report(progress, 100);
