@@ -1379,10 +1379,17 @@ void writeLegacyCopy(QByteArrayView source, const Project &project, const QStrin
             };
             require(definitions(world.objectLayers) == definitions(initial.objectLayers),
                     "Changed Custom Objects layers can only be saved in a native project for now.");
+            const auto tunnels = [](QMap<QString, TunnelLayer> layers) {
+                for (auto &layer : layers) { layer.painted.clear(); }
+                return layers;
+            };
+            require(tunnels(world.tunnelLayers) == tunnels(initial.tunnelLayers),
+                    "Changed Custom Cave/Tunnel layers can only be saved in a native project for now.");
         }
         if (world.bounds == initial.bounds && world.cells == initial.cells && world.spawn == initial.spawn &&
             world.groundCover == initial.groundCover && world.undergroundPockets == initial.undergroundPockets &&
             world.combinedLayers == initial.combinedLayers && world.plantLayers == initial.plantLayers &&
+            world.tunnelLayers == initial.tunnelLayers &&
             world.objectLayers == initial.objectLayers) { continue; }
         altered = true;
         if (surface.key == Overworld && world.spawn != initial.spawn) {
@@ -1443,6 +1450,15 @@ void writeLegacyCopy(QByteArrayView source, const Project &project, const QStrin
                 for (int i = 0; i < TileArea; ++i) {
                     const QPoint point = origin + QPoint(i % TileSize, i / TileSize);
                     const bool painted = world.hasGroundCover(layer.value(), point);
+                    if (painted != bit(bits, i)) { patchBit(layer.key(), bits, i, painted, false, true); }
+                }
+            }
+            for (auto layer = world.tunnelLayers.cbegin(); layer != world.tunnelLayers.cend(); ++layer) {
+                const auto before = masks.groundCover.constFind(layer.key());
+                const auto bits = before != masks.groundCover.cend() ? before->second : QByteArrayView{};
+                if (bits.isEmpty() && layer->painted.isEmpty()) { continue; }
+                for (int i = 0; i < TileArea; ++i) {
+                    const bool painted = world.hasBitLayer(layer.key(), origin + QPoint(i % TileSize, i / TileSize));
                     if (painted != bit(bits, i)) { patchBit(layer.key(), bits, i, painted, false, true); }
                 }
             }

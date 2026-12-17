@@ -1,5 +1,6 @@
 #include "editor.h"
 #include "custom_objects_dialog.h"
+#include "tunnel_dialog.h"
 #include "combined_layers.h"
 #include "custom_terrain.h"
 #include "custom_terrain_dialog.h"
@@ -478,7 +479,8 @@ QWidget *Editor::buildInspector() {
         if (item.metaType().id() == QMetaType::QString) {
             switch (CustomLayerTarget::Type(layers_->itemData(i, Qt::UserRole + 1).toInt())) {
                 case CustomLayerTarget::Type::GroundCover:
-                case CustomLayerTarget::Type::Plants: brush.groundCover = item.toString(); break;
+                case CustomLayerTarget::Type::Plants:
+                case CustomLayerTarget::Type::Tunnel: brush.groundCover = item.toString(); break;
                 case CustomLayerTarget::Type::UndergroundPockets:
                 case CustomLayerTarget::Type::Objects: brush.undergroundPockets = item.toString(); break;
                 case CustomLayerTarget::Type::Combined: brush.combinedLayer = item.toString(); break;
@@ -508,6 +510,10 @@ QWidget *Editor::buildInspector() {
     plants->setObjectName("PlantsButton");
     connect(plants, &QPushButton::clicked, this, &Editor::managePlants);
     layerLayout->addWidget(plants);
+    auto *tunnels = new QPushButton("Caves and Tunnels…", layerPanel);
+    tunnels->setObjectName("TunnelLayersButton");
+    connect(tunnels, &QPushButton::clicked, this, &Editor::manageTunnelLayers);
+    layerLayout->addWidget(tunnels);
     auto *objects = new QPushButton("Custom Objects…", layerPanel);
     objects->setObjectName("CustomObjectsButton");
     connect(objects, &QPushButton::clicked, this, &Editor::manageObjectLayers);
@@ -648,6 +654,7 @@ void Editor::buildMenus() {
     edit->addAction("Terrain layers…", this, &Editor::editTerrainLayers);
     edit->addAction("Ground Cover…", this, &Editor::manageGroundCover)->setObjectName("GroundCoverAction");
     edit->addAction("Plants…", this, &Editor::managePlants)->setObjectName("PlantsAction");
+    edit->addAction("Custom Caves and Tunnels…", this, &Editor::manageTunnelLayers)->setObjectName("TunnelLayersAction");
     edit->addAction("Custom Objects…", this, &Editor::manageObjectLayers)->setObjectName("CustomObjectsAction");
     edit->addAction("Underground Pockets…", this, &Editor::manageUndergroundPockets)->setObjectName("UndergroundPocketsAction");
     edit->addAction("Combined Layers…", this, &Editor::manageCombinedLayers)->setObjectName("CombinedLayersAction");
@@ -766,6 +773,10 @@ void Editor::updateDocumentLabels() {
             layers_->addItem(swatch(QColor::fromRgb(it->color)), it->name, it.key());
             layers_->setItemData(layers_->count() - 1, int(CustomLayerTarget::Type::Plants), Qt::UserRole + 1);
         }
+        for (auto it = world.tunnelLayers.cbegin(); it != world.tunnelLayers.cend(); ++it) {
+            layers_->addItem(swatch(QColor::fromRgb(it->color)), it->name, it.key());
+            layers_->setItemData(layers_->count() - 1, int(CustomLayerTarget::Type::Tunnel), Qt::UserRole + 1);
+        }
         for (auto it = world.undergroundPockets.cbegin(); it != world.undergroundPockets.cend(); ++it) {
             layers_->addItem(swatch(QColor::fromRgb(it->color)), it->name, it.key());
             layers_->setItemData(layers_->count() - 1, int(CustomLayerTarget::Type::UndergroundPockets), Qt::UserRole + 1);
@@ -789,6 +800,7 @@ void Editor::updateDocumentLabels() {
         };
         const int custom = std::max({findCustom(brush.groundCover, CustomLayerTarget::Type::GroundCover),
             findCustom(brush.groundCover, CustomLayerTarget::Type::Plants),
+            findCustom(brush.groundCover, CustomLayerTarget::Type::Tunnel),
             findCustom(brush.undergroundPockets, CustomLayerTarget::Type::UndergroundPockets),
             findCustom(brush.undergroundPockets, CustomLayerTarget::Type::Objects),
             findCustom(brush.combinedLayer, CustomLayerTarget::Type::Combined)});
@@ -1138,6 +1150,65 @@ void Editor::managePlants() {
     if (auto edited = editPlantLayer(this, std::move(settings))) {
         if (id.isEmpty()) { id = edited->name + "." + QUuid::createUuid().toString(QUuid::Id128).left(16); }
         try { document_.setPlantLayer(id, std::move(edited)); }
+        catch (const std::exception &error) { showError(QString::fromUtf8(error.what())); return; }
+        layers_->setCurrentIndex(layers_->findData(id));
+        selectTool(Tool::Layer);
+    }
+}
+
+void Editor::manageTunnelLayers() {
+    const auto &layers = document_.world().tunnelLayers;
+    QDialog picker(this);
+    picker.setObjectName("TunnelLayersPicker");
+    auto *layout = form(picker, "Caves and Tunnels");
+    auto *choices = new QComboBox(&picker);
+    choices->addItem("New Custom Cave/Tunnel layer", QString());
+    for (auto it = layers.cbegin(); it != layers.cend(); ++it) {
+        choices->addItem(swatch(QColor::fromRgb(it->color)), it->name, it.key());
+    }
+    choices->setCurrentIndex(std::max(0, choices->findData(canvas_->brush().groundCover)));
+    layout->addRow("Layer", choices);
+    auto *buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &picker);
+    auto *edit = buttons->button(QDialogButtonBox::Ok);
+    auto *remove = buttons->addButton("Remove", QDialogButtonBox::ActionRole);
+    auto *import = buttons->addButton("Import…", QDialogButtonBox::ActionRole);
+    auto *exportPreset = buttons->addButton("Export…", QDialogButtonBox::ActionRole);
+    enum { Remove = 2, Import, Export };
+    const auto refresh = [&] {
+        const bool existing = choices->currentIndex() > 0;
+        edit->setText(existing ? "Edit" : "Create");
+        remove->setEnabled(existing);
+        exportPreset->setEnabled(existing && !layers.value(choices->currentData().toString()).java.isEmpty());
+    };
+    connect(choices, &QComboBox::currentIndexChanged, &picker, refresh);
+    connect(buttons, &QDialogButtonBox::accepted, &picker, &QDialog::accept);
+    connect(buttons, &QDialogButtonBox::rejected, &picker, &QDialog::reject);
+    connect(remove, &QPushButton::clicked, &picker, [&] { picker.done(Remove); });
+    connect(import, &QPushButton::clicked, &picker, [&] { picker.done(Import); });
+    connect(exportPreset, &QPushButton::clicked, &picker, [&] { picker.done(Export); });
+    layout->addRow(buttons);
+    refresh();
+    const int result = picker.exec();
+    if (result == QDialog::Rejected) { return; }
+    auto id = choices->currentData().toString();
+    if (result == Import) { importLayerPresets(); return; }
+    if (result == Export) { exportLayerPreset(id, PresetKind::Tunnel); return; }
+    if (result == Remove) {
+        try { document_.setTunnelLayer(id, std::nullopt); }
+        catch (const std::exception &error) { showError(QString::fromUtf8(error.what())); }
+        return;
+    }
+    TunnelLayer settings;
+    if (id.isEmpty()) {
+        settings.name = "Cave";
+        settings.floorLevel = 32;
+        settings.roofLevel = 16;
+    } else {
+        settings = layers.value(id);
+    }
+    if (auto edited = editTunnelLayer(this, std::move(settings), document_.world())) {
+        if (id.isEmpty()) { id = edited->name + "." + QUuid::createUuid().toString(QUuid::Id128).left(16); }
+        try { document_.setTunnelLayer(id, std::move(edited)); }
         catch (const std::exception &error) { showError(QString::fromUtf8(error.what())); return; }
         layers_->setCurrentIndex(layers_->findData(id));
         selectTool(Tool::Layer);
@@ -1542,11 +1613,13 @@ bool Editor::importLayerPresets(QStringList paths) {
 void Editor::exportLayerPreset(const QString &id, PresetKind kind) {
     const auto &world = document_.world();
     const bool pockets = kind == PresetKind::UndergroundPockets;
-    const bool exists = kind == PresetKind::Objects ? world.objectLayers.contains(id) : kind == PresetKind::Plants ? world.plantLayers.contains(id)
+    const bool exists = kind == PresetKind::Tunnel ? world.tunnelLayers.contains(id)
+                      : kind == PresetKind::Objects ? world.objectLayers.contains(id) : kind == PresetKind::Plants ? world.plantLayers.contains(id)
                       : kind == PresetKind::Combined ? world.combinedLayers.contains(id)
                       : pockets ? world.undergroundPockets.contains(id) : world.groundCover.contains(id);
     if (!exists) { return; }
-    const auto layerName = kind == PresetKind::Objects ? world.objectLayers.value(id).name : kind == PresetKind::Plants ? world.plantLayers.value(id).name
+    const auto layerName = kind == PresetKind::Tunnel ? world.tunnelLayers.value(id).name
+                         : kind == PresetKind::Objects ? world.objectLayers.value(id).name : kind == PresetKind::Plants ? world.plantLayers.value(id).name
                          : kind == PresetKind::Combined ? world.combinedLayers.value(id).name
                          : pockets ? world.undergroundPockets.value(id).name : world.groundCover.value(id).settings.name;
     const auto folder = layerPresetDirectory_.isEmpty()
@@ -1569,7 +1642,9 @@ void Editor::exportLayerPreset(const QString &id, PresetKind kind) {
         return material;
     };
     try {
-        if (kind == PresetKind::Objects) {
+        if (kind == PresetKind::Tunnel) {
+            writeJavaTunnelLayerPreset(world.tunnelLayers.value(id), path);
+        } else if (kind == PresetKind::Objects) {
             writeJavaObjectLayerPreset(world.objectLayers.value(id), path);
         } else if (kind == PresetKind::Plants) {
             writeJavaPlantLayerPreset(id, world.plantLayers.value(id), path);
@@ -2521,6 +2596,10 @@ void Editor::manageBrushFilters() {
     for (auto it = world.undergroundPockets.cbegin(); it != world.undergroundPockets.cend(); ++it) {
         targets.append(CustomLayerTarget{CustomLayerTarget::Type::UndergroundPockets, it.key()});
         names.append(QStringLiteral("Underground Pockets · %1").arg(it->name));
+    }
+    for (auto it = world.tunnelLayers.cbegin(); it != world.tunnelLayers.cend(); ++it) {
+        targets.append(CustomLayerTarget{CustomLayerTarget::Type::Tunnel, it.key()});
+        names.append(QStringLiteral("Cave/Tunnel · %1").arg(it->name));
     }
     for (auto it = world.objectLayers.cbegin(); it != world.objectLayers.cend(); ++it) {
         targets.append(CustomLayerTarget{CustomLayerTarget::Type::Objects, it.key()});

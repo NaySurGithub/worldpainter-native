@@ -81,7 +81,8 @@ bool matches(const World &world, const Cell &cell, QPoint point, const BrushTarg
     if (const auto *biome = std::get_if<Biome>(&target)) { return cell.biome == *biome; }
     if (const auto *layer = std::get_if<Layer>(&target)) { return hasLayer(cell, *layer); }
     if (const auto *layer = std::get_if<CustomLayerTarget>(&target)) {
-        if (layer->type == CustomLayerTarget::Type::GroundCover || layer->type == CustomLayerTarget::Type::Plants) {
+        if (layer->type == CustomLayerTarget::Type::GroundCover || layer->type == CustomLayerTarget::Type::Plants ||
+            layer->type == CustomLayerTarget::Type::Tunnel) {
             return world.hasBitLayer(layer->id, point);
         }
         if (layer->type == CustomLayerTarget::Type::Combined) {
@@ -2586,7 +2587,7 @@ static void writeWorld(const World &world, QIODevice &file) {
         std::any_of(world.customTerrain.cbegin(), world.customTerrain.cend(), [](const auto &material) {
             return material.biome == Biome::MushroomFields;
         });
-    const bool annotations = extended || !world.objectLayers.isEmpty() || !world.plantLayers.isEmpty() || !world.combinedLayers.isEmpty() || cavePatches || world.annotationSettings || std::any_of(world.cells.cbegin(), world.cells.cend(), [](const auto &cell) {
+    const bool annotations = extended || !world.tunnelLayers.isEmpty() || !world.objectLayers.isEmpty() || !world.plantLayers.isEmpty() || !world.combinedLayers.isEmpty() || cavePatches || world.annotationSettings || std::any_of(world.cells.cbegin(), world.cells.cend(), [](const auto &cell) {
         return cell.annotation != 0;
     });
     QByteArray data;

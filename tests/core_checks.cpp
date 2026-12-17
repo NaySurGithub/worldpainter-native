@@ -939,6 +939,67 @@ int main(int argc, char **argv) {
             // --tunnels-export <project.world> <12111|112> <output> [Java region or SHA-256 digest]
             const auto imported = readLegacyWorld(arguments[2]);
             require(imported.world.tunnelLayers.size() == 3, "The tunnel fixture has its Custom Cave/Tunnel layers");
+            if (arguments[3] == "12111") {
+                QTemporaryDir directory;
+                require(directory.isValid(), "Could not create a tunnel test directory");
+                const QString cave = "Reference tunnel cave";
+                const auto &layers = imported.world.tunnelLayers;
+                const auto &settings = layers.value(cave);
+                require(settings.floorMode == TunnelLayer::Mode::FixedHeight && settings.floorLevel == 20 &&
+                        settings.roofMode == TunnelLayer::Mode::FixedHeightAboveFloor && settings.roofLevel == 10 &&
+                        settings.floodLevel == 23 && settings.tunnelBiome == 175 && settings.wallMaterial && settings.floorNoise,
+                        "The Custom Cave/Tunnel settings import from Java");
+                require(layers.value("Reference tunnel lava").fill == TunnelLayer::Fill::Light &&
+                        layers.value("Reference tunnel inverted").fill == TunnelLayer::Fill::MixedMaterial, "The fill modes import from Java");
+                Document document;
+                document.replace(imported.project());
+                const QPoint spot(100, 5);
+                require(!document.world().hasBitLayer(cave, spot), "The test column starts without the cave");
+                document.applyBrush(Brush{.tool = Tool::Layer, .shape = BrushShape::Square, .radius = 1, .strength = 100, .groundCover = cave}, spot);
+                require(document.world().hasBitLayer(cave, spot), "The layer brush paints a Custom Cave/Tunnel layer");
+                const auto painted = document.world().tunnelLayers;
+                document.history().undo();
+                require(document.world().tunnelLayers == imported.world.tunnelLayers, "Undo restores the cave paint");
+                document.history().redo();
+                require(document.world().tunnelLayers == painted, "Redo repaints the cave");
+                const auto workspace = directory.filePath("tunnels.wpnative");
+                writeWorkspace(document.project(), workspace);
+                require(readWorkspace(workspace).dimensions.constFind(Overworld)->tunnelLayers == painted, "Native projects keep Custom Cave/Tunnel layers");
+                const auto unchanged = directory.filePath("unchanged.world");
+                writeLegacyCopy(imported.sourceBytes, imported.project(), unchanged);
+                QFile copy(unchanged);
+                require(copy.open(QIODevice::ReadOnly) && copy.readAll() == imported.sourceBytes, "An unedited Java copy keeps its bytes");
+                const auto saved = directory.filePath("painted.world");
+                writeLegacyCopy(imported.sourceBytes, document.project(), saved);
+                require(readLegacyWorld(saved).world.tunnelLayers == painted, "Java copies keep the cave paint");
+                auto edited = document.project();
+                edited.dimensions[Overworld].tunnelLayers[cave].floorLevel = 21;
+                bool refused = false;
+                try { writeLegacyCopy(imported.sourceBytes, edited, directory.filePath("edited.world")); } catch (const std::runtime_error &) { refused = true; }
+                require(refused, "Java copies refuse a changed Custom Cave/Tunnel definition");
+                document.setTunnelLayer(cave, edited.dimensions[Overworld].tunnelLayers[cave]);
+                require(document.world().tunnelLayers.value(cave).floorLevel == 21 && document.world().tunnelLayers.value(cave).java.isEmpty() &&
+                        document.world().hasBitLayer(cave, spot), "Editing a cave keeps its paint and drops the Java form");
+                document.history().undo();
+                require(document.world().tunnelLayers == painted, "Undo restores the cave definition");
+                const auto preset = directory.filePath("cave.layer");
+                writeJavaTunnelLayerPreset(settings, preset);
+                auto [presetId, presetLayer] = readJavaLayerPreset(preset);
+                auto *read = std::get_if<TunnelLayer>(&presetLayer);
+                auto expected = settings;
+                expected.painted.clear();
+                require(presetId == cave && read && *read == expected, "A cave preset reads back unchanged");
+                if (arguments.size() == 6) {
+                    QFile java(QFileInfo(arguments[2]).dir().filePath("tunnel-cave.layer")), written(preset);
+                    require(java.open(QIODevice::ReadOnly) && written.open(QIODevice::ReadOnly) && java.readAll() == written.readAll(),
+                            "The cave preset differs from Java's");
+                }
+                Document fresh;
+                fresh.replace(imported.project());
+                fresh.setTunnelLayer(cave, std::nullopt);
+                fresh.importLayerPresets({{presetId, presetLayer}});
+                require(fresh.world().tunnelLayers.value(cave).java == settings.java, "Importing a cave preset restores the layer");
+            }
             const auto edition = arguments[3] == "112" ? ExportSettings::Edition::Java112 : ExportSettings::Edition::Java12111;
             const ExportSettings options{.mode = ExportSettings::Mode::Survival, .allowCommands = false, .edition = edition,
                 .layout = ExportSettings::Layout::WorldPainter, .subsurface = ExportSettings::Subsurface::Project,

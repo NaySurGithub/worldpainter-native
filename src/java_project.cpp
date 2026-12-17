@@ -30,6 +30,7 @@ constexpr auto UndergroundPocketsClass = "org.pepsoft.worldpainter.layers.pocket
 constexpr auto CombinedLayerClass = "org.pepsoft.worldpainter.layers.CombinedLayer";
 constexpr auto PlantLayerClass = "org.pepsoft.worldpainter.layers.plants.PlantLayer";
 constexpr auto ObjectLayerClass = "org.pepsoft.worldpainter.layers.Bo2Layer";
+constexpr auto TunnelLayerClass = "org.pepsoft.worldpainter.layers.tunnel.TunnelLayer";
 
 const Object &field(const Object &object, const QString &name) {
     if (const auto *value = object.get(name)) { return *value; }
@@ -37,7 +38,7 @@ const Object &field(const Object &object, const QString &name) {
 }
 
 bool isCustomLayer(const Object *layer, QStringView id, bool bitLayer) {
-    if (!layer || !(bitLayer ? layer->is(GroundCoverClass) || layer->is(PlantLayerClass) : layer->is(UndergroundPocketsClass) || layer->is(CombinedLayerClass) || layer->is(ObjectLayerClass))) {
+    if (!layer || !(bitLayer ? layer->is(GroundCoverClass) || layer->is(PlantLayerClass) || layer->is(TunnelLayerClass) : layer->is(UndergroundPocketsClass) || layer->is(CombinedLayerClass) || layer->is(ObjectLayerClass))) {
         return false;
     }
     const auto *identity = layer->get("id");
@@ -1680,7 +1681,7 @@ private:
             if (entry != existingEnums_.end()) { return entry->second; }
         } else if (value->kind == Object::Kind::Instance &&
                    value->descriptor->text.startsWith("org.pepsoft.worldpainter.layers.") &&
-                   !value->is(GroundCoverClass) && !value->is(UndergroundPocketsClass) && !value->is(CombinedLayerClass) && !value->is(PlantLayerClass) &&
+                   !value->is(GroundCoverClass) && !value->is(UndergroundPocketsClass) && !value->is(CombinedLayerClass) && !value->is(PlantLayerClass) && !value->is(TunnelLayerClass) &&
                    value->get("id") && value->get("id")->kind == Object::Kind::String) {
             layerName = value->descriptor->text.section('.', -1);
             const auto entry = existingLayers_.find(layerName);
@@ -1775,6 +1776,13 @@ void writeJavaTerrainPreset(const CustomTerrain &terrain, const QString &path) {
 void writeJavaObjectLayerPreset(const CustomObjectLayer &layer, const QString &path) {
     if (layer.java.isEmpty()) {
         throw std::runtime_error("Only Custom Objects layers read from Java WorldPainter can be exported as .layer presets for now.");
+    }
+    writeJavaFile(layer.java, path);
+}
+
+void writeJavaTunnelLayerPreset(const TunnelLayer &layer, const QString &path) {
+    if (layer.java.isEmpty()) {
+        throw std::runtime_error("Only Custom Cave/Tunnel layers read from Java WorldPainter can be exported as .layer presets for now.");
     }
     writeJavaFile(layer.java, path);
 }

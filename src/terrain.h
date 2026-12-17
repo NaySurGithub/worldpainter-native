@@ -69,7 +69,7 @@ enum class FlattenMode { Both, RaiseOnly, LowerOnly };
 enum class SelectionFilter { Anywhere, Inside, Outside };
 enum class Landscape { Archipelago, Mountains, Hills, Flat };
 struct CustomLayerTarget {
-    enum class Type { GroundCover, UndergroundPockets, Combined, Plants, Objects };
+    enum class Type { GroundCover, UndergroundPockets, Combined, Plants, Objects, Tunnel };
     Type type;
     QString id;
     bool operator==(const CustomLayerTarget &) const = default;
