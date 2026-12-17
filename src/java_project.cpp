@@ -236,6 +236,8 @@ public:
         const auto &title = string(surface->name);
         root.fields["name"] = &title;
         root.fields["spawnPoint"] = &point(surface->spawn);
+        writeOptions(root, project.options);
+        overworldGenerator_ = project.options.generator;
         const auto &dimensionMap = field(*world_, "dimensionsByAnchor");
         Entries dimensions;
         JavaRandom identities(qint64(quint64(surface->seed) ^ javaHash(surface->name)));
@@ -295,6 +297,38 @@ private:
             if (value->descriptor->text.section('.', -1) == name) { return *value; }
         }
         throw std::runtime_error(QStringLiteral("Unsupported Java layer %1.").arg(name).toStdString());
+    }
+
+    WorldOptions::Generator overworldGenerator_ = WorldOptions::Generator::Default;
+
+    // World2's export options. Values equal to the schema's stay shared with it, so default projects keep their bytes.
+    void writeOptions(Object &root, const WorldOptions &options) {
+        static const char *names[]{"SURVIVAL", "CREATIVE", "ADVENTURE", "HARDCORE"};
+        const QString typeName = QString::fromLatin1(names[int(options.gameType)]);
+        if (const auto *type = root.get("gameTypeObj"); type && type->text != typeName) {
+            auto &value = clone(*type);
+            value.text = typeName;
+            value.enumName = &string(typeName);
+            root.fields["gameTypeObj"] = &value;
+        }
+        const auto scalar = [](Object &object, const char *name, qint64 value) {
+            if (object.number(name) != value) { object.scalars[name] = value; }
+        };
+        scalar(root, "difficulty", options.difficulty);
+        scalar(root, "allowCheats", options.allowCheats);
+        scalar(root, "mapFeatures", options.mapFeatures);
+        scalar(root, "createGoodiesChest", options.starterChest);
+        const auto *border = root.get("borderSettings");
+        if (!border) { return; }
+        const auto &b = options.border;
+        const std::pair<const char *, qint64> values[]{{"centreX", b.centreX}, {"centreY", b.centreZ}, {"size", b.size},
+            {"safeZone", b.safeZone}, {"warningBlocks", b.warningBlocks}, {"warningTime", b.warningTime},
+            {"sizeLerpTarget", b.sizeLerpTarget}, {"sizeLerpTime", b.sizeLerpTime},
+            {"damagePerBlock", std::bit_cast<quint32>(b.damagePerBlock)}};
+        if (std::all_of(std::begin(values), std::end(values), [&](const auto &entry) { return border->number(entry.first) == entry.second; })) { return; }
+        auto &copy = clone(*border);
+        for (const auto &[name, value] : values) { copy.scalars[name] = value; }
+        root.fields["borderSettings"] = &copy;
     }
 
     Object &string(QString text) {
@@ -1159,6 +1193,15 @@ private:
                 key.id == End.id ? &type("endGenerator") : dimension_->get("generator");
             auto &value = clone(*generator);
             value.scalars["seed"] = world.seed;
+            if (key == Overworld && overworldGenerator_ != WorldOptions::Generator::Default) {
+                // SeededGenerator.type: the Generator enum constant.
+                if (const auto *kind = value.get("type")) {
+                    auto &constant = clone(*kind);
+                    constant.text = overworldGenerator_ == WorldOptions::Generator::LargeBiomes ? "LARGE_BIOMES" : "AMPLIFIED";
+                    constant.enumName = &string(constant.text);
+                    value.fields["type"] = &constant;
+                }
+            }
             dimension.fields["generator"] = &value;
         } else {
             dimension.fields["generator"] = nullptr;

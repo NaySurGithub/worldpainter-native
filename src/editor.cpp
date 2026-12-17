@@ -1,3 +1,5 @@
+#include <QHBoxLayout>
+#include <QGroupBox>
 #include "editor.h"
 #include "custom_objects_dialog.h"
 #include "tunnel_dialog.h"
@@ -2418,12 +2420,65 @@ void Editor::exportMinecraftArea(std::optional<QRect> selectedTiles) {
     edition->addItems({"Java Edition 1.21.11", "Java Edition 26.1", "Java Edition 1.20.5–1.21.10", "Java Edition 1.19–1.20.4",
                        "Java Edition 1.18", "Java Edition 1.17", "Java Edition 1.15–1.16",
                        "Java Edition 1.2–1.12", "McRegion (through Minecraft 1.1)"});
+    const auto stored = document_.options();
     auto *mode = new QComboBox(&dialog);
-    mode->addItems({"Survival", "Creative", "Adventure"});
-    mode->setCurrentIndex(1);
+    mode->addItems({"Survival", "Creative", "Adventure", "Hardcore"});
+    mode->setCurrentIndex(int(stored.gameType));
+    auto *difficulty = new QComboBox(&dialog);
+    difficulty->addItems({"Peaceful", "Easy", "Normal", "Hard"});
+    difficulty->setCurrentIndex(stored.difficulty);
     auto *commands = new QCheckBox("Enable commands", &dialog);
+    auto *generator = new QComboBox(&dialog);
+    generator->addItems({"Default", "Large Biomes", "Amplified"});
+    generator->setCurrentIndex(int(stored.generator));
+    generator->setToolTip("How Minecraft generates the land beyond the painted area");
     auto *structures = new QCheckBox("Generate structures beyond painted chunks", &dialog);
+    structures->setChecked(stored.mapFeatures);
     auto *starter = new QCheckBox("Place a starter chest near spawn", &dialog);
+    starter->setChecked(stored.starterChest);
+    // The world border, like WorldPainter's export dialog.
+    const auto spin = [&](int minimum, int maximum, int value, const QString &suffix = {}) {
+        auto *box = new QSpinBox(&dialog);
+        box->setRange(minimum, maximum);
+        box->setValue(value);
+        box->setSuffix(suffix);
+        return box;
+    };
+    auto *borderX = spin(-30000000, 30000000, stored.border.centreX);
+    auto *borderZ = spin(-30000000, 30000000, stored.border.centreZ);
+    auto *borderSize = spin(1, 60000000, stored.border.size, " blocks");
+    auto *safeZone = spin(0, 60000000, stored.border.safeZone, " blocks");
+    auto *warningBlocks = spin(0, 60000000, stored.border.warningBlocks, " blocks");
+    auto *warningTime = spin(0, 3600, stored.border.warningTime, " s");
+    auto *lerpTarget = spin(1, 60000000, stored.border.sizeLerpTarget, " blocks");
+    auto *lerpTime = spin(0, std::numeric_limits<int>::max(), stored.border.sizeLerpTime, " ms");
+    auto *damage = new QDoubleSpinBox(&dialog);
+    damage->setRange(0, 1000);
+    damage->setDecimals(2);
+    damage->setSingleStep(0.1);
+    damage->setValue(stored.border.damagePerBlock);
+    auto *borderBox = new QGroupBox("World border", &dialog);
+    borderBox->setCheckable(true);
+    borderBox->setChecked(stored.border != WorldBorderSettings{});
+    auto *borderLayout = new QFormLayout(borderBox);
+    auto *centre = new QHBoxLayout;
+    centre->addWidget(borderX);
+    centre->addWidget(borderZ);
+    borderLayout->addRow("Centre X, Z", centre);
+    borderLayout->addRow("Size", borderSize);
+    borderLayout->addRow("Safe zone", safeZone);
+    borderLayout->addRow("Warning distance", warningBlocks);
+    borderLayout->addRow("Warning time", warningTime);
+    borderLayout->addRow("Shrink to", lerpTarget);
+    borderLayout->addRow("Shrink over", lerpTime);
+    borderLayout->addRow("Damage per block", damage);
+    const auto hardcoreRules = [=](int index) {
+        const bool hardcore = index == 3;
+        difficulty->setEnabled(!hardcore);
+        commands->setEnabled(!hardcore);
+    };
+    connect(mode, &QComboBox::currentIndexChanged, &dialog, hardcoreRules);
+    hardcoreRules(mode->currentIndex());
     auto *resources = new QCheckBox("Generate underground resources", &dialog);
     auto *caverns = new QCheckBox("Carve Caverns, Chasms and Caves", &dialog);
     caverns->setChecked(true);
@@ -2439,10 +2494,12 @@ void Editor::exportMinecraftArea(std::optional<QRect> selectedTiles) {
         compatible->setEnabled(version < int(ExportSettings::Edition::Java1205));
         fluids->setEnabled(version < int(ExportSettings::Edition::Java117));
     });
-    commands->setChecked(true);
+    commands->setChecked(stored.allowCheats);
     layout->addRow("New folder name", title);
     layout->addRow("Minecraft version", edition);
     layout->addRow("Game mode", mode);
+    layout->addRow("Difficulty", difficulty);
+    layout->addRow("Minecraft generator", generator);
     layout->addRow(commands);
     layout->addRow(structures);
     layout->addRow(starter);
@@ -2453,10 +2510,23 @@ void Editor::exportMinecraftArea(std::optional<QRect> selectedTiles) {
     layout->addRow(fluids);
     layout->addRow("Subsurface", subsurface);
     layout->addRow(compatible);
+    layout->addRow(borderBox);
     if (!accept(dialog, layout, "Export world")) { return; }
     const auto path = QDir(folder).filePath(safeFolderName(title->text()));
-    const ExportSettings options{.mode = ExportSettings::Mode(mode->currentIndex()), .structures = structures->isChecked(),
-                                 .allowCommands = commands->isChecked(), .edition = ExportSettings::Edition(edition->currentIndex()),
+    // Like WorldPainter, the project remembers the choices for its next export and saves them.
+    WorldOptions chosen{.gameType = WorldOptions::GameType(mode->currentIndex()), .difficulty = difficulty->currentIndex(),
+                        .allowCheats = commands->isChecked(), .mapFeatures = structures->isChecked(), .starterChest = starter->isChecked(),
+                        .generator = WorldOptions::Generator(generator->currentIndex())};
+    if (borderBox->isChecked()) {
+        chosen.border = {borderX->value(), borderZ->value(), borderSize->value(), safeZone->value(), warningBlocks->value(),
+                         warningTime->value(), lerpTarget->value(), lerpTime->value(), float(damage->value())};
+    }
+    document_.setOptions(chosen);
+    auto base = exportSettingsFor(chosen);
+    const ExportSettings options{.mode = base.mode, .hardcore = base.hardcore, .difficulty = base.difficulty, .border = base.border,
+                                 .generator = base.generator,
+                                 .structures = structures->isChecked(),
+                                 .allowCommands = base.allowCommands, .edition = ExportSettings::Edition(edition->currentIndex()),
                                  .layout = (compatible->isEnabled() && compatible->isChecked()) ? ExportSettings::Layout::WorldPainter
                                                                    : ExportSettings::Layout::ModernAnvil,
                                  .subsurface = ExportSettings::Subsurface(subsurface->currentIndex()),

@@ -501,12 +501,19 @@ private:
                 if (material < 0) { throw std::invalid_argument("Choose a supported subsurface material setting."); }
                 subsurface = ExportSettings::Subsurface(material);
             }
-            exportAnvil(document_.project(), exportTarget_, {.edition = ExportSettings::Edition(edition),
-                .layout = compatible ? ExportSettings::Layout::WorldPainter : ExportSettings::Layout::ModernAnvil,
-                .subsurface = subsurface,
-                .includeResources = boolean(arguments, "resources"), .includeCaverns = boolean(arguments, "caves"),
-                .includeCaveDecorations = boolean(arguments, "caveDecorations", true),
-                .includeLighting = boolean(arguments, "lighting"), .calculateLeafDistances = true, .scheduleFluids = boolean(arguments, "fluidTicks")});
+            // The project's game type, difficulty, commands, structures and world border, as WorldPainter exports them.
+            auto settings = exportSettingsFor(document_.options());
+            settings.edition = ExportSettings::Edition(edition);
+            settings.layout = compatible ? ExportSettings::Layout::WorldPainter : ExportSettings::Layout::ModernAnvil;
+            settings.subsurface = subsurface;
+            settings.starterChest = false;
+            settings.includeResources = boolean(arguments, "resources");
+            settings.includeCaverns = boolean(arguments, "caves");
+            settings.includeCaveDecorations = boolean(arguments, "caveDecorations", true);
+            settings.includeLighting = boolean(arguments, "lighting");
+            settings.calculateLeafDistances = true;
+            settings.scheduleFluids = boolean(arguments, "fluidTicks");
+            exportAnvil(document_.project(), exportTarget_, settings);
             return {{"path", exportTarget_}};
         }
         throw std::invalid_argument("Unknown or unavailable tool.");

@@ -680,6 +680,16 @@ public final class ProjectReference {
             case "authored-underground-pockets" -> authorUndergroundPockets(args[1], args[2]);
             case "paint-combined-layers" -> paintCombinedLayers(args[1], args[2]);
             case "check-combined-layer-paint" -> checkCombinedLayerPaint(args[1], args[2]);
+            case "world-options" -> {
+                // Print a project's export options the way the native checks compare them.
+                final var world = load(args[1]);
+                final var border = world.getBorderSettings();
+                System.out.println(world.getGameType() + " " + world.getDifficulty() + " " + world.isAllowCheats() + " " + world.isMapFeatures() + " "
+                        + world.isCreateGoodiesChest() + " " + border.getCentreX() + " " + border.getCentreY() + " " + border.getSize() + " "
+                        + border.getSafeZone() + " " + border.getWarningBlocks() + " " + border.getWarningTime() + " " + border.getSizeLerpTarget() + " "
+                        + border.getSizeLerpTime() + " " + border.getDamagePerBlock() + " "
+                        + world.getDimension(Dimension.Anchor.NORMAL_DETAIL).getGenerator().getType());
+            }
             case "layer-preset" -> {
                 final var surface = load(args[1]).getDimension(Dimension.Anchor.NORMAL_DETAIL);
                 final var layer = surface.getCustomLayers().stream().filter(entry -> entry.getId().equals(args[2])).findFirst().orElseThrow();

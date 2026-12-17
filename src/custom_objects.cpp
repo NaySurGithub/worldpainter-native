@@ -1,3 +1,8 @@
+#include <QDir>
+#include "java_random.h"
+#include <QRandomGenerator>
+#include <QDateTime>
+#include <mutex>
 #include "custom_objects.h"
 
 #include "custom_terrain.h"
@@ -588,10 +593,33 @@ std::optional<CustomObject> readBo3Object(const Object &value) {
         const auto *spec = blocks->children[i];
         if (!key || !spec) { continue; }
         const auto *stored = spec->get("material");
-        if (!stored) { return std::nullopt; }
+        const auto *random = spec->get("randomBlocks");
+        if (!stored && !random) { return std::nullopt; }
         const auto at = point(*key);
         const int x = at.x + offset.x, y = at.y + offset.y, z = at.z + offset.z;
         if (x < 0 || y < 0 || z < 0 || x >= object.size.x || y >= object.size.y || z >= object.size.z) { return std::nullopt; }
+        if (!stored) {
+            // Bo3BlockSpec.RandomBlock alternatives; all of their tile entities are placed whichever block is picked.
+            QVector<CustomObject::RandomChoice> choices;
+            for (const auto *alternative : random->children) {
+                const auto *material = alternative ? alternative->get("material") : nullptr;
+                if (!material) { return std::nullopt; }
+                setBlock(object, palette, x, y, z, readJavaMaterial(*material));
+                choices.append({object.blockAt(x, y, z), int(alternative->number("chance"))});
+                if (const auto *entity = alternative->get("tileEntity")) {
+                    if (auto tag = jnbt(entity->get("tag")); tag && tag->type == nbt::Type::Compound) {
+                        for (const auto &[field, number] : std::initializer_list<std::pair<const char *, int>>{{"x", x}, {"y", z}, {"z", y}}) {
+                            tag->fields[field] = nbt::integer(number);
+                        }
+                        object.blockEntities.append(nbt::write(*tag));
+                    }
+                }
+            }
+            if (choices.isEmpty()) { return std::nullopt; }
+            object.blocks[(qsizetype(x) * object.size.y + y) * object.size.z + z] = CustomObject::RandomBlock + qint32(object.randomBlocks.size());
+            object.randomBlocks.append(choices);
+            continue;
+        }
         setBlock(object, palette, x, y, z, readJavaMaterial(*stored));
         if (const auto *entity = spec->get("tileEntity")) {
             if (auto tag = jnbt(entity->get("tag")); tag && tag->type == nbt::Type::Compound) {
@@ -702,11 +730,34 @@ TerrainMaterial mirrorMaterial(const TerrainMaterial &material, int axis, bool n
     return result;
 }
 
+namespace {
+std::mutex bo3RandomLock;
+JavaRandom &bo3Random() {
+    static JavaRandom random(QDateTime::currentMSecsSinceEpoch() ^ qint64(QRandomGenerator::global()->generate64()));
+    return random;
+}
+} // namespace
+
+void seedBo3Random(qint64 seed) {
+    std::lock_guard lock(bo3RandomLock);
+    bo3Random() = JavaRandom(seed);
+}
+
+qint32 PlacedObject::material(qint32 value) const {
+    if (value < CustomObject::RandomBlock) { return value; }
+    const auto &choices = randomBlocks[value - CustomObject::RandomBlock];
+    std::lock_guard lock(bo3RandomLock);
+    for (const auto &choice : choices) {
+        if (choice.chance >= 100 || bo3Random().nextInt(100) < choice.chance) { return choice.palette; }
+    }
+    return choices.back().palette;
+}
+
 PlacedObject placeObject(const CustomObject &object) {
-    PlacedObject placed{object.size, object.attributes, object.blocks, object.palette, {}};
+    PlacedObject placed{object.size, object.attributes, object.blocks, object.palette, {}, object.randomBlocks};
     if (object.ignoreAir) {
         for (auto &block : placed.blocks) {
-            if (block >= 0 && isPlainAir(object.palette[block])) { block = -1; }
+            if (block >= 0 && block < CustomObject::RandomBlock && isPlainAir(object.palette[block])) { block = -1; }
         }
     }
     for (const auto &entity : object.blockEntities) { placed.blockEntities.push_back(nbt::read(entity)); }
@@ -740,7 +791,7 @@ PlacedObject transformObject(const PlacedObject &object, int mirror, int rotateS
     };
     if (mirror) {
         const bool yAxis = mirror == 2;
-        PlacedObject next{current.size, current.attributes, QVector<qint32>(current.blocks.size()), current.palette, current.blockEntities};
+        PlacedObject next{current.size, current.attributes, QVector<qint32>(current.blocks.size()), current.palette, current.blockEntities, current.randomBlocks};
         const auto dims = current.size;
         for (auto &entity : next.blockEntities) {
             cloneOrder(entity);
@@ -771,7 +822,7 @@ PlacedObject transformObject(const PlacedObject &object, int mirror, int rotateS
             case 2: offset = {-(orig.x - (-offset.x) - 1), -(orig.y - (-offset.y) - 1), offset.z}; break;
             case 3: offset = {offset.y, -(orig.x - (-offset.x) - 1), offset.z}; break;
         }
-        PlacedObject next{dims, current.attributes, QVector<qint32>(current.blocks.size()), current.palette, current.blockEntities};
+        PlacedObject next{dims, current.attributes, QVector<qint32>(current.blocks.size()), current.palette, current.blockEntities, current.randomBlocks};
         setOffset(next.attributes, offset);
         for (auto &entity : next.blockEntities) {
             cloneOrder(entity);
@@ -1021,7 +1072,9 @@ bool validCustomObjectLayer(const CustomObjectLayer &layer) {
             return false;
         }
         for (const auto block : object.blocks) {
-            if (block < -1 || block >= object.palette.size()) { return false; }
+            if (block >= CustomObject::RandomBlock) {
+                if (block - CustomObject::RandomBlock >= object.randomBlocks.size()) { return false; }
+            } else if (block < -1 || block >= object.palette.size()) { return false; }
         }
     }
     return true;
@@ -1111,9 +1164,9 @@ bool isRoom(ExportContext &context, const PlacedObject &object, int x, int y, in
             const int worldX = x + dx + offset.x, worldY = y + dy + offset.y;
             const int terrainHeight = context.terrainHeight(worldX, worldY);
             for (int dz = 0; dz < dims.z; ++dz) {
-                const auto index = object.blockAt(dx, dy, dz);
-                if (index < 0) { continue; }
-                const auto &block = describe(index);
+                const auto value = object.blockAt(dx, dy, dz);
+                if (value < 0) { continue; }
+                const auto &block = describe(object.material(value));
                 if (block.info.veryInsubstantial) { continue; }
                 const int worldZ = z + dz + offset.z;
                 if (worldZ < minZ || worldZ >= maxHeight) { return false; }
@@ -1166,7 +1219,7 @@ void render(ExportContext &context, const PlacedObject &object, int x, int y, in
             if (material == *attributes.replaceWithAir) { material = resolveTerrainMaterial("minecraft:air", {}); }
         }
     }
-    shape.material = [&object, &finals](int dx, int dy, int dz) { return finals[object.blockAt(dx, dy, dz)]; };
+    shape.material = [&object, &finals](int dx, int dy, int dz) { return finals[object.material(object.blockAt(dx, dy, dz))]; };
     shape.undergroundMode = attributes.undergroundMode == CustomObjectAttributes::CollideAll ? ObjectShape::Collision::All
                           : attributes.undergroundMode == CustomObjectAttributes::CollideSolid ? ObjectShape::Collision::Solid
                           : ObjectShape::Collision::None;
@@ -1453,7 +1506,8 @@ TerrainMaterial readMaterial(QDataStream &stream) {
     return material;
 }
 
-constexpr quint32 ObjectStorageVersion = 1;
+// 2 adds bo3 RandomBlock alternatives.
+constexpr quint32 ObjectStorageVersion = 2;
 
 } // namespace
 
@@ -1490,6 +1544,11 @@ QByteArray encodeObjectLayers(const QMap<QString, CustomObjectLayer> &layers) {
             stream << quint32(object.deserializedNames.size());
             for (const bool flag : object.deserializedNames) { stream << quint8(flag); }
             stream << object.java << object.source;
+            stream << quint32(object.randomBlocks.size());
+            for (const auto &choices : object.randomBlocks) {
+                stream << quint32(choices.size());
+                for (const auto &choice : choices) { stream << qint32(choice.palette) << qint32(choice.chance); }
+            }
         }
     }
     return bytes;
@@ -1500,7 +1559,7 @@ QMap<QString, CustomObjectLayer> decodeObjectLayers(const QByteArray &bytes, qsi
     stream.setVersion(QDataStream::Qt_6_5);
     quint32 version, count;
     stream >> version >> count;
-    if (stream.status() != QDataStream::Ok || version != ObjectStorageVersion || count > 1024) { throw std::runtime_error("Invalid Custom Objects layers."); }
+    if (stream.status() != QDataStream::Ok || (version < 1 || version > ObjectStorageVersion) || count > 1024) { throw std::runtime_error("Invalid Custom Objects layers."); }
     QMap<QString, CustomObjectLayer> layers;
     for (quint32 i = 0; i < count; ++i) {
         CustomObjectLayer layer;
@@ -1564,6 +1623,29 @@ QMap<QString, CustomObjectLayer> decodeObjectLayers(const QByteArray &bytes, qsi
             if (stream.status() != QDataStream::Ok || names > paletteSize) { throw std::runtime_error("Invalid custom object palette."); }
             for (quint32 k = 0; k < names; ++k) { quint8 flag; stream >> flag; object.deserializedNames.append(flag != 0); }
             stream >> object.java >> object.source;
+            if (version >= 2) {
+                quint32 randoms;
+                stream >> randoms;
+                if (stream.status() != QDataStream::Ok || randoms > quint32(object.blocks.size())) { throw std::runtime_error("Invalid custom object random blocks."); }
+                for (quint32 k = 0; k < randoms; ++k) {
+                    quint32 count;
+                    stream >> count;
+                    if (stream.status() != QDataStream::Ok || count == 0 || count > 4096) { throw std::runtime_error("Invalid custom object random blocks."); }
+                    QVector<CustomObject::RandomChoice> choices;
+                    for (quint32 c = 0; c < count; ++c) {
+                        qint32 index, chance;
+                        stream >> index >> chance;
+                        if (index < 0 || quint32(index) >= paletteSize) { throw std::runtime_error("Invalid custom object random blocks."); }
+                        choices.append({index, chance});
+                    }
+                    object.randomBlocks.append(choices);
+                }
+            }
+            for (const auto block : object.blocks) {
+                if (block >= CustomObject::RandomBlock && block - CustomObject::RandomBlock >= object.randomBlocks.size()) {
+                    throw std::runtime_error("Invalid custom object random blocks.");
+                }
+            }
             layer.objects.append(std::move(object));
         }
         if (stream.status() != QDataStream::Ok || !validCustomObjectLayer(layer)) { throw std::runtime_error("Invalid Custom Objects layer."); }
@@ -1625,15 +1707,17 @@ bool guessConnectBlocks(const CustomObject &object) {
     for (int x = 0; x < object.size.x; ++x) {
         for (int y = 0; y < object.size.y; ++y) {
             for (int z = 0; z < object.size.z; ++z) {
-                const auto index = object.blockAt(x, y, z);
-                if (index < 0 || !connecting(object.palette[index])) { continue; }
+                const auto value = object.blockAt(x, y, z);
+                if (value < 0) { continue; }
+                const auto index = object.firstChoice(value);
+                if (!connecting(object.palette[index])) { continue; }
                 const auto &p = object.palette[index].properties;
                 for (const char *side : {"west", "north", "east", "south"}) { if (p.value(side) == u"true") { return false; } }
                 const auto block = describeBlock(object.palette[index]);
                 const auto neighbour = [&](int nx, int ny) {
                     if (nx < 0 || ny < 0 || nx >= object.size.x || ny >= object.size.y) { return false; }
                     const auto other = object.blockAt(nx, ny, z);
-                    return other >= 0 && wouldConnect(block, describeBlock(object.palette[other]), {});
+                    return other >= 0 && wouldConnect(block, describeBlock(object.palette[object.firstChoice(other)]), {});
                 };
                 if (neighbour(x - 1, y) || neighbour(x, y - 1) || neighbour(x + 1, y) || neighbour(x, y + 1)) { result = true; }
             }
@@ -1841,7 +1925,7 @@ CustomObject loadStructure(const QString &name, const QByteArray &bytes) {
     return object;
 }
 
-CustomObject loadBo3(const QString &name, const QByteArray &bytes) {
+CustomObject loadBo3(const QString &name, const QByteArray &bytes, const QString &directory) {
     static const QHash<QString, int> names = [] {
         static constexpr std::pair<const char *, int> entries[]{
 #include "data/bo3_materials.inc"
@@ -1863,7 +1947,22 @@ CustomObject loadBo3(const QString &name, const QByteArray &bytes) {
         }
         return legacyTerrainMaterial(id, data);
     };
-    struct Entry { int x, y, z; TerrainMaterial material; };
+    // Bo3Object.loadTileEntity: a gzipped NBT file next to the bo3 file; a root holding only one compound holds the data.
+    const auto tileEntity = [&](const QString &file) {
+        if (directory.isEmpty()) { throw std::runtime_error("This bo3 object needs its NBT files; load it from its folder."); }
+        QFile input(QDir(directory).filePath(file.trimmed()));
+        if (!input.open(QIODevice::ReadOnly)) {
+            throw std::runtime_error(QStringLiteral("Could not read the bo3 NBT file %1.").arg(file.trimmed()).toStdString());
+        }
+        auto tag = readNbtFile(input.readAll());
+        if (tag.fields.size() == 1 && tag.fields.begin()->second.type == nbt::Type::Compound) {
+            nbt::Tag inner = tag.fields.begin()->second;
+            return inner;
+        }
+        return tag;
+    };
+    struct Choice { TerrainMaterial material; std::optional<nbt::Tag> entity; int chance; };
+    struct Entry { int x, y, z; std::vector<Choice> choices; bool random; };
     std::vector<Entry> entries;
     QMap<QString, QString> properties;
     int lowX = INT_MAX, highX = INT_MIN, lowY = INT_MAX, highY = INT_MIN, lowZ = INT_MAX, highZ = INT_MIN;
@@ -1874,14 +1973,37 @@ CustomObject loadBo3(const QString &name, const QByteArray &bytes) {
         const bool block = line.startsWith("Block");
         const bool random = line.startsWith("RandomBlock");
         if (block || random) {
-            const auto args = line.mid(line.indexOf('(') + 1, line.lastIndexOf(')') - line.indexOf('(') - 1).split(',');
+            auto args = line.mid(line.indexOf('(') + 1, line.lastIndexOf(')') - line.indexOf('(') - 1).split(',');
             if (args.size() < 4) { throw std::runtime_error("The bo3 file has an invalid block line."); }
             const int x = args[0].trimmed().toInt(), z = args[1].trimmed().toInt(), y = args[2].trimmed().toInt();
             lowX = std::min(lowX, x); highX = std::max(highX, x);
             lowY = std::min(lowY, y); highY = std::max(highY, y);
             lowZ = std::min(lowZ, z); highZ = std::max(highZ, z);
-            // RandomBlock picks a block at random each time WorldPainter reads it; the first choice stands in for it.
-            entries.push_back({x, y, z, material(args[3])});
+            Entry entry{x, y, z, {}, random};
+            if (block) {
+                Choice choice{material(args[3]), std::nullopt, 100};
+                if (args.size() > 4) { choice.entity = tileEntity(args[4]); }
+                entry.choices.push_back(std::move(choice));
+            } else {
+                qsizetype i = 3;
+                do {
+                    if (i + 1 >= args.size()) { throw std::runtime_error("The bo3 file has an invalid RandomBlock line."); }
+                    Choice choice{material(args[i++]), std::nullopt, 0};
+                    bool numeric = false;
+                    const int chance = args[i].trimmed().toInt(&numeric);
+                    if (numeric) { choice.chance = chance; ++i; }
+                    else {
+                        choice.entity = tileEntity(args[i++]);
+                        if (i >= args.size()) { throw std::runtime_error("The bo3 file has an invalid RandomBlock line."); }
+                        choice.chance = args[i++].trimmed().toInt();
+                    }
+                    entry.choices.push_back(std::move(choice));
+                } while (i < args.size());
+            }
+            // Later lines for the same block replace earlier ones, as in WorldPainter's block map.
+            entries.erase(std::remove_if(entries.begin(), entries.end(), [&](const Entry &e) { return e.x == x && e.y == y && e.z == z; }),
+                          entries.end());
+            entries.push_back(std::move(entry));
         } else if (line.startsWith("BlockCheck") || line.startsWith("LightCheck") || line.startsWith("Branch") || line.startsWith("WeightedBranch")) {
             continue;
         } else if (const auto colon = line.indexOf(':'); colon >= 0) {
@@ -1894,7 +2016,29 @@ CustomObject loadBo3(const QString &name, const QByteArray &bytes) {
     object.name = name;
     allocate(object, {highX - lowX + 1, highY - lowY + 1, highZ - lowZ + 1});
     std::map<QString, int> palette;
-    for (const auto &entry : entries) { setBlock(object, palette, entry.x - lowX, entry.y - lowY, entry.z - lowZ, entry.material); }
+    for (const auto &entry : entries) {
+        const int x = entry.x - lowX, y = entry.y - lowY, z = entry.z - lowZ;
+        for (const auto &choice : entry.choices) {
+            setBlock(object, palette, x, y, z, choice.material);
+            if (choice.entity) {
+                auto tag = *choice.entity;
+                setIntKey(tag, "x", x);
+                setIntKey(tag, "y", z);
+                setIntKey(tag, "z", y);
+                object.blockEntities.append(nbt::write(tag));
+            }
+        }
+        if (entry.random) {
+            QVector<CustomObject::RandomChoice> choices;
+            std::map<QString, int> lookup = palette;
+            for (const auto &choice : entry.choices) {
+                setBlock(object, lookup, x, y, z, choice.material);
+                choices.append({object.blockAt(x, y, z), choice.chance});
+            }
+            object.blocks[(qsizetype(x) * object.size.y + y) * object.size.z + z] = CustomObject::RandomBlock + qint32(object.randomBlocks.size());
+            object.randomBlocks.append(choices);
+        }
+    }
     if (lowX || lowY || lowZ) { object.attributes.offset = ObjectVector{lowX, lowY, lowZ}; }
     if (properties.value("RotateRandomly").compare("true", Qt::CaseInsensitive) != 0) { object.attributes.randomRotation = false; }
     object.attributes.connectBlocks = guessConnectBlocks(object);
@@ -1963,11 +2107,11 @@ CustomObject loadBo2(const QString &name, const QByteArray &bytes) {
 
 } // namespace
 
-CustomObject loadCustomObject(const QString &name, const QString &suffix, const QByteArray &bytes) {
+CustomObject loadCustomObject(const QString &name, const QString &suffix, const QByteArray &bytes, const QString &directory) {
     const auto kind = suffix.toLower();
     CustomObject object;
     if (kind == u"bo2") { object = loadBo2(name, bytes); }
-    else if (kind == u"bo3") { object = loadBo3(name, bytes); }
+    else if (kind == u"bo3") { object = loadBo3(name, bytes, directory); }
     else if (kind == u"schematic") { object = loadSchematic(name, bytes); }
     else if (kind == u"schem") { object = loadSchem(name, bytes); }
     else if (kind == u"nbt") { object = loadStructure(name, bytes); }
@@ -1982,7 +2126,7 @@ CustomObject loadCustomObject(const QString &path) {
     QFile file(path);
     if (!file.open(QIODevice::ReadOnly)) { throw std::runtime_error(QStringLiteral("Could not read %1.").arg(path).toStdString()); }
     const QFileInfo info(path);
-    auto object = loadCustomObject(info.completeBaseName(), info.suffix(), file.readAll());
+    auto object = loadCustomObject(info.completeBaseName(), info.suffix(), file.readAll(), info.absolutePath());
     object.attributes.file = info.absoluteFilePath();
     return object;
 }

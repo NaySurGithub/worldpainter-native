@@ -1,0 +1,18 @@
+# An altar with random wool, a random chest and a cobblestone base
+Author: WorldPainter Native tests
+RotateRandomly: false
+Block(-1,0,-1,COBBLESTONE)
+Block(0,0,-1,COBBLESTONE)
+Block(1,0,-1,COBBLESTONE)
+Block(-1,0,0,COBBLESTONE)
+Block(0,0,0,COBBLESTONE)
+Block(1,0,0,COBBLESTONE)
+Block(-1,0,1,COBBLESTONE)
+Block(0,0,1,COBBLESTONE)
+Block(1,0,1,COBBLESTONE)
+RandomBlock(-1,1,-1,WOOL:14,40,WOOL:11,40,WOOL:4,100)
+RandomBlock(1,1,-1,WOOL:14,30,WOOL:5,30)
+RandomBlock(-1,1,1,GLOWSTONE,50,SANDSTONE,100)
+RandomBlock(1,1,1,STONE,25,GRAVEL,25,DIRT,25)
+RandomBlock(0,1,0,CHEST:2,loot.nbt,50,AIR,100)
+RandomBlock(0,2,0,TORCH:5,70)

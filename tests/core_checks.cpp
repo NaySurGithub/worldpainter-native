@@ -944,6 +944,63 @@ int main(int argc, char **argv) {
             std::cout << digest.constData() << '\n';
             return 0;
         }
+        if (arguments.size() == 5 && arguments[1] == "--world-options") {
+            // --world-options <project.world> <edited copy.world> <new project.world>: export options survive Java copies,
+            // new Java projects and native workspaces. Prints the options so Java can confirm it reads the same.
+            const auto print = [](const WorldOptions &o) {
+                static const char *names[]{"SURVIVAL", "CREATIVE", "ADVENTURE", "HARDCORE"};
+                const auto &b = o.border;
+                std::cout << names[int(o.gameType)] << ' ' << o.difficulty << ' ' << (o.allowCheats ? "true" : "false") << ' '
+                          << (o.mapFeatures ? "true" : "false") << ' ' << (o.starterChest ? "true" : "false") << ' ' << b.centreX << ' ' << b.centreZ
+                          << ' ' << b.size << ' ' << b.safeZone << ' ' << b.warningBlocks << ' ' << b.warningTime << ' ' << b.sizeLerpTarget << ' '
+                          << b.sizeLerpTime << ' ' << b.damagePerBlock << ' ' << (const char *[]){"DEFAULT", "LARGE_BIOMES", "AMPLIFIED"}[int(o.generator)] << '\n';
+            };
+            const auto imported = readLegacyWorld(arguments[2]);
+            require(imported.options.gameType == WorldOptions::GameType::Adventure && imported.options.difficulty == 1 &&
+                    imported.options.allowCheats && !imported.options.mapFeatures && imported.options.border.size == 2000 &&
+                    imported.options.border.damagePerBlock == 0.5f, "The Java project's export options are read");
+            auto project = imported.project();
+            WorldOptions edited{.gameType = WorldOptions::GameType::Hardcore, .difficulty = 3, .allowCheats = false, .mapFeatures = true,
+                                .starterChest = true, .border = {-300, 400, 1234, 3, 11, 25, 600, 9000, 1.25f},
+                                .generator = WorldOptions::Generator::LargeBiomes};
+            project.options = edited;
+            writeLegacyCopy(imported.sourceBytes, project, arguments[3]);
+            require(readLegacyWorld(arguments[3]).options == edited, "An edited Java copy keeps the export options");
+            Document document;
+            document.replace(flatJavaProject());
+            WorldOptions fresh{.gameType = WorldOptions::GameType::Creative, .difficulty = 0, .allowCheats = true, .mapFeatures = false,
+                               .starterChest = false, .border = {10, -20, 500, 6, 7, 8, 9, 10, 0.75f},
+                               .generator = WorldOptions::Generator::Amplified};
+            document.setOptions(fresh);
+            writeJavaProject(document.project(), arguments[4], 1700000000000LL);
+            require(readLegacyWorld(arguments[4]).options == fresh, "A new Java project keeps the export options");
+            QTemporaryDir directory;
+            const auto workspace = directory.filePath("options.wpnative");
+            writeWorkspace(document.project(), workspace);
+            require(readWorkspace(workspace).options == fresh, "A native workspace keeps the export options");
+            print(edited);
+            print(fresh);
+            return 0;
+        }
+        if (arguments.size() == 6 && arguments[1] == "--export-level") {
+            // --export-level <project.world> <12111|117|115|112|region> <output> <Java level.dat>: the project's World2
+            // export options (game type, difficulty, commands, structures, world border) give Java's level.dat.
+            const auto imported = readLegacyWorld(arguments[2]);
+            auto options = exportSettingsFor(imported.options);
+            options.edition = arguments[3] == "112" ? ExportSettings::Edition::Java112 : arguments[3] == "115" ? ExportSettings::Edition::Java115
+                            : arguments[3] == "117" ? ExportSettings::Edition::Java117 : arguments[3] == "region" ? ExportSettings::Edition::McRegion
+                            : ExportSettings::Edition::Java12111;
+            options.layout = ExportSettings::Layout::WorldPainter;
+            options.subsurface = ExportSettings::Subsurface::Project;
+            options.clockMillis = 1700000000000LL;
+            QDir(arguments[4]).removeRecursively();
+            exportAnvil(imported.project(), arguments[4], options);
+            QFile level(QDir(arguments[4]).filePath("level.dat")), expected(arguments[5]);
+            require(level.open(QIODevice::ReadOnly) && expected.open(QIODevice::ReadOnly), "Both saves have a level.dat");
+            require(nbt::unzip(level.readAll(), 1 << 24) == nbt::unzip(expected.readAll(), 1 << 24), "level.dat differs from the Java reference");
+            std::cout << "level.dat matches\n";
+            return 0;
+        }
         if ((arguments.size() == 5 || arguments.size() == 6) && arguments[1] == "--export-region") {
             // --export-region <project.world> <12111|117|115|112> <output> [Java region or SHA-256 digest]
             const auto imported = readLegacyWorld(arguments[2]);

@@ -304,6 +304,16 @@ struct CustomObjectAttributes {
 
 struct CustomObject {
     enum class Kind : quint8 { Bo2, Bo3, Schematic, Schem, Structure };
+    // A bo3 RandomBlock alternative: a palette index and its chance in percent.
+    struct RandomChoice {
+        qint32 palette;
+        int chance;
+        bool operator==(const RandomChoice &) const = default;
+    };
+    // Block values from RandomBlock up select randomBlocks[value - RandomBlock]: WorldPainter picks one alternative
+    // each time it reads the block.
+    static constexpr qint32 RandomBlock = 1 << 28;
+    QVector<QVector<RandomChoice>> randomBlocks;
     Kind kind = Kind::Bo2;
     QString name;
     ObjectVector size;
@@ -325,6 +335,8 @@ struct CustomObject {
     QByteArray source;
     ObjectVector offset() const { return attributes.offset.value_or(ObjectVector{}); }
     qint32 blockAt(int x, int y, int z) const { return blocks[(qsizetype(x) * size.y + y) * size.z + z]; }
+    // The palette index of a block value without drawing: a random block's first alternative.
+    qint32 firstChoice(qint32 value) const { return value >= RandomBlock ? randomBlocks[value - RandomBlock].front().palette : value; }
     bool operator==(const CustomObject &) const = default;
 };
 
@@ -643,9 +655,34 @@ inline constexpr DimensionKey Overworld{};
 inline constexpr DimensionKey Nether{.id = 1};
 inline constexpr DimensionKey End{.id = 2};
 
+// World2.BorderSettings: the Minecraft world border written to level.dat.
+struct WorldBorderSettings {
+    int centreX = 0, centreZ = 0, size = 60000000, safeZone = 5, warningBlocks = 5, warningTime = 15;
+    int sizeLerpTarget = 60000000, sizeLerpTime = 0;
+    float damagePerBlock = 0.2f;
+    bool operator==(const WorldBorderSettings &) const = default;
+};
+
+// The World2 settings WorldPainter keeps with a project and applies when it exports.
+struct WorldOptions {
+    enum class GameType : quint8 { Survival, Creative, Adventure, Hardcore };
+    GameType gameType = GameType::Survival;
+    int difficulty = 2;  // 0 peaceful, 1 easy, 2 normal, 3 hard
+    bool allowCheats = false;
+    // The schema project's value (and the native editor's old default): structures stay off unless chosen.
+    bool mapFeatures = false;
+    bool starterChest = true;
+    WorldBorderSettings border;
+    // The Overworld's Minecraft generator beyond the painted land (Dimension.generator).
+    enum class Generator : quint8 { Default, LargeBiomes, Amplified };
+    Generator generator = Generator::Default;
+    bool operator==(const WorldOptions &) const = default;
+};
+
 struct Project {
     QMap<DimensionKey, World> dimensions;
     QByteArray legacySource;
+    WorldOptions options;
 };
 
 struct SelectionCopy {
@@ -670,6 +707,8 @@ public:
 
     const World &world() const { return world_; }
     bool hasLegacySource() const { return !legacySource_.isEmpty(); }
+    const WorldOptions &options() const { return options_; }
+    void setOptions(WorldOptions options) { options_ = std::move(options); }
     QUndoStack &history() { return history_; }
     void replace(World world);
     void replace(Project project);
@@ -786,6 +825,7 @@ private:
     JavaRandom paintRandom_{qint64(QRandomGenerator::global()->generate64())};
     QPoint pencilLast_;
     QByteArray legacySource_;
+    WorldOptions options_;
     bool stroking_ = false;
     bool inverted_ = false;
 };

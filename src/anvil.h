@@ -12,6 +12,11 @@ struct ExportSettings {
     enum class Layout { ModernAnvil, WorldPainter };
     enum class Subsurface { Project, StoneAndDeepslate, Stone };
     Mode mode = Mode::Creative;
+    // Hardcore: survival with the hardcore flag, hard and locked difficulty and no commands, like WorldPainter.
+    bool hardcore = false;
+    int difficulty = 2;
+    WorldBorderSettings border;
+    WorldOptions::Generator generator = WorldOptions::Generator::Default;
     bool structures = false;
     bool allowCommands = true;
     Edition edition = Edition::Java12111;
@@ -32,7 +37,13 @@ struct ExportSettings {
     // Internal, for merging: write the chunks as WorldPainter's first and second passes leave them, without
     // post-processing, fluid updates, leaf distances, lighting or object fixups (JavaWorldMerger merges them first).
     bool firstPassesOnly = false;
+    // Seed for the shared generator bo3 RandomBlock lines draw from; it keeps its state between exports when absent,
+    // like WorldPainter's.
+    std::optional<qint64> objectSeed;
 };
+
+// The export settings a project asks for (WorldPainter's export dialog defaults).
+ExportSettings exportSettingsFor(const WorldOptions &options);
 
 // Return false from the progress callback to cancel before committing the destination.
 using Progress = std::function<bool(int percent)>;

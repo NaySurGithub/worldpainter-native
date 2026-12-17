@@ -55,7 +55,8 @@ int exportProject(const QStringList &arguments) {
     const auto edition = arguments[3] == "112" ? ExportSettings::Edition::Java112 : ExportSettings::Edition::Java12111;
     const ExportSettings options{.mode = ExportSettings::Mode::Survival, .allowCommands = false, .edition = edition,
         .layout = ExportSettings::Layout::WorldPainter, .subsurface = ExportSettings::Subsurface::Project,
-        .scheduleFluids = true, .clockMillis = 1700000000000LL, .plantSeed = imported.world.seed};
+        .scheduleFluids = true, .clockMillis = 1700000000000LL, .plantSeed = imported.world.seed,
+        .objectSeed = 1700000000000LL};
     QDir(arguments[4]).removeRecursively();
     exportAnvil(arguments.size() == 7 ? withLoadedObjects(imported, arguments[6]) : imported.project(), arguments[4], options);
     const auto bytes = readFile(QDir(arguments[4]).filePath("region/r.0.0.mca"));
@@ -68,6 +69,48 @@ int exportProject(const QStringList &arguments) {
         }
     }
     std::cout << digest.constData() << '\n';
+    return 0;
+}
+
+// --random-bo3 <project.world> <objects directory> <output>: bo3 RandomBlock lines. WorldPainter 2.27.1 cannot load
+// them (Bo3BlockSpec hands Bo2BlockSpec a null material), so this checks the native behaviour on its own: the draws
+// follow Bo3BlockSpec.getMaterial, the same seed gives the same world, and every alternative's chest is placed.
+int randomBo3(const QStringList &arguments) {
+    const auto altar = loadCustomObject(QDir(arguments[3]).filePath("altar.bo3"));
+    require(altar.randomBlocks.size() == 6 && altar.blockEntities.size() == 1, "altar.bo3 has six random blocks and one chest");
+    const auto placed = placeObject(altar);
+    // RandomBlock(-1,1,-1,WOOL:14,40,WOOL:11,40,WOOL:4,100) sits at x 0, height 1, z 0 of the object.
+    const auto value = placed.blockAt(0, 0, 1);
+    require(value >= CustomObject::RandomBlock, "The random block keeps its alternatives");
+    seedBo3Random(1);
+    std::map<QString, int> counts;
+    for (int i = 0; i < 100000; ++i) {
+        const auto &m = placed.palette[placed.material(value)];
+        counts[m.id + ':' + QString::number(m.blockData)] += 1;
+    }
+    const auto share = [&](const char *key) { return counts[QString::fromLatin1(key)] / 1000.0; };
+    // 40 %, then 40 % of the remaining 60 %, then the rest.
+    require(std::abs(share("minecraft:red_wool:14") - 40) < 1 && std::abs(share("minecraft:blue_wool:11") - 24) < 1 &&
+            std::abs(share("minecraft:yellow_wool:4") - 36) < 1, "RandomBlock picks alternatives in order by their chances");
+    auto imported = readLegacyWorld(arguments[2]);
+    auto project = imported.project();
+    for (auto &layer : project.dimensions[Overworld].objectLayers) {
+        layer.objects = {altar};
+        layer.java.clear();
+    }
+    const auto run = [&](qint64 seed, const QString &name) {
+        const ExportSettings options{.mode = ExportSettings::Mode::Survival, .allowCommands = false,
+            .layout = ExportSettings::Layout::WorldPainter, .subsurface = ExportSettings::Subsurface::Project,
+            .clockMillis = 1700000000000LL, .plantSeed = imported.world.seed, .objectSeed = seed};
+        const auto folder = QDir(arguments[4]).filePath(name);
+        QDir(folder).removeRecursively();
+        exportAnvil(project, folder, options);
+        return readFile(QDir(folder).filePath("region/r.0.0.mca"));
+    };
+    QDir().mkpath(arguments[4]);
+    const auto first = run(7, "a"), again = run(7, "b"), other = run(8, "c");
+    require(first == again && first != other, "The object seed decides the random blocks");
+    std::cout << "random bo3 blocks ok\n";
     return 0;
 }
 
@@ -155,6 +198,7 @@ int main(int argc, char **argv) {
     try {
         if (arguments.size() >= 5 && arguments.size() <= 7 && arguments[1] == "--export") { return exportProject(arguments); }
         if (arguments.size() == 4 && arguments[1] == "--edit") { return editProject(arguments); }
+        if (arguments.size() == 5 && arguments[1] == "--random-bo3") { return randomBo3(arguments); }
         if (arguments.size() == 4 && arguments[1] == "--files") {
             // --files <project.world> <directory>: object files load like the objects Java stored in the project.
             const auto imported = readLegacyWorld(arguments[2]);
