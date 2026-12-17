@@ -667,8 +667,8 @@ private:
 
 class ResizeCommand : public QUndoCommand {
 public:
-    ResizeCommand(Document &document, World world, QString label = "Resize world")
-        : QUndoCommand(label), document_(document), alternate_(std::move(world)), dimension_(document.active_) {}
+    ResizeCommand(Document &document, World world, QString label = "Resize world", std::optional<DimensionKey> key = {})
+        : QUndoCommand(label), document_(document), alternate_(std::move(world)), dimension_(key.value_or(document.active_)) {}
     void undo() override { swap(); }
     void redo() override { swap(); }
 private:
@@ -1687,11 +1687,29 @@ World heightTransformedWorld(const World &world, int percent, int translate) {
     return next;
 }
 
-void Document::changeHeight(int percent, int translate) {
+void Document::changeHeight(int percent, int translate, bool adjustLayers) {
     endStroke();
     require(percent >= 1 && percent <= 1000 && std::abs(translate) <= 1024, "Scale heights by 1% to 1000% and shift by at most 1024 blocks.");
     if (percent == 100 && translate == 0) { return; }
-    history_.push(new ResizeCommand(*this, heightTransformedWorld(world_, percent, translate), QStringLiteral("Change height")));
+    // WorldUtils.resizeWorld changes every dimension of the world.
+    std::vector<DimensionKey> keys{active_};
+    for (auto it = inactive_.cbegin(); it != inactive_.cend(); ++it) { keys.push_back(it.key()); }
+    history_.beginMacro(QStringLiteral("Change height"));
+    for (const auto key : keys) {
+        auto next = heightTransformedWorld(worldFor(key), percent, translate);
+        if (adjustLayers && next.surfaceSettings) {
+            // ResourcesExporterSettings.setMinMaxHeight: maximum levels move with the terrain unless they are at the top.
+            const int highest = next.heightMapBase < 0 ? MaxY : 255, lowest = next.heightMapBase;
+            for (auto &deposit : next.surfaceSettings->deposits) {
+                if (deposit.maxY != highest && deposit.maxY > 1) {
+                    const int moved = int(std::floor(float(deposit.maxY) * (float(percent) / 100.0f) + float(translate) + 0.5f));
+                    deposit.maxY = std::clamp(moved, lowest, highest);
+                }
+            }
+        }
+        history_.push(new ResizeCommand(*this, std::move(next), QStringLiteral("Change height"), key));
+    }
+    history_.endMacro();
 }
 
 void Document::transformWorld(int degrees, QPoint shift) {

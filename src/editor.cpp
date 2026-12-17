@@ -706,12 +706,15 @@ void Editor::buildMenus() {
         shift->setSuffix(" blocks");
         form->addRow("Scale heights", scale);
         form->addRow("Then shift by", shift);
+        auto *adjust = new QCheckBox("Adjust layer heights (resource maximum levels)", &dialog);
+        adjust->setChecked(true);
+        form->addRow(adjust);
         auto *buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog);
         connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
         connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
         form->addRow(buttons);
         if (dialog.exec() != QDialog::Accepted) { return; }
-        try { document_.changeHeight(scale->value(), shift->value()); }
+        try { document_.changeHeight(scale->value(), shift->value(), adjust->isChecked()); }
         catch (const std::exception &error) { showError(QString::fromUtf8(error.what())); }
     })->setObjectName("ChangeHeightAction");
     edit->addAction("Place text…", QKeySequence(QStringLiteral("X")), this, &Editor::placeText)->setObjectName("PlaceTextAction");

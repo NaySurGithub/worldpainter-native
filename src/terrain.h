@@ -747,7 +747,7 @@ public:
     // Dimension.transform with a scaling transform (World → Scale), by a percentage other than 100.
     void scaleWorld(int percent);
     // World → Change height without retargeting: scale every elevation and water level by a percentage, then shift it.
-    void changeHeight(int percent, int translate);
+    void changeHeight(int percent, int translate, bool adjustLayers = false);
     World scaledWorld(int percent) const;
     World factoryWorld(QRect bounds) const;
     // Replaces the settings of a built-in tree layer; none restores the layer's defaults.

@@ -1297,6 +1297,26 @@ int main(int argc, char **argv) {
             document.history().redo();
             require(document.world().cells == after.cells, "Redo changes the heights again");
             writeLegacyCopy(imported.sourceBytes, document.project(), arguments[3]);
+            {
+                // Every dimension changes together, resource maximum levels move along, and one undo restores both.
+                auto project = imported.project();
+                auto nether = project.dimensions.value(Overworld);
+                nether.surfaceSettings = defaultSurfaceSettings(nether.seed);
+                const int top = nether.heightMapBase < 0 ? MaxY : 255;
+                nether.surfaceSettings->deposits = {{.material = "minecraft:iron_ore", .minY = 0, .maxY = 100, .chance = 10},
+                                                    {.material = "minecraft:coal_ore", .minY = 0, .maxY = top, .chance = 10}};
+                project.dimensions.insert(Nether, nether);
+                Document multi;
+                multi.replace(project);
+                multi.changeHeight(50, 10, true);
+                const auto changed = multi.project().dimensions.value(Nether);
+                require(changed.cells != nether.cells, "Change height changes the other dimensions");
+                require(changed.surfaceSettings->deposits[0].maxY == 60 && changed.surfaceSettings->deposits[1].maxY == top,
+                        "Change height moves resource maximum levels below the build limit");
+                multi.history().undo();
+                require(multi.project().dimensions.value(Nether).cells == nether.cells &&
+                        multi.project().dimensions.value(Nether).surfaceSettings == nether.surfaceSettings, "One undo restores every dimension");
+            }
             return 0;
         }
         if (arguments.size() == 5 && arguments[1] == "--scale") {
