@@ -30,7 +30,7 @@ Run the tests with `ctest --test-dir build --output-on-failure`.
 |---|---|
 | 🏔️ **Sculpt** | Raise, lower, smooth and flatten terrain, and carve rivers |
 | 🎨 **Paint** | Materials, biomes, custom terrain mixes, Ground Cover, Plants, Underground Pockets, Combined Layers, annotations |
-| 🕳️ **Underground** | Caverns, chasms, caves, ores, lush and dripstone caves |
+| 🕳️ **Underground** | Caverns, chasms, caves, ores, lush and dripstone caves, and custom caves and tunnels |
 | ✂️ **Select** | Copy areas with edge blending and fill connected regions |
 | 🖼️ **Reference images** | Trace over imported images |
 | 🌍 **Export** | Overworld, Nether and End, in nine Minecraft formats from McRegion to 1.21 |
@@ -88,6 +88,9 @@ layer. Caveats:
 This is a work in progress. These features are not ported yet:
 
 - creating and editing Custom Objects layers is saved in `.wpnative`; Java `.world` copies keep only the paint of Custom Objects layers that came from Java
+- floating islands (Custom Cave/Tunnel layers in Floating Dimension mode) and tunnels with a floor dimension
+- roof layers, and floor layers other than Plants, of Custom Cave/Tunnel layers
+- caves, layers and objects on ceiling dimensions (only the ceiling's terrain is exported)
 - Java scripts and plugins
 
 [docs/REFERENCE.md](docs/REFERENCE.md) has every feature in detail and how the byte-for-byte checks against Java WorldPainter work.
