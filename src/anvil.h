@@ -12,6 +12,10 @@ struct ExportSettings {
     enum class Layout { ModernAnvil, WorldPainter };
     enum class Subsurface { Project, StoneAndDeepslate, Stone };
     Mode mode = Mode::Creative;
+    // Hardcore: survival with the hardcore flag, hard and locked difficulty and no commands, like WorldPainter.
+    bool hardcore = false;
+    int difficulty = 2;
+    WorldBorderSettings border;
     bool structures = false;
     bool allowCommands = true;
     Edition edition = Edition::Java12111;
@@ -33,6 +37,9 @@ struct ExportSettings {
     // like WorldPainter's.
     std::optional<qint64> objectSeed;
 };
+
+// The export settings a project asks for (WorldPainter's export dialog defaults).
+ExportSettings exportSettingsFor(const WorldOptions &options);
 
 // Return false from the progress callback to cancel before committing the destination.
 using Progress = std::function<bool(int percent)>;

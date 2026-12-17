@@ -130,7 +130,10 @@ public final class ExportReference {
             case "controlledRegion", "controlledLegacyLightsRegion" -> DefaultPlugin.JAVA_MCREGION;
             case "controlled12", "controlledLegacyLights12" -> DefaultPlugin.JAVA_ANVIL;
             case "controlled15", "controlledLegacyLights15", "controlledTerrains15" -> DefaultPlugin.JAVA_ANVIL_1_15;
-            case "controlledTerrains17" -> DefaultPlugin.JAVA_ANVIL_1_17;
+            case "controlledTerrains17", "controlledLevel17", "controlledLevelHardcore17" -> DefaultPlugin.JAVA_ANVIL_1_17;
+            case "controlledLevel12", "controlledLevelHardcore12" -> DefaultPlugin.JAVA_ANVIL;
+            case "controlledLevel15", "controlledLevelHardcore15" -> DefaultPlugin.JAVA_ANVIL_1_15;
+            case "controlledLevelRegion", "controlledLevelHardcoreRegion" -> DefaultPlugin.JAVA_MCREGION;
             case "controlled17", "controlledLegacyLights17", "controlledDripstone17", "controlledLushMixed17" -> DefaultPlugin.JAVA_ANVIL_1_17;
             case "controlled18" -> DefaultPlugin.JAVA_ANVIL_1_18;
             case "controlled19" -> DefaultPlugin.JAVA_ANVIL_1_19;
@@ -795,6 +798,26 @@ public final class ExportReference {
                     if (x >= 60) { tile.setLayerValue(grove, x, z, 6 + (x + 2 * z) % 10); }
                 }
             }
+        }
+        if (args[0].startsWith("controlledLevel")) {
+            // The World2 export options that end up in level.dat: game type, difficulty, cheats, structures and the
+            // world border.
+            world.setCreateGoodiesChest(false);
+            world.setDifficulty(1);
+            world.setAllowCheats(true);
+            world.setMapFeatures(false);
+            if (args[0].startsWith("controlledLevelHardcore")) { world.setGameType(org.pepsoft.worldpainter.GameType.HARDCORE); }
+            else { world.setGameType(org.pepsoft.worldpainter.GameType.ADVENTURE); }
+            final var worldBorder = world.getBorderSettings();
+            worldBorder.setCentreX(100);
+            worldBorder.setCentreY(-50);
+            worldBorder.setSize(2000);
+            worldBorder.setSafeZone(7);
+            worldBorder.setWarningBlocks(9);
+            worldBorder.setWarningTime(20);
+            worldBorder.setSizeLerpTarget(1000);
+            worldBorder.setSizeLerpTime(30000);
+            worldBorder.setDamagePerBlock(0.5f);
         }
         if (args[0].startsWith("controlledObjectRandom")) {
             // bo3 objects with tile entities read from NBT files next to them. (WorldPainter 2.27.1 cannot load bo3 files

@@ -152,6 +152,18 @@ if(BUILD_TESTING)
     add_test(NAME object_random_bo3 COMMAND object_checks --random-bo3
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/object-tiles-12111.world" "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/objects"
         "${CMAKE_CURRENT_BINARY_DIR}/object-random-bo3")
+    # World2 export options in level.dat (ExportReference.java controlledLevel*)
+    foreach(entry Level:12111 LevelHardcore:12111 Level17:117 LevelHardcore17:117 Level15:115 Level12:112 LevelHardcore12:112
+                  LevelRegion:region LevelHardcoreRegion:region)
+        string(REPLACE ":" ";" parts ${entry})
+        list(GET parts 0 name)
+        list(GET parts 1 version)
+        add_test(NAME export_options_${name} COMMAND worldpainter_checks --export-level
+            "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/level/${name}.world" ${version} "${CMAKE_CURRENT_BINARY_DIR}/export-options-${name}"
+            "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/level/${name}.level.dat")
+    endforeach()
+    add_test(NAME world_options COMMAND worldpainter_checks --world-options "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/level/Level.world"
+        "${CMAKE_CURRENT_BINARY_DIR}/world-options-edited.world" "${CMAKE_CURRENT_BINARY_DIR}/world-options-new.world")
     add_executable(export_parity tests/export_parity.cpp)
     target_link_libraries(export_parity PRIVATE worldpainter_core)
     target_compile_definitions(export_parity PRIVATE WP_FIXTURES_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures")

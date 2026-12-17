@@ -1209,6 +1209,65 @@ QMap<Terrain, CustomTerrain> readLegacyTerrainPresets(const QString &path) {
     return customTerrain(*findWorld(stream), converted);
 }
 
+// Write the export options into a World2 that already holds them (WorldPainter 2.x projects always do).
+void patchWorldOptions(java::Stream &graph, Object &root, const WorldOptions &options) {
+    static const char *names[]{"SURVIVAL", "CREATIVE", "ADVENTURE", "HARDCORE"};
+    auto *type = const_cast<Object *>(root.get("gameTypeObj"));
+    auto *border = const_cast<Object *>(root.get("borderSettings"));
+    require(type && type->kind == Object::Kind::Enum && border, "This Java project is too old to store export options; convert it in WorldPainter first.");
+    if (type->text != QLatin1String(names[int(options.gameType)])) {
+        // A new enum reference: the constant may be shared with other fields.
+        auto &value = graph.create(Object::Kind::Enum);
+        value = *type;
+        auto &name = graph.create(Object::Kind::String);
+        name.text = QString::fromLatin1(names[int(options.gameType)]);
+        value.text = name.text;
+        value.enumName = &name;
+        root.fields["gameTypeObj"] = &value;
+    }
+    root.scalars["difficulty"] = options.difficulty;
+    root.scalars["allowCheats"] = options.allowCheats;
+    root.scalars["mapFeatures"] = options.mapFeatures;
+    root.scalars["createGoodiesChest"] = options.starterChest;
+    const auto &b = options.border;
+    border->scalars["centreX"] = b.centreX;
+    border->scalars["centreY"] = b.centreZ;
+    border->scalars["size"] = b.size;
+    border->scalars["safeZone"] = b.safeZone;
+    border->scalars["warningBlocks"] = b.warningBlocks;
+    border->scalars["warningTime"] = b.warningTime;
+    border->scalars["sizeLerpTarget"] = b.sizeLerpTarget;
+    border->scalars["sizeLerpTime"] = b.sizeLerpTime;
+    border->scalars["damagePerBlock"] = std::bit_cast<quint32>(b.damagePerBlock);
+}
+
+WorldOptions readWorldOptions(const Object &root) {
+    WorldOptions options;
+    if (const auto *type = root.get("gameTypeObj")) {
+        static const QStringList names{"SURVIVAL", "CREATIVE", "ADVENTURE", "HARDCORE"};
+        if (const auto index = names.indexOf(type->text); index >= 0) { options.gameType = WorldOptions::GameType(index); }
+    } else {
+        options.gameType = WorldOptions::GameType(std::clamp<qint64>(root.number("gameType"), 0, 3));
+    }
+    options.difficulty = int(std::clamp<qint64>(root.number("difficulty", 2), 0, 3));
+    options.allowCheats = root.number("allowCheats");
+    options.mapFeatures = root.number("mapFeatures", 1);
+    options.starterChest = root.number("createGoodiesChest", 1);
+    if (const auto *border = root.get("borderSettings")) {
+        auto &b = options.border;
+        b.centreX = int(border->number("centreX"));
+        b.centreZ = int(border->number("centreY"));
+        b.size = int(border->number("size", b.size));
+        b.safeZone = int(border->number("safeZone", b.safeZone));
+        b.warningBlocks = int(border->number("warningBlocks", b.warningBlocks));
+        b.warningTime = int(border->number("warningTime", b.warningTime));
+        b.sizeLerpTarget = int(border->number("sizeLerpTarget", b.sizeLerpTarget));
+        b.sizeLerpTime = int(border->number("sizeLerpTime"));
+        b.damagePerBlock = std::bit_cast<float>(quint32(border->number("damagePerBlock", std::bit_cast<quint32>(0.2f))));
+    }
+    return options;
+}
+
 LegacyImport readLegacyWorld(const QString &path) {
     auto bytes = readJavaFile(path);
     const auto stream = java::read(nbt::unzip(bytes, 512 * 1024 * 1024));
@@ -1226,12 +1285,13 @@ LegacyImport readLegacyWorld(const QString &path) {
             ++result.skippedDimensions;
         }
     }
+    result.options = readWorldOptions(*root);
     result.sourceBytes = std::move(bytes);
     return result;
 }
 
 Project LegacyImport::project() const {
-    Project project{otherDimensions, sourceBytes};
+    Project project{otherDimensions, sourceBytes, options};
     project.dimensions.insert(Overworld, world);
     return project;
 }
@@ -1334,6 +1394,8 @@ void writeLegacyCopy(QByteArrayView source, const Project &project, const QStrin
     QSaveFile file(path);
     if (!file.open(QIODevice::WriteOnly)) { throw std::runtime_error(file.errorString().toStdString()); }
     bool altered = !materialEdits.empty();
+    const bool optionsChanged = readWorldOptions(*root) != project.options;
+    altered |= optionsChanged;
     auto data = stream.bytes;
     auto *writable = data.data();
     const auto offsetOf = [&](QByteArrayView array, const char *description, qsizetype offset, qsizetype size) {
@@ -1727,9 +1789,11 @@ void writeLegacyCopy(QByteArrayView source, const Project &project, const QStrin
         if (removedTiles || !addedTiles.empty()) { deferredMaps.push_back({key, &world, std::move(addedTiles)}); }
     }
     if (!deferred.empty() || !deferredMaps.empty() || !newDimensions.empty() || !materialEdits.empty() ||
-        !layerEdits.empty() || !customLayerEdits.empty() || !combinedLayerEdits.empty() || !annotationEdits.empty() || !caveEdits.empty() || !treeEdits.empty()) {
+        !layerEdits.empty() || !customLayerEdits.empty() || !combinedLayerEdits.empty() || !annotationEdits.empty() || !caveEdits.empty() || !treeEdits.empty() ||
+        optionsChanged) {
         auto graph = java::read(std::move(data));
         const auto *structuralRoot = findWorld(graph);
+        if (optionsChanged) { patchWorldOptions(graph, const_cast<Object &>(*structuralRoot), project.options); }
         const auto structuralDimensions = findDimensions(*structuralRoot);
         QMap<DimensionKey, Surface> surfaces;
         std::vector<JavaTileLayerBuffer> updates;

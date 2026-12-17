@@ -859,13 +859,14 @@ void Document::replace(Project project) {
     active_ = Overworld;
     inactive_ = std::move(project.dimensions);
     legacySource_ = std::move(project.legacySource);
+    options_ = project.options;
     erosionRandom_ = JavaRandom(world_.seed);
     emit dimensionsChanged();
     emit reset();
 }
 
 Project Document::project() const {
-    Project project{inactive_, legacySource_};
+    Project project{inactive_, legacySource_, options_};
     project.dimensions.insert(active_, world_);
     return project;
 }
@@ -3649,7 +3650,7 @@ Project readWorkspace(const QString &path) {
     stream.setVersion(StreamVersion);
     quint16 version, count;
     stream >> version >> count;
-    require(stream.status() == QDataStream::Ok && (version == 1 || version == 2) && count > 0 && count <= 254,
+    require(stream.status() == QDataStream::Ok && version >= 1 && version <= 3 && count > 0 && count <= 254,
             "Unsupported WorldPainter workspace format.");
     for (int i = 0; i < count; ++i) {
         qint32 dimension, layer;
@@ -3663,7 +3664,28 @@ Project readWorkspace(const QString &path) {
         require(!project.dimensions.contains(key), "The workspace contains a duplicate dimension.");
         project.dimensions.insert(key, readWorld(file, length));
     }
-    if (version == 2) {
+    bool hasJava = version == 2;
+    if (version == 3) {
+        // Version 3 adds the World2 export options.
+        quint8 java, gameType, difficulty, flags;
+        auto &o = project.options;
+        auto &b = o.border;
+        qint32 border[8];
+        float damage;
+        stream >> java >> gameType >> difficulty >> flags;
+        for (auto &value : border) { stream >> value; }
+        stream >> damage;
+        require(stream.status() == QDataStream::Ok && java <= 1 && gameType <= 3 && difficulty <= 3 && std::isfinite(damage),
+                "The workspace has invalid export options.");
+        hasJava = java;
+        o.gameType = WorldOptions::GameType(gameType);
+        o.difficulty = difficulty;
+        o.allowCheats = flags & 1;
+        o.mapFeatures = flags & 2;
+        o.starterChest = flags & 4;
+        b = {border[0], border[1], border[2], border[3], border[4], border[5], border[6], border[7], damage};
+    }
+    if (hasJava) {
         qint64 length;
         stream >> length;
         require(stream.status() == QDataStream::Ok && length >= 2 && length <= MaxLegacyProjectBytes &&
@@ -3681,7 +3703,8 @@ void writeWorkspace(const Project &project, const QString &path) {
     const bool preserveJava = !project.legacySource.isEmpty();
     require(!preserveJava || (project.legacySource.size() >= 2 && project.legacySource.size() <= MaxLegacyProjectBytes),
             "The original Java project has an invalid size.");
-    if (project.dimensions.size() == 1 && !preserveJava) {
+    const bool options = project.options != WorldOptions{};
+    if (project.dimensions.size() == 1 && !preserveJava && !options) {
         writeProject(project.dimensions.constFind(Overworld).value(), path);
         return;
     }
@@ -3690,7 +3713,7 @@ void writeWorkspace(const Project &project, const QString &path) {
     QDataStream stream(&file);
     stream.setVersion(StreamVersion);
     stream.writeRawData(WorkspaceMagic, 8);
-    stream << quint16(preserveJava ? 2 : 1) << quint16(project.dimensions.size());
+    stream << quint16(options ? 3 : preserveJava ? 2 : 1) << quint16(project.dimensions.size());
     for (auto it = project.dimensions.cbegin(); it != project.dimensions.cend(); ++it) {
         const auto key = it.key();
         stream << qint32(key.id) << quint8(key.role) << quint8(key.inverted) << qint32(key.layer);
@@ -3702,6 +3725,16 @@ void writeWorkspace(const Project &project, const QString &path) {
         require(file.seek(offset), file.errorString());
         stream << qint64(end - began);
         require(file.seek(end) && stream.status() == QDataStream::Ok, file.errorString());
+    }
+    if (options) {
+        const auto &o = project.options;
+        const auto &b = o.border;
+        stream << quint8(preserveJava) << quint8(o.gameType) << quint8(o.difficulty)
+               << quint8(int(o.allowCheats) | int(o.mapFeatures) << 1 | int(o.starterChest) << 2);
+        for (const int value : {b.centreX, b.centreZ, b.size, b.safeZone, b.warningBlocks, b.warningTime, b.sizeLerpTarget, b.sizeLerpTime}) {
+            stream << qint32(value);
+        }
+        stream << b.damagePerBlock;
     }
     if (preserveJava) {
         stream << qint64(project.legacySource.size());

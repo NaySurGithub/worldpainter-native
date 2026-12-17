@@ -8,6 +8,7 @@ struct LegacyImport {
     World world;
     QByteArray sourceBytes;
     QMap<DimensionKey, World> otherDimensions;
+    WorldOptions options;
     int skippedDimensions = 0;
     bool convertedMaterials = false;
     bool convertedLayers = false;

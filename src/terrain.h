@@ -655,9 +655,31 @@ inline constexpr DimensionKey Overworld{};
 inline constexpr DimensionKey Nether{.id = 1};
 inline constexpr DimensionKey End{.id = 2};
 
+// World2.BorderSettings: the Minecraft world border written to level.dat.
+struct WorldBorderSettings {
+    int centreX = 0, centreZ = 0, size = 60000000, safeZone = 5, warningBlocks = 5, warningTime = 15;
+    int sizeLerpTarget = 60000000, sizeLerpTime = 0;
+    float damagePerBlock = 0.2f;
+    bool operator==(const WorldBorderSettings &) const = default;
+};
+
+// The World2 settings WorldPainter keeps with a project and applies when it exports.
+struct WorldOptions {
+    enum class GameType : quint8 { Survival, Creative, Adventure, Hardcore };
+    GameType gameType = GameType::Survival;
+    int difficulty = 2;  // 0 peaceful, 1 easy, 2 normal, 3 hard
+    bool allowCheats = false;
+    // The schema project's value (and the native editor's old default): structures stay off unless chosen.
+    bool mapFeatures = false;
+    bool starterChest = true;
+    WorldBorderSettings border;
+    bool operator==(const WorldOptions &) const = default;
+};
+
 struct Project {
     QMap<DimensionKey, World> dimensions;
     QByteArray legacySource;
+    WorldOptions options;
 };
 
 struct SelectionCopy {
@@ -682,6 +704,8 @@ public:
 
     const World &world() const { return world_; }
     bool hasLegacySource() const { return !legacySource_.isEmpty(); }
+    const WorldOptions &options() const { return options_; }
+    void setOptions(WorldOptions options) { options_ = std::move(options); }
     QUndoStack &history() { return history_; }
     void replace(World world);
     void replace(Project project);
@@ -798,6 +822,7 @@ private:
     JavaRandom paintRandom_{qint64(QRandomGenerator::global()->generate64())};
     QPoint pencilLast_;
     QByteArray legacySource_;
+    WorldOptions options_;
     bool stroking_ = false;
     bool inverted_ = false;
 };
