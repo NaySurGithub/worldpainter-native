@@ -938,12 +938,22 @@ int main(int argc, char **argv) {
             std::cout << digest.constData() << '\n';
             return 0;
         }
-        if ((arguments.size() == 5 || arguments.size() == 6) && (arguments[1] == "--tunnels-export" || arguments[1] == "--tunnels-objects-export")) {
+        if ((arguments.size() == 5 || arguments.size() == 6) && (arguments[1] == "--tunnels-export" || arguments[1] == "--tunnels-objects-export" ||
+                                                                  arguments[1] == "--tunnels-floating-export")) {
+            const bool floating = arguments[1] == "--tunnels-floating-export";
             const bool objectsOnly = arguments[1] == "--tunnels-objects-export";
             // --tunnels-export <project.world> <12111|112> <output> [Java region or SHA-256 digest]
             const auto imported = readLegacyWorld(arguments[2]);
-            require(imported.world.tunnelLayers.size() == 3, "The tunnel fixture has its Custom Cave/Tunnel layers");
-            if (objectsOnly) {
+            require(floating || imported.world.tunnelLayers.size() == 3, "The tunnel fixture has its Custom Cave/Tunnel layers");
+            if (floating) {
+                const auto &layers = imported.world.tunnelLayers;
+                require(layers.size() == 2 && layers.value("Reference floating islands").floating &&
+                        layers.value("Reference floating islands").floorDimensionId == 0, "The Floating Dimension layers import from Java");
+                const auto project = imported.project();
+                require(project.dimensions.contains(DimensionKey{.role = DimensionKey::Role::FloatingFloor, .layer = 0}) &&
+                        project.dimensions.contains(DimensionKey{.role = DimensionKey::Role::FloatingFloor, .layer = 1}),
+                        "The floating dimensions import from Java");
+            } else if (objectsOnly) {
                 const auto &floor = imported.world.tunnelLayers.value("Reference tunnel cave").floorLayers;
                 require(floor.size() == 2 && floor[1].objects && floor[1].objects->objects.size() == 2,
                         "The cave floor carries its Custom Objects layer");

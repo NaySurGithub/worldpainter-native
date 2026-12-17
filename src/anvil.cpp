@@ -778,6 +778,14 @@ private:
     std::array<Block, 64> mesaLayers_{};
 };
 
+// Terrain.STONE_MIX's random generator: one per Java process, reseeded whenever Stone Mix is used with another seed
+// (another dimension), so dimensions rendered alternately restart each other's sequence.
+struct StoneMixRandom {
+    qint64 seed = 0;
+    bool seeded = false;
+    JavaRandom random{0};
+};
+
 class SurfacePattern {
 public:
     SurfacePattern(const World &world, const ExportSettings &exportSettings, DimensionKey key, BlockCatalog &catalog)
@@ -785,7 +793,7 @@ public:
           depthNoise_(qint64(quint64(seed_) + 180728193)), caveNoise_(caveNoiseSources(seed_)),
           granite_(qint64(quint64(seed_) + 145827825)), diorite_(qint64(quint64(seed_) + 59606124)),
           andesite_(qint64(quint64(seed_) + 87772192)), beachSand_(qint64(quint64(seed_) + 26796036)),
-          beachClay_(qint64(quint64(seed_) + 161603308)), stoneRandom_(seed_), builtin_(world, exportSettings.edition, catalog, seed_) {
+          beachClay_(qint64(quint64(seed_) + 161603308)), builtin_(world, exportSettings.edition, catalog, seed_) {
         for (auto it = world.customTerrain.cbegin(); it != world.customTerrain.cend(); ++it) {
             require(validCustomTerrain(it.value()), "The world contains an invalid custom terrain definition.");
             customTerrain_.try_emplace(it.key(), it.value(), catalog, seed_);
@@ -867,12 +875,20 @@ public:
     static inline thread_local bool deferStoneDraws = false;
     static inline thread_local bool stoneDrawDeferred = false;
 
+    // Shares the Stone Mix random generator with the other dimensions of an export.
+    void shareStoneRandom(StoneMixRandom *shared) { stone_ = shared; }
+
     Block stoneMix(QPoint point, int y) const {
         if (deferStoneDraws && y < 0 && y >= -4) {
             stoneDrawDeferred = true;
             return Block::Stone;
         }
-        const bool deep = !(y >= 0 || (y >= -4 && y >= -stoneRandom_.nextInt(5)));
+        if (!deferStoneDraws && (!stone_->seeded || stone_->seed != seed_)) {
+            stone_->seed = seed_;
+            stone_->seeded = true;
+            stone_->random.setSeed(seed_);
+        }
+        const bool deep = !(y >= 0 || (y >= -4 && y >= -stone_->random.nextInt(5)));
         const float x = point.x() / 16.411f, z = point.y() / 16.411f, height = y / 16.411f;
         static const float threshold = perlinThreshold(45);
         if (granite_.sample(x, z, height) > threshold) { return deep ? Block::Tuff : Block::Granite; }
@@ -988,7 +1004,8 @@ private:
     PerlinNoise depthNoise_;
     std::array<PerlinNoise, 6> caveNoise_;
     PerlinNoise granite_, diorite_, andesite_, beachSand_, beachClay_;
-    mutable JavaRandom stoneRandom_;
+    mutable StoneMixRandom ownStone_;
+    StoneMixRandom *stone_ = &ownStone_;
     BuiltinTerrainBlocks builtin_;
     std::map<Terrain, CustomTerrainPattern> customTerrain_;
     std::vector<GroundCoverPattern> groundCover_;
@@ -3352,8 +3369,8 @@ private:
 // TunnelLayerHelper: floor and roof levels and ledges of a Custom Cave/Tunnel layer.
 class TunnelHelper {
 public:
-    TunnelHelper(const World &world, const TunnelLayer &layer, qint64 seed)
-        : layer_(layer), distances_(world, layer.painted, float(std::max(layer.floorWallDepth, layer.roofWallDepth))) {
+    TunnelHelper(const World &world, const TunnelLayer &layer, qint64 seed, const World *floor = nullptr)
+        : layer_(layer), floor_(floor), distances_(world, layer.painted, float(std::max(layer.floorWallDepth, layer.roofWallDepth))) {
         if (layer.floorNoise) { floorNoise_.emplace(*layer.floorNoise, seed, 177766561LL); floorOffset_ = layer.floorNoise->range; }
         if (layer.roofNoise) { roofNoise_.emplace(*layer.roofNoise, seed, 184818453LL); roofOffset_ = layer.roofNoise->range; }
     }
@@ -3379,7 +3396,36 @@ public:
             case TunnelLayer::Mode::FixedHeight: return clampInt(minZ, layer_.floorLevel + noise, maxZ);
             case TunnelLayer::Mode::InvertedDepth:
                 return clampInt(minZ, clampInt(layer_.floorMin, layer_.floorLevel - (terrainHeight - layer_.floorLevel), layer_.floorMax) + noise, maxZ);
-            default: throw std::runtime_error("Custom Cave/Tunnel layers with a floor dimension are not supported yet.");
+            case TunnelLayer::Mode::CustomDimension: {
+                // The floor dimension's height (Dimension.getIntHeightAt), or 32 without one.
+                if (!floor_) { return clampInt(minZ, 32, maxZ); }
+                const QPoint point(x, y);
+                const int height = floor_->bounds.contains(point) ? javaRound(floor_->at(point).height) : std::numeric_limits<int>::min();
+                return clampInt(minZ, height, maxZ);
+            }
+            default: throw std::runtime_error("This Custom Cave/Tunnel floor mode is not supported.");
+        }
+    }
+    // TunnelLayerHelper.calculateBottomLevel: the underside of a floating island.
+    int bottomLevel(int x, int y, int minZ, int maxZ, int floorLevel) const {
+        const double distance = double(float(distances_.height(x, y)));
+        double multiplier;
+        switch (layer_.bottomEdge) {
+            case TunnelLayer::Edge::Linear: multiplier = std::min(distance / layer_.roofWallDepth, 1.0); break;
+            case TunnelLayer::Edge::Rounded: multiplier = std::min(std::sqrt(distance / layer_.roofWallDepth), 1.0); break;
+            case TunnelLayer::Edge::Sheer: multiplier = 1.0; break;
+            default: throw std::runtime_error("The smooth bottom edge of floating dimensions is not implemented by WorldPainter either.");
+        }
+        const double noise = roofNoise_ ? roofNoise_->value(x, y) - roofOffset_ : 0.0;
+        const auto clampDouble = [](double low, double value, double high) { return value < low ? low : value > high ? high : value; };
+        switch (layer_.roofMode) {
+            case TunnelLayer::Mode::FixedHeight:
+                if (multiplier >= 1.0) { return int(javaRound(clampDouble(minZ, layer_.roofLevel + noise, maxZ))); }
+                throw std::runtime_error("Floating dimensions with a fixed bottom height and a sloped edge are not supported yet.");
+            case TunnelLayer::Mode::FixedHeightAboveFloor:
+                return int(javaRound(clampDouble(minZ, clampDouble(layer_.roofMin, floorLevel - (multiplier * layer_.roofLevel), layer_.roofMax) +
+                                                          noise * multiplier, maxZ)));
+            default: throw std::runtime_error("This floating dimension bottom mode is not supported.");
         }
     }
     static int ledge(int depth, float distanceToWall) {
@@ -3391,6 +3437,7 @@ public:
     int bottomLedge(int x, int y) const { return ledge(layer_.floorWallDepth, float(distances_.height(x, y)) - 1); }
 private:
     const TunnelLayer &layer_;
+    const World *floor_;
     TunnelDistances distances_;
     std::optional<NoiseHeight> floorNoise_, roofNoise_;
     int floorOffset_ = 0, roofOffset_ = 0;
@@ -4114,6 +4161,113 @@ public:
 private:
     PerlinNoise floor_, sand_, clay_;
 };
+
+// A Custom Cave/Tunnel layer in Floating Dimension mode with the dimension that holds its islands.
+struct FloatingIslands {
+    const TunnelLayer *layer;
+    const World *floor;
+    std::unique_ptr<TunnelHelper> helper;
+    std::unique_ptr<SurfacePattern> pattern;
+    std::unique_ptr<SurfaceObjects> objects;
+    qint64 seed;
+};
+
+// FloatingLayerExporter.render (a first pass exporter): the islands of one chunk, built from the floating dimension's
+// terrain down to the layer's bottom level, with the surface objects of their terrain.
+void renderFloating(RenderedChunk &chunk, int chunkX, int chunkZ, const World &outer, const FloatingIslands &islands,
+                    const ExportSettings &settings, BlockCatalog &catalog, JavaRandom &plantsRandom) {
+    if (chunk.blocks.empty()) { return; }
+    const auto &layer = *islands.layer;
+    const auto &floor = *islands.floor;
+    const auto &pattern = *islands.pattern;
+    const int minimumY = chunk.firstSection * ChunkSize;
+    const int maxY = (chunk.firstSection + int(chunk.blocks.size())) * ChunkSize - 1;
+    const int maxHeight = maxY + 1;
+    const bool bedrock = !pattern.bottomless();
+    const int minZ = bedrock ? minimumY + 1 : minimumY;
+    const auto block = [&](int x, int y, int z) -> Block & {
+        const int index = y - minimumY;
+        return chunk.blocks[index / ChunkSize][(index % ChunkSize) * ChunkColumns + z * ChunkSize + x];
+    };
+    const int tileOffsetX = (chunkX & 7) << 4, tileOffsetZ = (chunkZ & 7) << 4;
+    JavaRandom random(qint64(quint64(islands.seed) + quint64(tileOffsetX * 3 + tileOffsetZ * 5)));
+    // Dimension.getIntHeightAt with Integer.MAX_VALUE for missing tiles, which NotPresentBlock does not affect.
+    const auto floorHeight = [&](QPoint point) {
+        if (!floor.bounds.contains(point)) { return std::numeric_limits<int>::max(); }
+        const auto &cell = floor.at(point);
+        if (!cell.present && !cell.hasHiddenHeightSample) { return std::numeric_limits<int>::max(); }
+        return javaRound(cell.height);
+    };
+    const auto adjacentWater = [&](QPoint point, QPoint step, int height) {
+        const QPoint local((point.x() & 127) + step.x(), (point.y() & 127) + step.y());
+        const auto neighbour = point + step;
+        if (local.x() < 0 || local.x() > 127 || local.y() < 0 || local.y() > 127 || !floor.bounds.contains(neighbour)) { return false; }
+        const auto &cell = floor.at(neighbour);
+        return cell.water == height && !hasLayer(cell, Layer::Lava) && !hasLayer(cell, Layer::Frost) && javaRound(cell.height) < height;
+    };
+    for (int x = 0; x < ChunkSize; ++x) {
+        for (int z = 0; z < ChunkSize; ++z) {
+            const QPoint point(chunkX * ChunkSize + x, chunkZ * ChunkSize + z);
+            if (!islands.helper->distances().set(point.x(), point.y())) { continue; }
+            if (!floor.bounds.contains(point)) { continue; }
+            const auto &cell = floor.at(point);
+            if (hasLayer(cell, Layer::Void)) { continue; }
+            const int height = javaRound(cell.height);
+            const int floorLevel = islands.helper->floorLevel(point.x(), point.y(), height, minZ, maxY);
+            const int bottom = islands.helper->bottomLevel(point.x(), point.y(), minZ, maxY, floorLevel);
+            const int water = cell.water;
+            const bool underWater = water > height;
+            const bool lava = underWater && hasLayer(cell, Layer::Lava);
+            int subsurfaceMax = height - pattern.depth(floor, point, height, false);
+            if (floor.surfaceSettings && floor.surfaceSettings->coverSteepTerrain) {
+                for (const auto step : {QPoint(-1, 0), QPoint(1, 0), QPoint(0, -1), QPoint(0, 1)}) {
+                    subsurfaceMax = std::min(subsurfaceMax, floorHeight(point + step));
+                }
+            }
+            // WorldPainterChunkFactory.applySubSurface and applyTopLayer from the bottom level.
+            const int lowest = std::max(minimumY + (bedrock ? 1 : 0), bottom);
+            for (int y = lowest; y <= std::min(subsurfaceMax, maxY); ++y) { block(x, y, z) = pattern.subsurface(settings, point, y, height); }
+            const int top = std::min(std::max(height, water), maxY);
+            for (int y = std::max(subsurfaceMax + 1, lowest); y <= top; ++y) {
+                if (y <= height) {
+                    const Block base = y == height && hasLayer(cell, Layer::Sand) ? Block::Sand : terrainBlock(cell.terrain);
+                    block(x, y, z) = pattern.topMaterial(cell, point, y, height, base);
+                } else if (y <= water) {
+                    block(x, y, z) = lava ? Block::Lava : Block::Water;
+                }
+            }
+            std::optional<RealisedPlant> object;
+            if (!underWater) {
+                if (SurfaceObjects::growsSugarCane(cell.terrain) && islands.objects->sugarCaneNoise(point.x(), point.y(), z) &&
+                    (adjacentWater(point, {-1, 0}, height) || adjacentWater(point, {1, 0}, height) ||
+                     adjacentWater(point, {0, -1}, height) || adjacentWater(point, {0, 1}, height))) {
+                    const int below = height >= minimumY && height <= maxY ? numericBlock(block(x, height, z), false, catalog).id : 0;
+                    if (random.nextInt(5) > 0 && (below == 2 || below == 3 || below == 12 || below == 83)) {
+                        object = islands.objects->sugarCane(random.nextInt(3) + 1, plantsRandom);
+                    }
+                }
+                if (!object) { object = islands.objects->object(cell.terrain, point.x(), point.y(), 0, plantsRandom); }
+            } else if (!lava) {
+                object = islands.objects->object(cell.terrain, point.x(), point.y(), water - height, plantsRandom);
+            }
+            if (!object) { continue; }
+            // WorldPainterChunkFactory.renderObject.
+            const int y = height + 1;
+            if (y < minimumY || y + object->height >= maxHeight) { continue; }
+            for (int dy = 0; dy < object->height; ++dy) {
+                const auto material = object->material(dy);
+                auto &existing = block(x, y + dy, z);
+                if (existing == Block::Water) {
+                    if (describeBlock(material).containsWater) { existing = catalog.add(material); }
+                    else if (material.properties.contains("waterlogged")) { existing = catalog.add(withProperty(material, "waterlogged", "true")); }
+                } else {
+                    existing = catalog.add(material);
+                }
+            }
+        }
+    }
+    Q_UNUSED(outer)
+}
 
 RenderedChunk renderEdge(const World &world, int chunkX, int chunkZ, const ExportSettings &settings, DimensionKey key,
                          const SurfacePattern &pattern, const BorderTerrain &terrain, bool wall) {
@@ -5150,7 +5304,8 @@ void replaceRegionChunk(QFile &file, quint32 entry, int slot, const QByteArray &
 
 } // namespace
 
-static void exportDimension(const World &world, const World *ceiling, const QDir &output, DimensionKey key, bool separated, qint64 now,
+static void exportDimension(const World &world, const World *ceiling, const QMap<int, const World *> &floatingFloors, const QDir &output,
+                            DimensionKey key, bool separated, qint64 now,
                             const ExportSettings &settings, const std::optional<QRect> &selection, const Progress &progress) {
     const auto regionDirectory = regionPath(key, separated);
     require(output.mkpath(regionDirectory), "Could not create the region directory.");
@@ -5214,7 +5369,9 @@ static void exportDimension(const World &world, const World *ceiling, const QDir
     if (annotations) {
         for (int i = 1; i < int(annotationWool.size()); ++i) { annotationWool[i] = catalog.add(legacyTerrainMaterial(35, annotationWoolData(i))); }
     }
-    const SurfacePattern pattern(world, settings, key, catalog);
+    SurfacePattern pattern(world, settings, key, catalog);
+    StoneMixRandom stoneMixRandom;
+    pattern.shareStoneRandom(&stoneMixRandom);
     const BorderTerrain borderTerrain(world.surfaceSettings ? world.surfaceSettings->terrainSeed : world.seed);
     auto ceilingOptions = settings;
     ceilingOptions.starterChest = false;
@@ -5230,6 +5387,44 @@ static void exportDimension(const World &world, const World *ceiling, const QDir
     if (surfacePlants) { surfaceObjects.emplace(dimensionSeed, nameBasedFormat); }
     std::optional<SurfaceObjectContext> surfaceContext;
     if (surfaceObjects) { surfaceContext.emplace(SurfaceObjectContext{*surfaceObjects, catalog, plantsRandom, dimensionSeed}); }
+    // Floating Dimension layers (FloatingLayerExporter), in Layer.compareTo order like the other first pass exporters.
+    std::vector<FloatingIslands> floatingIslands;
+    {
+        std::vector<std::pair<QString, const TunnelLayer *>> ordered;
+        for (auto it = world.tunnelLayers.cbegin(); it != world.tunnelLayers.cend(); ++it) {
+            if (it->floating && it->exportLayer && !it->painted.isEmpty() && it->painted.count(true)) { ordered.emplace_back(it.key(), &it.value()); }
+        }
+        std::stable_sort(ordered.begin(), ordered.end(), [](const auto &a, const auto &b) {
+            const auto &x = *a.second, &y = *b.second;
+            if (x.exportIndex || y.exportIndex) {
+                if (x.exportIndex && y.exportIndex) { return *x.exportIndex < *y.exportIndex; }
+                return x.exportIndex.has_value();
+            }
+            if (!x.palette.isNull() && !y.palette.isNull() && x.palette != y.palette) { return x.palette < y.palette; }
+            if (x.palette.isNull() != y.palette.isNull()) { return !x.palette.isNull(); }
+            return x.name < y.name || (x.name == y.name && a.first < b.first);
+        });
+        const qint64 outerSeed = world.surfaceSettings ? world.surfaceSettings->terrainSeed : world.seed;
+        for (const auto &[id, layer] : ordered) {
+            require(layer->floorDimensionId && floatingFloors.contains(*layer->floorDimensionId),
+                    "A Floating Dimension layer has no floating dimension in this project.");
+            const auto *floor = floatingFloors.value(*layer->floorDimensionId);
+            require(floor->groundCover.isEmpty() && floor->plantLayers.isEmpty() && floor->objectLayers.isEmpty() && floor->tunnelLayers.isEmpty() &&
+                    floor->combinedLayers.isEmpty() && floor->undergroundPockets.isEmpty() &&
+                    std::none_of(floor->cells.cbegin(), floor->cells.cend(), [](const Cell &cell) {
+                        return cell.present && (cell.cavernLevel || cell.chasmLevel || cell.caveLevel || hasLayer(cell, Layer::Frost) ||
+                                                std::any_of(cell.forest.cbegin(), cell.forest.cend(), [](auto level) { return level > 0; }));
+                    }),
+                    "Layers painted on a floating dimension are not supported by this exporter yet.");
+            require(!layer->applyBiomesAboveGround && !layer->applyBiomesBelowGround,
+                    "Floating dimension biomes are not supported by this exporter yet.");
+            const qint64 floorSeed = floor->surfaceSettings ? floor->surfaceSettings->terrainSeed : floor->seed;
+            floatingIslands.push_back(FloatingIslands{layer, floor, std::make_unique<TunnelHelper>(world, *layer, outerSeed, floor),
+                                                      std::make_unique<SurfacePattern>(*floor, settings, key, catalog),
+                                                      std::make_unique<SurfaceObjects>(floorSeed, nameBasedFormat), floorSeed});
+            floatingIslands.back().pattern->shareStoneRandom(&stoneMixRandom);
+        }
+    }
     const auto renderTerrain = [&](int x, int z, RenderedChunk *prefilled = nullptr) {
         if (selection && !selection->contains(x * ChunkSize, z * ChunkSize)) { return RenderedChunk{}; }
         auto surface = renderChunk(world, x, z, settings, key, pattern, surfaceContext ? &*surfaceContext : nullptr, false, prefilled);
@@ -5248,6 +5443,7 @@ static void exportDimension(const World &world, const World *ceiling, const QDir
                 }
             }
         }
+        for (const auto &island : floatingIslands) { renderFloating(surface, x, z, world, island, settings, catalog, plantsRandom); }
         if (ceiling) {
             const auto roof = renderChunk(*ceiling, x, z, ceilingOptions, key, *ceilingPattern);
             mergeCeiling(surface, roof, *ceiling, !pattern.bottomless());
@@ -5295,7 +5491,7 @@ static void exportDimension(const World &world, const World *ceiling, const QDir
     if (settings.includeCaverns) {
         std::vector<std::pair<QString, const TunnelLayer *>> ordered;
         for (auto it = world.tunnelLayers.cbegin(); it != world.tunnelLayers.cend(); ++it) {
-            if (it->floating) { throw std::runtime_error("Floating dimension layers are not supported by this exporter yet."); }
+            if (it->floating) { continue; }
             if (it->exportLayer && !it->painted.isEmpty() && it->painted.count(true)) { ordered.emplace_back(it.key(), &it.value()); }
         }
         std::stable_sort(ordered.begin(), ordered.end(), [](const auto &a, const auto &b) {
@@ -5840,7 +6036,13 @@ void exportAnvil(const Project &project, const QString &destination, const Expor
         const auto ceiling = project.dimensions.constFind(DimensionKey{.id = key.id, .inverted = true});
         const auto expandedCeiling = ceiling == project.dimensions.cend() ? std::optional<World>{} : expanded(ceiling.value());
         const auto *roof = expandedCeiling ? &*expandedCeiling : ceiling == project.dimensions.cend() ? nullptr : &ceiling.value();
-        exportDimension(detail, roof, output, key, separated, now,
+        QMap<int, const World *> floatingFloors;
+        for (auto it = project.dimensions.cbegin(); it != project.dimensions.cend(); ++it) {
+            if (it.key().id == key.id && !it.key().inverted && it.key().role == DimensionKey::Role::FloatingFloor) {
+                floatingFloors.insert(it.key().layer, &it.value());
+            }
+        }
+        exportDimension(detail, roof, floatingFloors, output, key, separated, now,
                         settings, selection, [&](int percent) {
             return !progress || progress((completed * 99 + percent) / count);
         });

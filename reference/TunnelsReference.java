@@ -57,6 +57,7 @@ public final class TunnelsReference {
         switch (args[0]) {
             case "world" -> build(args[1].equals("112"), new File(args[2]), false, false);
             case "objects-world" -> build(args[1].equals("112"), new File(args[2]), true, false);
+            case "floating-world" -> buildFloating(args[1].equals("112"), new File(args[2]));
             case "roof-world" -> build(args[1].equals("112"), new File(args[2]), true, true);
             case "export" -> export(load(args[1]), new File(args[2]));
             case "preset" -> {
@@ -292,6 +293,75 @@ public final class TunnelsReference {
                 }
             }
         }
+        final var method = WorldIO.class.getDeclaredMethod("getMetadata");
+        method.setAccessible(true);
+        @SuppressWarnings("unchecked")
+        final var metadata = (Map<String, Object>) method.invoke(new WorldIO(world));
+        metadata.put(World2.METADATA_KEY_TIMESTAMP, new Date(FIXED_TIME));
+        try (var out = new ObjectOutputStream(new GZIPOutputStream(new FileOutputStream(file)))) {
+            out.writeObject(metadata);
+            out.writeObject(world);
+        }
+    }
+
+    // A Floating Dimension layer: grass islands with flowers above the surface, built from their own dimension.
+    private static void buildFloating(boolean legacy, File file) throws Exception {
+        final var platform = legacy ? DefaultPlugin.JAVA_ANVIL : DefaultPlugin.JAVA_ANVIL_1_21_11;
+        final int minHeight = legacy ? 0 : -64, maxHeight = legacy ? 256 : 320;
+        final var factory = TileFactoryFactory.createFlatTileFactory(123L, Terrain.STONE, minHeight, maxHeight, 58, minHeight, false, false);
+        factory.setTheme(org.pepsoft.worldpainter.themes.SimpleTheme.createSingleTerrain(Terrain.STONE, minHeight, maxHeight, minHeight));
+        final var world = new World2(platform, 123L, factory);
+        world.setName("Controlled Tunnels");
+        world.setSpawnPoint(new Point(64, 64));
+        world.setMapFeatures(false);
+        world.setCreateGoodiesChest(false);
+        final var surface = world.getDimension(Dimension.Anchor.NORMAL_DETAIL);
+        surface.setLayerSettings(Resources.INSTANCE, null);
+        final Tile tile = factory.createTile(0, 0), second = factory.createTile(1, 0);
+        surface.addTile(tile);
+        surface.addTile(second);
+        for (Tile area : List.of(tile, second)) {
+            for (int x = 0; x < 128; x++) {
+                for (int z = 0; z < 128; z++) { area.setHeight(x, z, 52 + (x * 7 + z * 3 + area.getX() * 11) % 13); }
+            }
+        }
+        final List<TunnelLayer> layers = new ArrayList<>();
+        for (int i = 0; i < 2; i++) {
+            final var layer = new TunnelLayer(i == 0 ? "Islands" : "Sheer islands", TunnelLayer.LayerMode.FLOATING, i == 0 ? Color.MAGENTA : Color.PINK, platform);
+            final var field = Layer.class.getDeclaredField("id");
+            field.setAccessible(true);
+            field.set(layer, i == 0 ? "Reference floating islands" : "Reference floating sheer");
+            layer.setFloorMode(TunnelLayer.Mode.CUSTOM_DIMENSION);
+            layer.setRoofMode(i == 0 ? TunnelLayer.Mode.FIXED_HEIGHT_ABOVE_FLOOR : TunnelLayer.Mode.FIXED_HEIGHT);
+            layer.setRoofLevel(i == 0 ? 14 : 96);
+            layer.setRoofWallDepth(6);
+            layer.setBottomEdgeShape(i == 0 ? TunnelLayer.EdgeShape.ROUNDED : TunnelLayer.EdgeShape.SHEER);
+            if (i == 0) { layer.setRoofNoise(new NoiseSettings(17L, 4, 2, 1.0f)); }
+            final int id = i;
+            final long seed = surface.getSeed() + 1 + id;
+            final var floorFactory = TileFactoryFactory.createNoiseTileFactory(seed, Terrain.GRASS, minHeight, maxHeight, i == 0 ? 110 : 104, 60, false, false, 8, 1.0f);
+            final var floor = new Dimension(world, null, seed, floorFactory,
+                    new Dimension.Anchor(0, Dimension.Role.FLOATING_FLOOR, false, id));
+            floor.setLayerSettings(Resources.INSTANCE, null);
+            world.addDimension(floor);
+            layer.setFloorDimensionId(id);
+            layers.add(layer);
+        }
+        surface.setCustomLayers(new ArrayList<>(layers));
+        for (int x = 8; x < 120; x++) {
+            for (int z = 8; z < 70; z++) {
+                if ((x - 64) * (x - 64) / 3 + (z - 38) * (z - 38) <= 900) { tile.setBitLayerValue(layers.get(0), x, z, true); }
+            }
+        }
+        for (Tile area : List.of(tile, second)) {
+            for (int x = 0; x < 128; x++) {
+                for (int z = 84; z < 118; z++) {
+                    if (area == second && x > 50) { continue; }
+                    area.setBitLayerValue(layers.get(1), x, z, true);
+                }
+            }
+        }
+        for (TunnelLayer layer : layers) { layer.updateFloorDimension(surface, layer.getName() + " Floor"); }
         final var method = WorldIO.class.getDeclaredMethod("getMetadata");
         method.setAccessible(true);
         @SuppressWarnings("unchecked")
