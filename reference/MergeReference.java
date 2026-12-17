@@ -1,0 +1,151 @@
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
+import java.nio.ByteBuffer;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.io.RandomAccessFile;
+import java.util.Set;
+import java.util.UUID;
+import java.util.zip.GZIPInputStream;
+import java.util.zip.GZIPOutputStream;
+import org.pepsoft.minecraft.MC118AnvilChunk;
+import org.pepsoft.worldpainter.Configuration;
+import org.pepsoft.worldpainter.Dimension;
+import org.pepsoft.worldpainter.Terrain;
+import org.pepsoft.worldpainter.WPContext;
+import org.pepsoft.worldpainter.World2;
+import org.pepsoft.worldpainter.WorldIO;
+import org.pepsoft.worldpainter.exporting.JavaWorldExporter;
+import org.pepsoft.worldpainter.exporting.WorldExportSettings;
+import org.pepsoft.worldpainter.layers.Frost;
+import org.pepsoft.worldpainter.merging.JavaWorldMerger;
+import org.pepsoft.worldpainter.plugins.WPPluginManager;
+
+// Reference data for merging a WorldPainter project into an existing Minecraft save (JavaWorldMerger).
+//   edit <in.world> <out.world>                 raise, lower, repaint and frost parts of the surface
+//   export <in.world> <dir>                     export with the controlled settings (the "existing" save)
+//   merge <project.world> <save dir> <variant>  merge into the save in place; variant is one of
+//                                               default, replace, clear, underground
+// Exports and merges skip caves, lighting, leaf distances and resources, and pin the clock, like the other harnesses.
+public class MergeReference {
+    private static final long FIXED_TIME = 1700000000000L;
+    private static final Set<WorldExportSettings.Step> SKIPPED = Set.of(WorldExportSettings.Step.CAVES,
+            WorldExportSettings.Step.LIGHTING, WorldExportSettings.Step.LEAVES, WorldExportSettings.Step.RESOURCES);
+
+    public static void main(String[] args) throws Exception {
+        Configuration.setInstance(new Configuration());
+        WPPluginManager.initialise(UUID.fromString("315a64a1-1458-4b13-8a01-f4d95eae057c"), WPContext.INSTANCE);
+        final World2 world = load(args[1]);
+        final var fluidRandom = MC118AnvilChunk.class.getDeclaredField("RANDOM");
+        fluidRandom.setAccessible(true);
+        ((java.util.Random) fluidRandom.get(null)).setSeed(FIXED_TIME);
+        switch (args[0]) {
+            case "edit" -> {
+                final Dimension surface = world.getDimension(Dimension.Anchor.NORMAL_DETAIL);
+                for (int x = 20; x < 44; x++) {
+                    for (int z = 20; z < 44; z++) {
+                        surface.setHeightAt(x, z, surface.getHeightAt(x, z) + 9);
+                    }
+                }
+                for (int x = 70; x < 90; x++) {
+                    for (int z = 60; z < 84; z++) {
+                        surface.setHeightAt(x, z, surface.getHeightAt(x, z) - 7);
+                        surface.setTerrainAt(x, z, Terrain.SAND);
+                    }
+                }
+                for (int x = 100; x < 120; x++) {
+                    for (int z = 10; z < 30; z++) {
+                        surface.setBitLayerValueAt(Frost.INSTANCE, x, z, true);
+                    }
+                }
+                for (int x = 5; x < 9; x++) {
+                    for (int z = 100; z < 104; z++) {
+                        surface.setBitLayerValueAt(org.pepsoft.worldpainter.layers.Void.INSTANCE, x, z, true);
+                    }
+                }
+                try (var out = new FileOutputStream(args[2])) { new WorldIO(world).save(out); }
+            }
+            case "export" -> {
+                final var folder = Files.createDirectories(Path.of(args[2])).toFile();
+                new JavaWorldExporter(world, new WorldExportSettings(null, null, SKIPPED)).export(folder, world.getName(), null, null);
+                normalizeClock(folder.toPath().resolve(world.getName()));
+            }
+            case "merge" -> {
+                final File save = new File(args[2]);
+                final File backup = new File(save.getParentFile(), save.getName() + ".backup");
+                final var merger = new JavaWorldMerger(world, new WorldExportSettings(null, null, SKIPPED), save, world.getPlatform());
+                switch (args[3]) {
+                    case "default" -> {
+                        merger.setMergeBlocksAboveGround(true);
+                        merger.setMergeBlocksUnderground(true);
+                        merger.setMergeBiomesAboveGround(true);
+                    }
+                    case "replace" -> merger.setReplaceChunks(true);
+                    case "clear" -> {
+                        merger.setMergeBlocksAboveGround(true);
+                        merger.setMergeBiomesAboveGround(true);
+                        merger.setMergeBiomesUnderground(true);
+                        merger.setClearTrees(true);
+                        merger.setClearVegetation(true);
+                        merger.setClearManMadeAboveGround(true);
+                        merger.setClearManMadeBelowGround(true);
+                        merger.setClearResources(true);
+                        merger.setFillCaves(true);
+                        merger.setSurfaceMergeDepth(3);
+                    }
+                    case "underground" -> {
+                        merger.setMergeBlocksUnderground(true);
+                        merger.setMergeBiomesUnderground(true);
+                    }
+                    default -> throw new IllegalArgumentException(args[3]);
+                }
+                merger.performSanityChecks();
+                merger.merge(backup, null);
+                if (merger.getWarnings() != null) { System.out.println("Warnings: " + merger.getWarnings()); }
+                normalizeClock(save.toPath());
+            }
+            default -> throw new IllegalArgumentException(args[0]);
+        }
+    }
+
+    private static World2 load(String path) throws Exception {
+        final var io = new WorldIO();
+        try (var in = new FileInputStream(path)) { io.load(in); }
+        return io.getWorld();
+    }
+
+    private static void fixTimestamp(byte[] nbt, String tag) {
+        final byte[] name = tag.getBytes(java.nio.charset.StandardCharsets.US_ASCII);
+        final byte[] marker = ByteBuffer.allocate(3 + name.length).put((byte) 4).putShort((short) name.length).put(name).array();
+        for (int i = 0; i <= nbt.length - marker.length - 8; i++) {
+            if (java.util.Arrays.equals(nbt, i, i + marker.length, marker, 0, marker.length)) {
+                ByteBuffer.wrap(nbt).putLong(i + marker.length, FIXED_TIME);
+                return;
+            }
+        }
+        throw new IllegalStateException(tag + " was not written");
+    }
+
+    private static void normalizeClock(Path world) throws Exception {
+        final Path path = world.resolve("level.dat");
+        final byte[] level;
+        try (var in = new GZIPInputStream(Files.newInputStream(path))) { level = in.readAllBytes(); }
+        fixTimestamp(level, "LastPlayed");
+        try (var out = new GZIPOutputStream(Files.newOutputStream(path))) { out.write(level); }
+        Files.write(world.resolve("session.lock"), ByteBuffer.allocate(8).putLong(FIXED_TIME).array());
+        try (var files = Files.walk(world)) {
+            for (var region : files.filter(entry -> entry.toString().endsWith(".mca")).toList()) {
+                try (var file = new RandomAccessFile(region.toFile(), "rw")) {
+                    for (int slot = 0; slot < 1024; slot++) {
+                        file.seek(4L * slot);
+                        if (file.readInt() != 0) {
+                            file.seek(4096 + 4L * slot);
+                            file.writeInt((int) (FIXED_TIME / 1000));
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

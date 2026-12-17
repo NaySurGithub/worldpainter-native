@@ -29,6 +29,9 @@ struct ExportSettings {
     std::optional<qint64> clockMillis;
     // Seed for the shared random generator that picks plant facings and variations; random when absent.
     std::optional<qint64> plantSeed;
+    // Internal, for merging: write the chunks as WorldPainter's first and second passes leave them, without
+    // post-processing, fluid updates, leaf distances, lighting or object fixups (JavaWorldMerger merges them first).
+    bool firstPassesOnly = false;
 };
 
 // Return false from the progress callback to cancel before committing the destination.

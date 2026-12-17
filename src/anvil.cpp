@@ -4727,7 +4727,7 @@ void calculateLeafDistances(RenderCache &chunks, QRect area, BlockCatalog &catal
 QByteArray chunkData(RenderedChunk &chunk, int chunkX, int chunkZ, qint64 now, const ExportSettings &settings, const BlockCatalog &catalog,
                      const ChunkLight &lighting = {}, std::vector<int> *writtenSections = nullptr) {
     if (chunk.blocks.empty()) { return {}; }
-    finishGrass(chunk, catalog);
+    if (!settings.firstPassesOnly) { finishGrass(chunk, catalog); }
     // Chunks that a fixup may read back keep their entities and ticks, so copy rather than move them.
     auto blockEntities = chunk.blockEntities;
     if (chunk.reread) {
@@ -6157,7 +6157,7 @@ static void exportDimension(const World &world, const World *ceiling, const QMap
             if (ready(region)) { mine[region] = std::move(*fixups); }
         }
         for (const auto &[region, fixups] : mine.ordered()) { pendingFixups.remove(region); }
-        if (!mine.empty()) {
+        if (!mine.empty() && !settings.firstPassesOnly) {
             std::vector<std::pair<QPoint, std::vector<ObjectPlacementFixup> *>> batches;
             for (const auto &[region, fixups] : mine.ordered()) { batches.emplace_back(region, fixups); }
             performFixups(batches);
@@ -6520,7 +6520,7 @@ static void exportDimension(const World &world, const World *ceiling, const QMap
         }
         for (auto &[position, chunk] : cache) { addFeatures(chunk, position.first, position.second); }
         phase("postprocess");
-        {
+        if (!settings.firstPassesOnly) {
             const int maxHeight = (key == Overworld || oldHeight ? lastBuildHeight(settings.edition) : 255) + 1;
             CacheObjectWorld target(cache, catalog, minY, maxHeight, settings.edition != Edition::Java112 && settings.edition != Edition::McRegion);
             if (std::any_of(featureLayers.cbegin(), featureLayers.cend(), [](const FeatureLayer &layer) { return !layer.plants; }) ||
@@ -6537,8 +6537,8 @@ static void exportDimension(const World &world, const World *ceiling, const QMap
             previous.reset();
         }
         phase("fluids");
-        if (lush) { validateCavePlants(cache, core, *lush, catalog); }
-        if (legacyFlow) { flowLegacyFluids(cache, QRect(QPoint(minX, minZ), QPoint(maxX, maxZ)), catalog); }
+        if (lush && !settings.firstPassesOnly) { validateCavePlants(cache, core, *lush, catalog); }
+        if (legacyFlow && !settings.firstPassesOnly) { flowLegacyFluids(cache, QRect(QPoint(minX, minZ), QPoint(maxX, maxZ)), catalog); }
         if (fluids) { scheduleFluidUpdates(cache, QRect(QPoint(minX, minZ), QPoint(maxX, maxZ)), fluidRandom, catalog); }
         phase("leaves");
         if (leafDistances) { calculateLeafDistances(cache, QRect(QPoint(rx * 32 - 1, rz * 32 - 1), QPoint(rx * 32 + 32, rz * 32 + 32)), catalog); }
@@ -6559,7 +6559,7 @@ static void exportDimension(const World &world, const World *ceiling, const QMap
         finishRegion(*previous);
         previous.reset();
     }
-    if (!pendingFixups.empty()) {
+    if (!pendingFixups.empty() && !settings.firstPassesOnly) {
         std::vector<std::pair<QPoint, std::vector<ObjectPlacementFixup> *>> batches;
         for (const auto &[region, fixups] : pendingFixups.ordered()) { batches.emplace_back(region, fixups); }
         performFixups(batches);

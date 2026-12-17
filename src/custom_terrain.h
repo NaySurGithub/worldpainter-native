@@ -30,6 +30,13 @@ struct TerrainMaterialInfo {
     bool vegetation = false;
     // The properties this block type supports (Material.hasProperty), whether or not they are set.
     QStringList properties;
+    // Further columns of WorldPainter's materials database (Material.terrain, resource, tileEntity, treeRelated), and
+    // whether the block is in it at all.
+    bool terrain = false;
+    bool resource = false;
+    bool tileEntity = false;
+    bool treeRelated = false;
+    bool known = false;
 };
 
 TerrainMaterialInfo terrainMaterialInfo(const TerrainMaterial &material);

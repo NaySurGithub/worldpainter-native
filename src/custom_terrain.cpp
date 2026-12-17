@@ -459,7 +459,8 @@ TerrainMaterialInfo terrainMaterialInfo(const TerrainMaterial &material) {
             if (fields.size() < 18) { continue; }
             auto &rows = result[QString::fromUtf8(fields[0])];
             rows.append({QString::fromUtf8(fields[1]), {fields[3].toInt(), fields[13].toInt(), fields[6] == "true", fields[7] == "true",
-                fields[15] == "true", fields[0].endsWith("_leaves"), fields[16].toUInt(nullptr, 16), fields[4] == "true", fields[14] == "true", fields[12] == "true", propertyNames(fields[2])}});
+                fields[15] == "true", fields[0].endsWith("_leaves"), fields[16].toUInt(nullptr, 16), fields[4] == "true", fields[14] == "true", fields[12] == "true", propertyNames(fields[2]),
+                fields[5] == "true", fields[8] == "true", fields[9] == "true", fields[11] == "true", true}});
         }
         return result;
     }();
