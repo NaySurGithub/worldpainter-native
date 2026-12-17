@@ -1172,6 +1172,10 @@ void Document::setPlantLayer(QString id, std::optional<PlantLayer> settings) {
         require(layers.contains(id) || layers.size() < 1024, "This dimension has reached the Plants layer limit.");
         settings->name = settings->name.trimmed();
         require(validPlantLayer(*settings), "Enter a name and valid plant settings.");
+        if (settings->annotation) {
+            settings->exportLayer = false;
+            settings->plants.clear();
+        }
         settings->painted = layers.value(id).painted;
         layers.insert(id, std::move(*settings));
     } else {
@@ -2411,7 +2415,8 @@ static void writePlantLayers(const World &world, QDataStream &stream) {
         const auto &layer = it.value();
         for (const auto *text : {&it.key(), &layer.name, &layer.description, &layer.palette}) { writeBytes(text->toUtf8()); }
         const quint8 flags = quint8(layer.hidden) | (quint8(layer.exportLayer) << 1) | (quint8(layer.discrete) << 2) |
-            (quint8(layer.generateFarmland) << 3) | (quint8(layer.onlyOnValidBlocks) << 4) | (quint8(layer.palette.isNull()) << 5);
+            (quint8(layer.generateFarmland) << 3) | (quint8(layer.onlyOnValidBlocks) << 4) | (quint8(layer.palette.isNull()) << 5) |
+            (quint8(layer.annotation) << 6);
         stream << qint32(layer.exportIndex.value_or(-1)) << qint32(layer.paletteIndex.value_or(-1)) << quint32(layer.color)
                << double(layer.opacity) << qint32(layer.biome) << flags << quint16(layer.plants.size());
         for (const auto &plant : layer.plants) {
@@ -2463,6 +2468,8 @@ static void readPlantLayers(World &world, QDataStream &stream, QIODevice &file, 
         layer.discrete = flags & 4;
         layer.generateFarmland = flags & 8;
         layer.onlyOnValidBlocks = flags & 16;
+        layer.annotation = flags & 64;
+        if (layer.annotation) { layer.exportLayer = false; }
         for (int j = 0; j < plants; ++j) {
             quint8 present;
             stream >> present;

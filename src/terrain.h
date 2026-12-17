@@ -262,6 +262,8 @@ struct PlantLayer {
     QByteArray pattern;
     bool generateFarmland = true;
     bool onlyOnValidBlocks = true;
+    // A CustomAnnotationLayer: a one-bit layer for notes on the map that never exports and has no plants.
+    bool annotation = false;
     QVector<std::optional<PlantSetting>> plants;
     QBitArray painted;
     bool operator==(const PlantLayer &) const = default;

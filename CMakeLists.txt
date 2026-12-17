@@ -157,6 +157,8 @@ if(BUILD_TESTING)
     add_test(NAME trees_export_1_12 COMMAND worldpainter_checks --export-region
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/trees-1.12.world" 112 "${CMAKE_CURRENT_BINARY_DIR}/trees-1.12"
         c917d1aa0eaa5bcb62111ec840e4ab062f9c50487fbf7e424f60539266550c2a)
+    add_test(NAME custom_annotations COMMAND worldpainter_checks --custom-annotations
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/custom-annotations.world" "${CMAKE_CURRENT_BINARY_DIR}/custom-annotations")
     add_test(NAME tree_settings COMMAND worldpainter_checks --tree-settings "${CMAKE_CURRENT_BINARY_DIR}/tree-settings")
     add_test(NAME surface_objects_1_21_11 COMMAND worldpainter_checks --export-region
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/surface-objects-1.21.11.world" 12111 "${CMAKE_CURRENT_BINARY_DIR}/surface-objects-1.21.11"

@@ -656,6 +656,7 @@ void Editor::buildMenus() {
     edit->addAction("Underground Pockets…", this, &Editor::manageUndergroundPockets)->setObjectName("UndergroundPocketsAction");
     edit->addAction("Combined Layers…", this, &Editor::manageCombinedLayers)->setObjectName("CombinedLayersAction");
     edit->addAction("Tree layers…", this, &Editor::manageTreeLayers)->setObjectName("TreeLayersAction");
+    edit->addAction("Custom annotations…", this, &Editor::manageAnnotationLayers)->setObjectName("CustomAnnotationsAction");
     edit->addAction("Place text…", QKeySequence(QStringLiteral("X")), this, &Editor::placeText)->setObjectName("PlaceTextAction");
     auto *exportAnnotations = edit->addAction("Export annotations as wool");
     exportAnnotations->setCheckable(true);
@@ -1089,6 +1090,76 @@ void Editor::manageObjectLayers() {
     }
 }
 
+void Editor::manageAnnotationLayers() {
+    if (busy_) { return; }
+    const auto &layers = document_.world().plantLayers;
+    QDialog dialog(this);
+    dialog.setObjectName("CustomAnnotationLayers");
+    auto *layout = form(dialog, "Custom annotations");
+    auto *choices = new QComboBox(&dialog);
+    choices->setObjectName("AnnotationLayer");
+    choices->addItem("New annotation layer", QString());
+    for (auto it = layers.cbegin(); it != layers.cend(); ++it) {
+        if (it->annotation) { choices->addItem(swatch(QColor::fromRgb(it->color)), it->name, it.key()); }
+    }
+    choices->setCurrentIndex(std::max(0, choices->findData(canvas_->brush().groundCover)));
+    layout->addRow("Layer", choices);
+    auto *name = new QLineEdit(&dialog);
+    name->setObjectName("AnnotationName");
+    auto *description = new QLineEdit(&dialog);
+    auto *colorButton = new QPushButton(&dialog);
+    QRgb color = 0xffffff00;
+    const auto showColor = [&] { colorButton->setIcon(swatch(QColor::fromRgb(color))); colorButton->setText(QColor::fromRgb(color).name()); };
+    connect(colorButton, &QPushButton::clicked, &dialog, [&] {
+        const auto chosen = QColorDialog::getColor(QColor::fromRgb(color), &dialog, "Annotation colour");
+        if (chosen.isValid()) { color = chosen.rgb(); showColor(); }
+    });
+    layout->addRow("Name", name);
+    layout->addRow("Description", description);
+    layout->addRow("Colour", colorButton);
+    const auto show = [&] {
+        const auto id = choices->currentData().toString();
+        const auto layer = layers.value(id, PlantLayer{.name = "My Custom Annotation", .description = "A custom annotations layer",
+                                                       .color = 0xffffff00, .exportLayer = false, .annotation = true});
+        name->setText(layer.name);
+        description->setText(layer.description);
+        color = layer.color;
+        showColor();
+    };
+    connect(choices, &QComboBox::currentIndexChanged, &dialog, show);
+    show();
+    auto *buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog);
+    auto *remove = buttons->addButton("Remove", QDialogButtonBox::DestructiveRole);
+    constexpr int Remove = 2;
+    connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
+    connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+    connect(remove, &QPushButton::clicked, &dialog, [&] { dialog.done(Remove); });
+    const auto refresh = [&] { remove->setEnabled(choices->currentIndex() > 0); };
+    connect(choices, &QComboBox::currentIndexChanged, &dialog, refresh);
+    refresh();
+    layout->addRow(buttons);
+    const int result = dialog.exec();
+    if (result == QDialog::Rejected) { return; }
+    auto id = choices->currentData().toString();
+    try {
+        if (result == Remove) {
+            document_.setPlantLayer(id, std::nullopt);
+            return;
+        }
+        auto layer = layers.value(id, PlantLayer{.exportLayer = false, .annotation = true});
+        layer.name = name->text();
+        layer.description = description->text();
+        layer.color = color;
+        if (id.isEmpty()) { id = QUuid::createUuid().toString(QUuid::WithoutBraces); }
+        document_.setPlantLayer(id, layer);
+        auto &brush = canvas_->brush();
+        brush.groundCover = id;
+        brush.undergroundPockets.clear();
+        brush.combinedLayer.clear();
+        selectTool(Tool::Layer);
+    } catch (const std::exception &error) { showError(QString::fromUtf8(error.what())); }
+}
+
 void Editor::managePlants() {
     const auto &layers = document_.world().plantLayers;
     QDialog picker(this);
@@ -1097,6 +1168,7 @@ void Editor::managePlants() {
     auto *choices = new QComboBox(&picker);
     choices->addItem("New Plants layer", QString());
     for (auto it = layers.cbegin(); it != layers.cend(); ++it) {
+        if (it->annotation) { continue; }
         choices->addItem(swatch(QColor::fromRgb(it->color)), it->name, it.key());
     }
     choices->setCurrentIndex(std::max(0, choices->findData(canvas_->brush().groundCover)));

@@ -588,6 +588,7 @@ public final class ProjectReference {
         types.put("chasmsSettings", new ChasmsSettings());
         types.put("cavesSettings", new CavesSettings());
         types.put("frostSettings", new FrostSettings());
+        types.put("customAnnotationLayer", new org.pepsoft.worldpainter.layers.CustomAnnotationLayer("Schema annotation", "", java.awt.Color.YELLOW));
         types.put("treeLayerSettings", new org.pepsoft.worldpainter.layers.exporters.TreesExporter.TreeLayerSettings<>(DeciduousForest.INSTANCE));
         types.put("annotationSettings", new AnnotationsSettings());
         types.put("decorationSettings", new CaveDecorationSettings());
@@ -726,6 +727,37 @@ public final class ProjectReference {
                 final var surface = load(args[1]).getDimension(Dimension.Anchor.NORMAL_DETAIL);
                 try (var out = new ObjectOutputStream(new GZIPOutputStream(Files.newOutputStream(Path.of(args[3]))))) {
                     out.writeObject(combinedLayer(surface, args[2]));
+                }
+            }
+            case "custom-annotations" -> {
+                // A flat project with a CustomAnnotationLayer painted in a square.
+                final var world = flatWorld("Created in C++ 🌍");
+                final var surface = world.getDimension(Dimension.Anchor.NORMAL_DETAIL);
+                final var notes = new org.pepsoft.worldpainter.layers.CustomAnnotationLayer("Survey notes", "Where to build", new java.awt.Color(0x33aa77));
+                final var id = org.pepsoft.worldpainter.layers.Layer.class.getDeclaredField("id");
+                id.setAccessible(true);
+                id.set(notes, "Reference notes");
+                surface.setCustomLayers(new java.util.ArrayList<>(java.util.List.of(notes)));
+                for (int z = 10; z < 20; z++) {
+                    for (int x = 30; x < 45; x++) { surface.setBitLayerValueAt(notes, x, z, true); }
+                }
+                write(args[1], world, null);
+            }
+            case "check-custom-annotations" -> {
+                // Prints every CustomAnnotationLayer with its colour and the number of painted columns.
+                final var surface = load(args[1]).getDimension(Dimension.Anchor.NORMAL_DETAIL);
+                for (final var layer : surface.getCustomLayers()) {
+                    if (!(layer instanceof org.pepsoft.worldpainter.layers.CustomAnnotationLayer)) { continue; }
+                    int painted = 0;
+                    for (final var tile : surface.getTiles()) {
+                        for (int x = 0; x < 128; x++) {
+                            for (int z = 0; z < 128; z++) { if (tile.getBitLayerValue(layer, x, z)) { painted++; } }
+                        }
+                    }
+                    final var colour = org.pepsoft.worldpainter.layers.CustomLayer.class.getDeclaredField("colour");
+                    colour.setAccessible(true);
+                    System.out.println(layer.getId() + " '" + layer.getName() + "' '" + layer.getDescription() + "' colour="
+                            + Integer.toHexString(colour.getInt(layer)) + " export=" + ((org.pepsoft.worldpainter.layers.CustomLayer) layer).isExport() + " painted=" + painted);
                 }
             }
             case "check-tree-settings" -> {

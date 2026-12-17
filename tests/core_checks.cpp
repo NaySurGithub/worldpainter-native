@@ -994,6 +994,54 @@ int main(int argc, char **argv) {
             std::cout << digest.constData() << '\n';
             return 0;
         }
+        if (arguments.size() == 4 && arguments[1] == "--custom-annotations") {
+            // --custom-annotations <java fixture> <folder>: CustomAnnotationLayer import, painting, saving and export.
+            using namespace wp;
+            const QDir folder(arguments[3]);
+            require(folder.mkpath("."), "Could not create the custom annotations folder");
+            const auto imported = readLegacyWorld(arguments[2]);
+            const QString id = "Reference notes";
+            const auto &notes = imported.world.plantLayers.value(id);
+            require(notes.annotation && !notes.exportLayer && notes.name == "Survey notes" && notes.description == "Where to build" &&
+                    notes.color == 0xff33aa77 && notes.painted.count(true) == 150, "The CustomAnnotationLayer imports from Java");
+            const auto unchanged = folder.filePath("unchanged.world");
+            writeLegacyCopy(imported.sourceBytes, imported.project(), unchanged);
+            QFile copy(unchanged);
+            require(copy.open(QIODevice::ReadOnly) && copy.readAll() == imported.sourceBytes, "An unedited Java copy keeps its bytes");
+            Document document;
+            document.replace(imported.project());
+            document.applyBrush(Brush{.tool = Tool::Layer, .shape = BrushShape::Square, .radius = 2, .strength = 100, .groundCover = id}, {100, 100});
+            require(document.world().hasBitLayer(id, {100, 100}), "The layer brush paints a custom annotation layer");
+            auto renamed = document.world().plantLayers.value(id);
+            renamed.name = "Building plots";
+            renamed.color = 0xffcc4411;
+            document.setPlantLayer(id, renamed);
+            document.setPlantLayer("Native notes", PlantLayer{.name = "Native notes", .color = 0xff2255ee, .exportLayer = false, .annotation = true});
+            document.applyBrush(Brush{.tool = Tool::Layer, .shape = BrushShape::Square, .radius = 1, .strength = 100, .groundCover = "Native notes"}, {5, 5});
+            const auto edited = document.world();
+            const auto workspace = folder.filePath("notes.wpnative");
+            writeWorkspace(document.project(), workspace);
+            require(readWorkspace(workspace).dimensions.value(Overworld).plantLayers == edited.plantLayers, "Native projects keep custom annotation layers");
+            const auto changedCopy = folder.filePath("edited.world");
+            writeLegacyCopy(imported.sourceBytes, document.project(), changedCopy);
+            require(readLegacyWorld(changedCopy).world.plantLayers == edited.plantLayers, "Java copies keep edited custom annotation layers");
+            const auto created = folder.filePath("created.world");
+            writeJavaProject(document.project(), created, 1700000000000LL);
+            require(readLegacyWorld(created).world.plantLayers == edited.plantLayers, "New Java projects keep custom annotation layers");
+            // Custom annotations never export: the region is the same without them.
+            const ExportSettings options{.mode = ExportSettings::Mode::Survival, .allowCommands = false, .edition = ExportSettings::Edition::Java12111,
+                .layout = ExportSettings::Layout::WorldPainter, .subsurface = ExportSettings::Subsurface::Project, .clockMillis = 1700000000000LL};
+            auto without = document.project();
+            without.dimensions[Overworld].plantLayers.clear();
+            QDir(folder.filePath("with")).removeRecursively();
+            QDir(folder.filePath("without")).removeRecursively();
+            exportAnvil(document.project(), folder.filePath("with"), options);
+            exportAnvil(without, folder.filePath("without"), options);
+            QFile with(folder.filePath("with/region/r.0.0.mca")), plain(folder.filePath("without/region/r.0.0.mca"));
+            require(with.open(QIODevice::ReadOnly) && plain.open(QIODevice::ReadOnly) && with.readAll() == plain.readAll(),
+                    "Custom annotation layers do not change the export");
+            return 0;
+        }
         if (arguments.size() == 3 && arguments[1] == "--tree-settings") {
             // --tree-settings <folder>: tree layer paint and settings through native, new Java and edited Java projects.
             using namespace wp;

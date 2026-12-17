@@ -29,6 +29,7 @@ constexpr auto GroundCoverClass = "org.pepsoft.worldpainter.layers.groundcover.G
 constexpr auto UndergroundPocketsClass = "org.pepsoft.worldpainter.layers.pockets.UndergroundPocketsLayer";
 constexpr auto CombinedLayerClass = "org.pepsoft.worldpainter.layers.CombinedLayer";
 constexpr auto PlantLayerClass = "org.pepsoft.worldpainter.layers.plants.PlantLayer";
+constexpr auto AnnotationLayerClass = "org.pepsoft.worldpainter.layers.CustomAnnotationLayer";
 constexpr auto ObjectLayerClass = "org.pepsoft.worldpainter.layers.Bo2Layer";
 
 const Object &field(const Object &object, const QString &name) {
@@ -37,7 +38,7 @@ const Object &field(const Object &object, const QString &name) {
 }
 
 bool isCustomLayer(const Object *layer, QStringView id, bool bitLayer) {
-    if (!layer || !(bitLayer ? layer->is(GroundCoverClass) || layer->is(PlantLayerClass) : layer->is(UndergroundPocketsClass) || layer->is(CombinedLayerClass) || layer->is(ObjectLayerClass))) {
+    if (!layer || !(bitLayer ? layer->is(GroundCoverClass) || layer->is(PlantLayerClass) || layer->is(AnnotationLayerClass) : layer->is(UndergroundPocketsClass) || layer->is(CombinedLayerClass) || layer->is(ObjectLayerClass))) {
         return false;
     }
     const auto *identity = layer->get("id");
@@ -334,8 +335,29 @@ private:
         return value;
     }
 
+    Object &annotationLayer(const QString &id, const PlantLayer &settings) {
+        auto &value = clone(type("customAnnotationLayer"));
+        value.fields["id"] = &string(id);
+        value.fields["name"] = &string(settings.name);
+        value.fields["description"] = settings.description.isNull() ? nullptr : &string(settings.description);
+        value.fields["palette"] = layerPalette(settings.palette);
+        value.fields["index"] = settings.exportIndex ? &integer(*settings.exportIndex) : nullptr;
+        value.fields["paletteIndex"] = settings.paletteIndex ? &integer(*settings.paletteIndex) : nullptr;
+        const auto &bytes = field(*tallTile_, "terrain");
+        value.fields["storedIcon"] = settings.icon.isEmpty() ? nullptr : &array(bytes, settings.icon);
+        value.fields["storedPattern"] = settings.pattern.isEmpty() ? nullptr : &array(bytes, settings.pattern);
+        // CustomAnnotationLayer never exports but keeps CustomLayer's "export" field at its default.
+        value.scalars["colour"] = qint32(settings.color);
+        value.scalars["biome"] = settings.biome;
+        value.scalars["discrete"] = settings.discrete;
+        value.scalars["hide"] = settings.hidden;
+        value.scalars["opacity"] = std::bit_cast<quint32>(settings.opacity);
+        return value;
+    }
+
     Object &plantLayer(const QString &id, const PlantLayer &settings) {
         if (id.isEmpty() || settings.name.isEmpty()) { throw std::runtime_error("Invalid Plants layer definition."); }
+        if (settings.annotation) { return annotationLayer(id, settings); }
         const auto &prototype = type("plantLayer");
         auto &value = clone(prototype);
         value.fields["id"] = &string(id);
@@ -1719,7 +1741,7 @@ private:
             if (entry != existingEnums_.end()) { return entry->second; }
         } else if (value->kind == Object::Kind::Instance &&
                    value->descriptor->text.startsWith("org.pepsoft.worldpainter.layers.") &&
-                   !value->is(GroundCoverClass) && !value->is(UndergroundPocketsClass) && !value->is(CombinedLayerClass) && !value->is(PlantLayerClass) &&
+                   !value->is(GroundCoverClass) && !value->is(UndergroundPocketsClass) && !value->is(CombinedLayerClass) && !value->is(PlantLayerClass) && !value->is(AnnotationLayerClass) &&
                    value->get("id") && value->get("id")->kind == Object::Kind::String) {
             layerName = value->descriptor->text.section('.', -1);
             const auto entry = existingLayers_.find(layerName);
