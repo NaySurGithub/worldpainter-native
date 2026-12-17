@@ -38,6 +38,8 @@ import org.pepsoft.worldpainter.layers.Caves;
 import org.pepsoft.worldpainter.layers.Chasms;
 import org.pepsoft.worldpainter.layers.CombinedLayer;
 import org.pepsoft.worldpainter.layers.Frost;
+import org.pepsoft.worldpainter.layers.PineForest;
+import org.pepsoft.worldpainter.layers.DeciduousForest;
 import org.pepsoft.worldpainter.layers.FloodWithLava;
 import org.pepsoft.worldpainter.layers.ReadOnly;
 import org.pepsoft.worldpainter.layers.groundcover.GroundCoverLayer;
@@ -138,7 +140,7 @@ public final class ExportReference {
             case "controlledEndlessWater15" -> DefaultPlugin.JAVA_ANVIL_1_15;
             case "controlledEndlessVoid12" -> DefaultPlugin.JAVA_ANVIL;
             case "controlledEndlessVoidRegion" -> DefaultPlugin.JAVA_MCREGION;
-            case "controlledStoneMix12", "controlledCustom12", "controlledGroundCover12", "controlledPockets12", "controlledAnnotations12", "controlledPlants12", "controlledObjects12", "controlledObjectFiles12", "controlledSurface12", "controlledTerrains12" -> DefaultPlugin.JAVA_ANVIL;
+            case "controlledStoneMix12", "controlledCustom12", "controlledGroundCover12", "controlledPockets12", "controlledAnnotations12", "controlledPlants12", "controlledObjects12", "controlledObjectFiles12", "controlledSurface12", "controlledTerrains12", "controlledTrees12" -> DefaultPlugin.JAVA_ANVIL;
             default -> DefaultPlugin.JAVA_ANVIL_1_21_11;
         };
         Configuration.setInstance(new Configuration());
@@ -822,6 +824,7 @@ public final class ExportReference {
                     if (x >= 20 && x < 108 && z >= 20 && z < 108) { tile.setLayerValue(layer, x, z, 8 + (x * 3 + z) % 8); }
                 }
             }
+        }
         if (args[0].startsWith("controlledSurface")) {
             // Terrain surface objects: flowers, grass and ferns on Grass, sugar cane at the water's edge, seagrass and
             // kelp under water on Grass and Beaches, nothing under lava.
@@ -861,6 +864,51 @@ public final class ExportReference {
                     meadow.setTerrain(x, z, Terrain.GRASS);
                     meadow.setHeight(x, z, canal ? 59 : 62);
                     meadow.setWaterLevel(x, z, canal ? 62 : minHeight);
+                }
+            }
+            final var plantRandom = org.pepsoft.worldpainter.layers.plants.Plants.class.getDeclaredField("RANDOM");
+            plantRandom.setAccessible(true);
+            ((java.util.Random) plantRandom.get(null)).setSeed(surface.getSeed());
+        }
+        if (args[0].startsWith("controlledTrees")) {
+            // The built-in tree layers on land, on slopes and near water: Deciduous (with Frost on part of it), Pine with
+            // its own settings, Swamp with lily pads on shallow water and Jungle with big trees, cocoa and vines.
+            surface.setLayerSettings(Resources.INSTANCE, null);
+            world.setCreateGoodiesChest(false);
+            final var pineSettings = new org.pepsoft.worldpainter.layers.exporters.TreesExporter.TreeLayerSettings<>(PineForest.INSTANCE);
+            pineSettings.setTreeChance(400);
+            pineSettings.setMushroomIncidence(6);
+            surface.setLayerSettings(PineForest.INSTANCE, pineSettings);
+            for (int z = 0; z < 128; z++) {
+                for (int x = 0; x < 128; x++) {
+                    if (z < 64 && x < 64) {
+                        // Deciduous forest on a slope rising to the east, frosted in the north.
+                        tile.setTerrain(x, z, (x + z) % 7 == 0 ? Terrain.DIRT : Terrain.GRASS);
+                        tile.setHeight(x, z, 60 + x / 4 + ((x * 3 + z) % 4) * 0.25f);
+                        tile.setLayerValue(DeciduousForest.INSTANCE, x, z, 1 + (x * 5 + z * 3) % 15);
+                        if (z < 20) { tile.setBitLayerValue(Frost.INSTANCE, x, z, true); }
+                    } else if (z < 64) {
+                        // Pine forest falling to a lake on the east side.
+                        final boolean lake = x >= 108;
+                        tile.setTerrain(x, z, Terrain.GRASS);
+                        tile.setHeight(x, z, lake ? 55 : 76 - (x - 64) / 3);
+                        tile.setWaterLevel(x, z, lake || x >= 100 ? 62 : minHeight);
+                        tile.setLayerValue(PineForest.INSTANCE, x, z, 4 + (x + z * 2) % 12);
+                    } else if (x < 64) {
+                        // Swamp: dry land, wet land and shallow water up to two blocks deep.
+                        final int depth = (x / 8 + z / 8) % 4 - 1;
+                        tile.setTerrain(x, z, Terrain.GRASS);
+                        tile.setHeight(x, z, 61 - Math.max(depth, 0));
+                        tile.setWaterLevel(x, z, depth >= 0 ? 61 : minHeight);
+                        tile.setLayerValue(org.pepsoft.worldpainter.layers.SwampLand.INSTANCE, x, z, 6 + (x + z) % 10);
+                    } else {
+                        // Jungle at full strength, with a river through it.
+                        final boolean river = x >= 92 && x < 96;
+                        tile.setTerrain(x, z, Terrain.GRASS);
+                        tile.setHeight(x, z, river ? 57 : 62);
+                        tile.setWaterLevel(x, z, river ? 61 : minHeight);
+                        tile.setLayerValue(org.pepsoft.worldpainter.layers.Jungle.INSTANCE, x, z, x < 80 ? 15 : 9 + (x * z) % 7);
+                    }
                 }
             }
             final var plantRandom = org.pepsoft.worldpainter.layers.plants.Plants.class.getDeclaredField("RANDOM");
@@ -963,7 +1011,7 @@ public final class ExportReference {
         if (!mineral && !combined && !args[0].startsWith("controlledPockets")) { skip.add(WorldExportSettings.Step.RESOURCES); }
         if (cavern || chasm || tunnels || lightCave) { skip.remove(WorldExportSettings.Step.CAVES); }
         if (lighting) { skip.remove(WorldExportSettings.Step.LIGHTING); }
-        if (lightCave || args[0].startsWith("controlledPlants") || args[0].startsWith("controlledSurface") ||
+        if (lightCave || args[0].startsWith("controlledPlants") || args[0].startsWith("controlledSurface") || args[0].startsWith("controlledTrees") ||
                 args[0].startsWith("controlledTerrains")) {
             for (final Class<?> chunkClass : java.util.List.<Class<?>>of(MC118AnvilChunk.class, org.pepsoft.minecraft.MC115AnvilChunk.class)) {
                 final var fluidRandom = chunkClass.getDeclaredField("RANDOM");

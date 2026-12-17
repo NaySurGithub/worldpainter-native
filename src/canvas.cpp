@@ -202,7 +202,9 @@ void Canvas::rebuild(QRect area) {
             } else {
                 pixel = world.terrainColor(cell.terrain);
                 if (layersVisible_) {
-                    if (hasLayer(cell, Layer::Trees)) { pixel = blend(pixel, color(Layer::Trees), 0.5f); }
+                    for (int i = 0; i < int(TreeLayers.size()); ++i) {
+                        if (cell.forest[i]) { pixel = blend(pixel, color(TreeLayers[i]), 0.2f + cell.forest[i] / 40.0f); }
+                    }
                     if (hasLayer(cell, Layer::Snow)) { pixel = blend(pixel, color(Layer::Snow), 0.92f); }
                     if (hasLayer(cell, Layer::Frost)) { pixel = blend(pixel, color(Layer::Frost), 0.55f); }
                     if (hasLayer(cell, Layer::Sand)) { pixel = blend(pixel, color(Layer::Sand), 0.9f); }

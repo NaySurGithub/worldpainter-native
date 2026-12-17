@@ -21,6 +21,7 @@
 #include <QtEndian>
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cmath>
 #include <deque>
 #include <optional>
@@ -165,6 +166,7 @@ constexpr auto SecondCellBytes = 14;
 constexpr auto ResourceCellBytes = 15;
 constexpr auto CellBytes = 16;
 constexpr auto AnnotatedCellBytes = 17;
+constexpr auto ForestCellBytes = 19;
 constexpr auto StreamVersion = QDataStream::Qt_6_5;
 constexpr int WorldTileSize = 128;
 
@@ -174,13 +176,22 @@ quint8 noTerrainMarker(int version) { return version >= 26 ? 255 : terrainLimit(
 quint8 biomeLimit(int version) { return version >= 26 ? quint8(Biome::Count) : quint8(Biome::MushroomFields); }
 quint8 noBiomeMarker(int version) { return version >= 26 ? 255 : biomeLimit(version); }
 
-quint8 Cell::* intensityField(Layer layer) {
+// The intensity of a built-in nibble layer in a column.
+struct IntensityField {
+    quint8 Cell::*member = nullptr;
+    int forest = -1;
+    explicit operator bool() const { return member || forest >= 0; }
+    quint8 &operator()(Cell &cell) const { return member ? cell.*member : cell.forest[forest]; }
+    quint8 operator()(const Cell &cell) const { return member ? cell.*member : cell.forest[forest]; }
+};
+
+IntensityField intensityField(Layer layer) {
     switch (layer) {
-        case Layer::Resources: return &Cell::resourceLevel;
-        case Layer::Caverns: return &Cell::cavernLevel;
-        case Layer::Chasms: return &Cell::chasmLevel;
-        case Layer::Caves: return &Cell::caveLevel;
-        default: return nullptr;
+        case Layer::Resources: return {&Cell::resourceLevel};
+        case Layer::Caverns: return {&Cell::cavernLevel};
+        case Layer::Chasms: return {&Cell::chasmLevel};
+        case Layer::Caves: return {&Cell::caveLevel};
+        default: return {nullptr, treeLayerIndex(layer)};
     }
 }
 
@@ -237,6 +248,10 @@ const char *name(Layer layer) {
         case Layer::Caves: return "Caves";
         case Layer::ReadOnly: return "Read-only";
         case Layer::Annotations: return "Annotations";
+        case Layer::Deciduous: return "Deciduous";
+        case Layer::Pine: return "Pine";
+        case Layer::Swamp: return "Swamp";
+        case Layer::Jungle: return "Jungle";
     }
     Q_UNREACHABLE();
 }
@@ -261,6 +276,10 @@ QColor color(Layer layer) {
         case Layer::Caves: return QColor(116, 144, 209);
         case Layer::ReadOnly: return QColor(217, 171, 100);
         case Layer::Annotations: return annotationColor(14);
+        case Layer::Deciduous: return QColor(45, 99, 66);
+        case Layer::Pine: return QColor(28, 74, 58);
+        case Layer::Swamp: return QColor(84, 96, 48);
+        case Layer::Jungle: return QColor(52, 132, 40);
     }
     Q_UNREACHABLE();
 }
@@ -277,10 +296,25 @@ const char *annotationColorName(int value) {
         "Light grey", "Cyan", "Purple", "Blue", "Brown", "Green", "Red", "Black"};
     return names[std::clamp(value, 0, 15)];
 }
+TreeLayerSettings defaultTreeLayerSettings(Layer layer) {
+    // TreeLayer's defaults; the mushroom chances are PerlinNoise.getLevelForPromillage(10) and (200).
+    TreeLayerSettings settings{.mushroomChance = std::bit_cast<float>(0x3e95e728u)};
+    if (layer == Layer::Jungle) {
+        settings.treeChance = 640;
+        settings.layerStrengthCap = 9;
+    } else if (layer == Layer::Swamp) {
+        settings.maxWaterDepth = 1;
+        settings.treeChance = 7680;
+        settings.mushroomIncidence = 10;
+        settings.mushroomChance = std::bit_cast<float>(0x3df894e0u);
+    }
+    return settings;
+}
+
 bool hasLayer(const Cell &cell, Layer layer) {
     if (layer == Layer::ReadOnly) { return cell.readOnly; }
     if (layer == Layer::Annotations) { return cell.annotation != 0; }
-    if (const auto intensity = intensityField(layer)) { return cell.*intensity != 0; }
+    if (const auto intensity = intensityField(layer)) { return intensity(cell) != 0; }
     return cell.layers & static_cast<quint8>(layer);
 }
 
@@ -498,7 +532,7 @@ World generate(QString name, QRect bounds, qint64 seed, int seaLevel, Landscape 
             } else if (cell.terrain == Terrain::Grass && middle + detail * 0.4f > 0.10f &&
                        landscape != Landscape::Flat) {
                 cell.biome = Biome::Forest;
-                cell.layers = static_cast<quint8>(Layer::Trees);
+                cell.forest[0] = LegacyTreesLevel;
             }
         }
     }
@@ -1565,7 +1599,7 @@ bool Document::copySelection(QPoint destination, const SelectionCopy &options) {
     };
     // These are the IDs used by the Java HashMap for the supported discrete layers.
     static const std::array bitLayers{
-        std::pair{Layer::Trees, u"DeciduousForest"}, std::pair{Layer::Snow, u"Snow cover"},
+        std::pair{Layer::Snow, u"Snow cover"},
         std::pair{Layer::Frost, u"Frost"}, std::pair{Layer::Sand, u"Sand cover"}, std::pair{Layer::Void, u"Void"},
         std::pair{Layer::ReadOnly, u"Read Only"}
     };
@@ -1634,7 +1668,9 @@ bool Document::copySelection(QPoint destination, const SelectionCopy &options) {
             intensity(from.cavernLevel, next.cavernLevel);
             intensity(from.chasmLevel, next.chasmLevel);
             intensity(from.caveLevel, next.caveLevel);
+            for (int i = 0; i < int(TreeLayers.size()); ++i) { intensity(from.forest[i], next.forest[i]); }
             int totalLayers = from.resourceLevel != 0;
+            for (const auto level : from.forest) { totalLayers += level != 0; }
             totalLayers += (from.cavernLevel != 0) + (from.chasmLevel != 0) + (from.caveLevel != 0) +
                            (from.annotation != 0) + from.biomeExplicit + bool(from.layers & lava) + 1;
             for (auto it = sourcePockets.cbegin(); it != sourcePockets.cend(); ++it) {
@@ -1775,7 +1811,7 @@ void Document::paintPixel(QPoint point, Cell &cell, const Brush &paint, bool era
             changeCombinedLayer(paint.combinedLayer, point, level(layer->intensityAt(point)), dirty);
         }
     } else if (const auto intensity = intensityField(paint.layer)) {
-        cell.*intensity = level(cell.*intensity);
+        intensity(cell) = level(intensity(cell));
     } else if (paint.layer == Layer::Annotations) {
         cell.annotation = erase ? 0 : std::clamp<quint8>(paint.annotation, 1, 15);
     } else if (paint.layer == Layer::ReadOnly) {
@@ -1814,7 +1850,7 @@ void Document::fillArea(QPoint point) {
         if (cover) { return int(world_.hasBitLayer(brush_.groundCover, column)); }
         if (pockets) { return int(world_.nibbleIntensity(brush_.undergroundPockets, column)); }
         if (combined != world_.combinedLayers.cend()) { return int(combined->intensityAt(column)); }
-        if (intensity) { return int(cell.*intensity); }
+        if (intensity) { return int(intensity(cell)); }
         if (brush_.layer == Layer::Annotations) { return int(cell.annotation); }
         return int(hasLayer(cell, brush_.layer));
     };
@@ -2126,7 +2162,7 @@ void Document::applyStamp(QPointF point) {
     const auto combinedLayer = combined ? world_.combinedLayers.find(brush_.combinedLayer) : QMap<QString, CombinedLayer>::iterator{};
     if ((pockets && !world_.nibbleLayerPaint(brush_.undergroundPockets)) || (combined && combinedLayer == world_.combinedLayers.end())) { return; }
     const bool builtInLayer = brush_.tool == Tool::Layer && brush_.groundCover.isEmpty() && !pockets && !combined;
-    const auto intensity = builtInLayer ? intensityField(brush_.layer) : nullptr;
+    const auto intensity = builtInLayer ? intensityField(brush_.layer) : IntensityField{};
     const bool chunkLayer = builtInLayer && brush_.layer == Layer::ReadOnly;
     if (timed || intensity || pockets || combined || chunkLayer) { point = point.toPoint(); }
     const QRect area = QRect(point.toPoint() - QPoint(radius, radius), QSize(radius * 2 + 1, radius * 2 + 1))
@@ -2218,7 +2254,7 @@ void Document::applyStamp(QPointF point) {
                         quint8 value;
                         if (pockets) { value = world_.nibbleIntensity(brush_.undergroundPockets, column); }
                         else if (combined) { value = combinedLayer->intensityAt(column); }
-                        else { value = current.*intensity; }
+                        else { value = intensity(current); }
                         int changed = value;
                         if (inverted_ && pressure_ > 0) {
                             const float scaled = (pressure_ * weight) * 14;
@@ -2230,7 +2266,7 @@ void Document::applyStamp(QPointF point) {
                         }
                         if (pockets) { changeUndergroundPockets(brush_.undergroundPockets, column, changed, dirty); }
                         else if (combined) { changeCombinedLayer(brush_.combinedLayer, column, changed, dirty); }
-                        else { next.*intensity = changed; }
+                        else { intensity(next) = changed; }
                         break;
                     }
                     if (chunkLayer) {
@@ -2587,11 +2623,18 @@ static void writeWorld(const World &world, QIODevice &file) {
         std::any_of(world.customTerrain.cbegin(), world.customTerrain.cend(), [](const auto &material) {
             return material.biome == Biome::MushroomFields;
         });
-    const bool annotations = extended || !world.tunnelLayers.isEmpty() || !world.objectLayers.isEmpty() || !world.plantLayers.isEmpty() || !world.combinedLayers.isEmpty() || cavePatches || world.annotationSettings || std::any_of(world.cells.cbegin(), world.cells.cend(), [](const auto &cell) {
+    // Version 28 stores the intensities of the four tree layers and their settings.
+    const bool treeData = std::any_of(world.treeSettings.cbegin(), world.treeSettings.cend(), [](const auto &settings) { return settings.has_value(); }) ||
+        std::any_of(world.cells.cbegin(), world.cells.cend(), [](const auto &cell) {
+            return std::any_of(cell.forest.cbegin(), cell.forest.cend(), [](quint8 level) { return level != 0; });
+        });
+    // Version 29 adds Custom Cave/Tunnel layers; from 28 on, cells carry the tree layer intensities.
+    const bool forests = treeData || !world.tunnelLayers.isEmpty();
+    const bool annotations = forests || extended || !world.objectLayers.isEmpty() || !world.plantLayers.isEmpty() || !world.combinedLayers.isEmpty() || cavePatches || world.annotationSettings || std::any_of(world.cells.cbegin(), world.cells.cend(), [](const auto &cell) {
         return cell.annotation != 0;
     });
     QByteArray data;
-    data.reserve(world.cells.size() * (annotations ? AnnotatedCellBytes : CellBytes));
+    data.reserve(world.cells.size() * (forests ? ForestCellBytes : annotations ? AnnotatedCellBytes : CellBytes));
     QDataStream cells(&data, QIODevice::WriteOnly);
     cells.setVersion(StreamVersion);
     cells.setFloatingPointPrecision(QDataStream::SinglePrecision);
@@ -2605,6 +2648,10 @@ static void writeWorld(const World &world, QIODevice &file) {
             require(cell.annotation <= 15, "An annotation has an invalid colour.");
             cells << cell.annotation;
         }
+        if (forests) {
+            require(std::all_of(cell.forest.cbegin(), cell.forest.cend(), [](quint8 level) { return level <= 15; }), "A tree layer has an invalid intensity.");
+            cells << quint8(cell.forest[0] | (cell.forest[1] << 4)) << quint8(cell.forest[2] | (cell.forest[3] << 4));
+        }
     }
     const auto payload = qCompress(data, 5);
     QDataStream stream(&file);
@@ -2613,7 +2660,7 @@ static void writeWorld(const World &world, QIODevice &file) {
     // Store bounded byte lengths so file input never allocates through QDataStream's container deserializers.
     const quint8 anchors = world.surfaceSettings ?
         quint8(world.surfaceSettings->topLayersFollowTerrain) | (quint8(world.surfaceSettings->subsurfaceLayersFollowTerrain) << 1) : 0;
-    const quint16 version = !world.tunnelLayers.isEmpty() ? 28 : !world.objectLayers.isEmpty() ? 27 : extended ? 26 : !world.plantLayers.isEmpty() ? 25 : !world.combinedLayers.isEmpty() ? 24 : lushPatches ? 23 : cavePatches ? 22 : annotations ? 21 : !world.undergroundPockets.isEmpty() ? 20 : !world.groundCover.isEmpty() ? 19
+    const quint16 version = !world.tunnelLayers.isEmpty() ? 29 : forests ? 28 : !world.objectLayers.isEmpty() ? 27 : extended ? 26 : !world.plantLayers.isEmpty() ? 25 : !world.combinedLayers.isEmpty() ? 24 : lushPatches ? 23 : cavePatches ? 22 : annotations ? 21 : !world.undergroundPockets.isEmpty() ? 20 : !world.groundCover.isEmpty() ? 19
         : !world.customTerrain.isEmpty() || anchors ? 18 : world.tileFactory ? 17 : 16;
     stream << version << world.seed << qint16(world.seaLevel) << world.bounds << world.spawn << quint16(title.size());
     require(stream.writeRawData(title.constData(), title.size()) == title.size(), file.errorString());
@@ -2729,6 +2776,17 @@ static void writeWorld(const World &world, QIODevice &file) {
         require(stream.writeRawData(objects.constData(), objects.size()) == objects.size(), "Could not write the Custom Objects layers.");
     }
     if (version >= 28) {
+        for (const auto &settings : world.treeSettings) {
+            stream << quint8(settings.has_value());
+            if (!settings) { continue; }
+            require(settings->treeChance > 0 && settings->mushroomIncidence > 0 && settings->layerStrengthCap >= 0 &&
+                    settings->minimumLevel >= 0 && settings->minimumLevel <= 15 && std::isfinite(settings->mushroomChance),
+                    "Invalid tree layer settings.");
+            stream << qint32(settings->minimumLevel) << qint32(settings->maxWaterDepth) << qint32(settings->treeChance)
+                   << qint32(settings->mushroomIncidence) << std::bit_cast<quint32>(settings->mushroomChance) << qint32(settings->layerStrengthCap);
+        }
+    }
+    if (version >= 29) {
         const auto tunnels = encodeTunnelLayers(world.tunnelLayers);
         stream << quint32(tunnels.size());
         require(stream.writeRawData(tunnels.constData(), tunnels.size()) == tunnels.size(), "Could not write the Custom Cave/Tunnel layers.");
@@ -2745,7 +2803,7 @@ static World readWorld(QIODevice &file, qint64 length) {
     quint16 version, titleSize;
     qint16 sea;
     stream >> version >> world.seed >> sea >> world.bounds >> world.spawn >> titleSize;
-    require(stream.status() == QDataStream::Ok && version >= 1 && version <= 28, "Unsupported Native project format.");
+    require(stream.status() == QDataStream::Ok && version >= 1 && version <= 29, "Unsupported Native project format.");
     validateBounds(world.bounds);
     require(sea >= MinY && sea <= MaxY && titleSize <= 4096 && world.bounds.contains(world.spawn),
             "Invalid project metadata.");
@@ -2993,6 +3051,21 @@ static World readWorld(QIODevice &file, qint64 length) {
         world.objectLayers = decodeObjectLayers(objects, qsizetype(world.bounds.width()) * world.bounds.height());
     }
     if (version >= 28) {
+        for (auto &settings : world.treeSettings) {
+            quint8 present;
+            stream >> present;
+            require(stream.status() == QDataStream::Ok && present <= 1, "Invalid tree layer settings.");
+            if (!present) { continue; }
+            qint32 minimum, water, chance, incidence, cap;
+            quint32 mushroom;
+            stream >> minimum >> water >> chance >> incidence >> mushroom >> cap;
+            const auto mushroomChance = std::bit_cast<float>(mushroom);
+            require(stream.status() == QDataStream::Ok && chance > 0 && incidence > 0 && cap >= 0 && minimum >= 0 && minimum <= 15 &&
+                    std::isfinite(mushroomChance), "Invalid tree layer settings.");
+            settings = TreeLayerSettings{minimum, water, chance, incidence, mushroomChance, cap};
+        }
+    }
+    if (version >= 29) {
         quint32 length;
         stream >> length;
         require(stream.status() == QDataStream::Ok && length < end - file.pos(), "Invalid Custom Cave/Tunnel layer data.");
@@ -3005,7 +3078,7 @@ static World readWorld(QIODevice &file, qint64 length) {
         }
     }
     const int cellBytes = version == 1 ? FirstCellBytes : version == 2 ? SecondCellBytes : version < 5 ? ResourceCellBytes
-        : version >= 21 ? AnnotatedCellBytes : CellBytes;
+        : version >= 28 ? ForestCellBytes : version >= 21 ? AnnotatedCellBytes : CellBytes;
     const auto remaining = end - file.pos();
     require(remaining > 0 && remaining <= count * cellBytes + count / 500 + 1024,
             "Project payload exceeds its declared bounds.");
@@ -3036,6 +3109,14 @@ static World readWorld(QIODevice &file, qint64 length) {
             }
         }
         if (version >= 21) { cells >> cell.annotation; }
+        if (version >= 28) {
+            quint8 first, second;
+            cells >> first >> second;
+            cell.forest = {quint8(first & 15), quint8(first >> 4), quint8(second & 15), quint8(second >> 4)};
+        } else if (cell.layers & quint8(Layer::Trees)) {
+            cell.forest[0] = LegacyTreesLevel;
+        }
+        cell.layers &= quint8(~quint8(Layer::Trees));
         require(std::isfinite(cell.height) && cell.height >= MinY && cell.height <= MaxY &&
                 cell.water >= MinY && cell.water <= MaxY && material < terrainLimit(version) &&
                 biome < biomeLimit(version) && present <= (version >= 15 ? 30 : version >= 13 ? 14 : version >= 9 ? 6 : version >= 4 ? 2 : 1) &&

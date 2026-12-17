@@ -582,7 +582,9 @@ public final class ProjectReference {
         types.put("noiseFactory", TileFactoryFactory.createNoiseTileFactory(SEED, Terrain.GRASS, -64, 320, 58, 62, false, true, 20, 1));
         types.put("layerKeys", new org.pepsoft.worldpainter.layers.Layer[]{Annotations.INSTANCE, Biome.INSTANCE, Caverns.INSTANCE, Caves.INSTANCE, Chasms.INSTANCE,
                 DeciduousForest.INSTANCE, FloodWithLava.INSTANCE, Frost.INSTANCE, NotPresent.INSTANCE, NotPresentBlock.INSTANCE,
-                ReadOnly.INSTANCE, Resources.INSTANCE, SelectionBlock.INSTANCE, Void.INSTANCE});
+                ReadOnly.INSTANCE, Resources.INSTANCE, SelectionBlock.INSTANCE, Void.INSTANCE,
+                org.pepsoft.worldpainter.layers.PineForest.INSTANCE, org.pepsoft.worldpainter.layers.SwampLand.INSTANCE,
+                org.pepsoft.worldpainter.layers.Jungle.INSTANCE});
         types.put("cavernsSettings", new CavernsSettings());
         types.put("chasmsSettings", new ChasmsSettings());
         types.put("cavesSettings", new CavesSettings());
@@ -948,6 +950,10 @@ public final class ProjectReference {
                 tile.setBitLayerValue(FloodWithLava.INSTANCE, 9, 61, true);
                 tile.setLayerValue(Resources.INSTANCE, 119, 87, 11);
                 tile.setLayerValue(DeciduousForest.INSTANCE, 19, 52, 15);
+                tile.setLayerValue(DeciduousForest.INSTANCE, 20, 52, 4);
+                tile.setLayerValue(org.pepsoft.worldpainter.layers.PineForest.INSTANCE, 20, 52, 9);
+                tile.setLayerValue(org.pepsoft.worldpainter.layers.SwampLand.INSTANCE, 21, 53, 12);
+                tile.setLayerValue(org.pepsoft.worldpainter.layers.Jungle.INSTANCE, 22, 54, 6);
                 tile.setLayerValue(Biome.INSTANCE, 64, 64, 37);
                 write(args[1], world, null);
             }
