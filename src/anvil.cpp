@@ -8454,6 +8454,24 @@ MergeResult mergeAnvil(const Project &project, const QString &source, const QStr
             data.fields["SpawnX"] = integer(spawn.x());
             data.fields["SpawnY"] = integer(height);
             data.fields["SpawnZ"] = integer(spawn.y());
+            // JavaLevel.setSeed: the surface dimension's Minecraft seed replaces the level's world generation seed.
+            if (auto generation = data.fields.find("WorldGenSettings"); generation != data.fields.end()) {
+                generation->second.fields["seed"] = longInt(surface->seed);
+            } else if (data.fields.contains("RandomSeed")) {
+                data.fields["RandomSeed"] = longInt(surface->seed);
+            }
+            // Minecraft 26.1 keeps the world generation settings in their own file.
+            QFile settingsFile(save.filePath("data/minecraft/world_gen_settings.dat"));
+            if (settingsFile.exists()) {
+                require(settingsFile.open(QIODevice::ReadOnly), settingsFile.errorString());
+                auto settingsRoot = read(unzip(settingsFile.readAll(), 32 * 1024 * 1024));
+                settingsFile.close();
+                if (auto inner = settingsRoot.fields.find("data"); inner != settingsRoot.fields.end() && inner->second.fields.contains("seed")) {
+                    inner->second.fields["seed"] = longInt(surface->seed);
+                    require(settingsFile.open(QIODevice::WriteOnly | QIODevice::Truncate) &&
+                            settingsFile.write(zip(write(settingsRoot), true)) >= 0, settingsFile.errorString());
+                }
+            }
         }
         QFile written(save.filePath("level.dat"));
         require(written.open(QIODevice::WriteOnly) && written.write(zip(write(root), true)) >= 0, written.errorString());

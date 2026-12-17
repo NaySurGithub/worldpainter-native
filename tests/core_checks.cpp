@@ -951,11 +951,38 @@ int main(int argc, char **argv) {
                 .subsurface = ExportSettings::Subsurface::Project, .scheduleFluids = true, .clockMillis = 1700000000000LL,
                 .plantSeed = imported.world.seed};
             QDir(arguments[4]).removeRecursively();
-            mergeAnvil(imported.project(), arguments[3], arguments[4], options, settings);
+            // Give the existing save another seed, so the merge must replace it with the project's.
+            QTemporaryDir existingCopy;
+            require(existingCopy.isValid(), "Could not copy the existing save");
+            const std::function<void(const QString &, const QString &)> copyDirectory = [&](const QString &from, const QString &to) {
+                QDir().mkpath(to);
+                for (const auto &entry : QDir(from).entryInfoList(QDir::Files | QDir::Dirs | QDir::NoDotAndDotDot)) {
+                    const auto target = QDir(to).filePath(entry.fileName());
+                    if (entry.isDir()) { copyDirectory(entry.filePath(), target); }
+                    else { require(QFile::copy(entry.filePath(), target), "Could not copy the existing save"); }
+                }
+            };
+            const auto existing = existingCopy.filePath("save");
+            copyDirectory(arguments[3], existing);
+            {
+                QFile level(QDir(existing).filePath("level.dat"));
+                require(level.open(QIODevice::ReadOnly), "The existing save has a level");
+                auto root = nbt::read(nbt::unzip(level.readAll(), 32 * 1024 * 1024));
+                level.close();
+                root.fields["Data"].fields["WorldGenSettings"].fields["seed"] = nbt::longInt(imported.world.seed + 1);
+                require(level.open(QIODevice::WriteOnly | QIODevice::Truncate) && level.write(nbt::zip(nbt::write(root), true)) > 0,
+                        "Could not change the existing save's seed");
+            }
+            mergeAnvil(imported.project(), existing, arguments[4], options, settings);
             QFile region(QDir(arguments[4]).filePath("region/r.0.0.mca"));
             require(region.open(QIODevice::ReadOnly), "The merge wrote its region");
             const auto digest = QCryptographicHash::hash(region.readAll(), QCryptographicHash::Sha256).toHex();
             if (arguments.size() == 7) { require(digest == arguments[6].toLatin1(), "The merged region differs from Java's merge"); }
+            QFile level(QDir(arguments[4]).filePath("level.dat"));
+            require(level.open(QIODevice::ReadOnly), "The merge wrote its level");
+            const auto levelRoot = nbt::read(nbt::unzip(level.readAll(), 32 * 1024 * 1024));
+            require(levelRoot.get("Data").get("WorldGenSettings").get("seed").number == imported.world.seed,
+                    "Like JavaWorldMerger, the merge gives the level the project's Minecraft seed");
             std::cout << digest.constData() << '\n';
             return 0;
         }
