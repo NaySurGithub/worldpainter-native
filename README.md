@@ -36,6 +36,7 @@ Run the tests with `ctest --test-dir build --output-on-failure`.
 | 🖼️ **Reference images** | Trace over imported images |
 | 🌍 **Export** | Overworld, Nether and End, in nine Minecraft formats from McRegion to 1.21 |
 | 📥 **Import** | Existing Minecraft saves and height maps |
+| 🔀 **Merge** | Your edits into an existing 1.18+ save, with every option of WorldPainter's Merge dialog |
 
 ## Use it with AI (MCP)
 
@@ -90,6 +91,7 @@ This is a work in progress. These features are not ported yet:
 
 - creating and editing Custom Objects layers is saved in `.wpnative`; Java `.world` copies keep only the paint of Custom Objects layers that came from Java
 - floor and roof layers of Custom Cave/Tunnel layers other than Plants, Ground Cover and Custom Objects
+- merging into saves older than 1.18, and recalculating light after a merge
 - Java scripts and plugins
 
 [docs/REFERENCE.md](docs/REFERENCE.md) has every feature in detail and how the byte-for-byte checks against Java WorldPainter work.

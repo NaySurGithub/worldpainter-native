@@ -2481,11 +2481,57 @@ void Editor::mergeMinecraft() {
     auto *layout = form(dialog, "Merge terrain");
     auto *name = new QLineEdit(safeFolderName(QFileInfo(source).fileName() + " (Merged)"), &dialog);
     layout->addRow("New folder name", name);
+    // The options of WorldPainter's Merge dialog.
+    auto *mode = new QComboBox(&dialog);
+    mode->addItems({"Merge with the existing map", "Replace whole chunks"});
+    mode->setObjectName("MergeMode");
+    layout->addRow("Mode", mode);
+    const auto check = [&](const QString &label, bool checked) {
+        auto *box = new QCheckBox(label, &dialog);
+        box->setChecked(checked);
+        layout->addRow(box);
+        return box;
+    };
+    auto *aboveBlocks = check("Merge blocks above ground", true);
+    auto *belowBlocks = check("Merge blocks underground", false);
+    auto *aboveBiomes = check("Merge biomes above ground", true);
+    auto *belowBiomes = check("Merge biomes underground", false);
+    auto *trees = check("Remove trees", false);
+    auto *vegetation = check("Remove vegetation", false);
+    auto *manMadeAbove = check("Remove man-made blocks above ground", false);
+    auto *manMadeBelow = check("Remove man-made blocks underground", false);
+    auto *resources = check("Remove resources", false);
+    auto *caves = check("Fill caves", false);
+    auto *depth = new QSpinBox(&dialog);
+    depth->setRange(1, 64);
+    depth->setValue(1);
+    layout->addRow("Surface layer thickness", depth);
+    const QList<QWidget *> mergeOnly{aboveBlocks, belowBlocks, aboveBiomes, belowBiomes, trees, vegetation, manMadeAbove, manMadeBelow,
+                                      resources, caves, depth};
+    connect(mode, &QComboBox::currentIndexChanged, &dialog, [mergeOnly](int index) {
+        for (auto *widget : mergeOnly) { widget->setEnabled(index == 0); }
+    });
     if (!accept(dialog, layout, "Make merged copy")) { return; }
+    MergeOptions options;
+    if (mode->currentIndex() == 1) {
+        options.replaceChunks = true;
+    } else {
+        options.mergeBlocksAboveGround = aboveBlocks->isChecked();
+        options.mergeBlocksUnderground = belowBlocks->isChecked();
+        options.mergeBiomesAboveGround = aboveBiomes->isChecked();
+        options.mergeBiomesUnderground = belowBiomes->isChecked();
+        options.clearTrees = trees->isChecked();
+        options.clearVegetation = vegetation->isChecked();
+        options.clearManMadeAboveGround = manMadeAbove->isChecked();
+        options.clearManMadeBelowGround = manMadeBelow->isChecked();
+        options.clearResources = resources->isChecked();
+        options.fillCaves = caves->isChecked();
+        options.surfaceMergeDepth = depth->value();
+    }
     const auto target = QDir(parent).filePath(safeFolderName(name->text()));
     const auto project = document_.project();
-    runTask("Merging edited terrain", [project, source, target](const Progress &progress) {
-        const auto result = mergeAnvil(project, source, target, progress);
+    runTask("Merging edited terrain", [project, source, target, options](const Progress &progress) {
+        const auto result = mergeAnvil(project, source, target, options, std::nullopt, progress);
         return Result{std::nullopt, QStringLiteral("Merged %1 chunk(s) across %2 region file(s).\n%3")
             .arg(result.changedChunks).arg(result.changedRegions).arg(target), true};
     });

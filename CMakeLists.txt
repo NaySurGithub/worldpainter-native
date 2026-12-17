@@ -293,5 +293,13 @@ if(BUILD_TESTING)
     add_test(NAME plants_preset_anywhere COMMAND worldpainter_checks --plants-preset
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/plants-1.21.11.world" "Reference plants anywhere"
         "${CMAKE_CURRENT_BINARY_DIR}/plants-anywhere.layer" "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/plants-anywhere.layer")
+    add_test(NAME merge_default COMMAND worldpainter_checks --merge "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/merge-edited.world"
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/merge-existing" "${CMAKE_CURRENT_BINARY_DIR}/merge-default" default 4decf610d37ada29a430a81d64cc788df8fa13b2a39e36b6d95e58ac8bbeae8d)
+    add_test(NAME merge_replace COMMAND worldpainter_checks --merge "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/merge-edited.world"
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/merge-existing" "${CMAKE_CURRENT_BINARY_DIR}/merge-replace" replace 53a01ce7e323ec8eada4bbf78615002f80cd2d5b7fb1554fac02b1a0b39af391)
+    add_test(NAME merge_clear COMMAND worldpainter_checks --merge "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/merge-edited.world"
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/merge-existing" "${CMAKE_CURRENT_BINARY_DIR}/merge-clear" clear d1d2337673c53529187cb769601e5fd94610187bd77db22f3b035075b73ae70c)
+    add_test(NAME merge_underground COMMAND worldpainter_checks --merge "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/merge-edited.world"
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/merge-existing" "${CMAKE_CURRENT_BINARY_DIR}/merge-underground" underground 46e179233244fe8a7625460cf25627d93843f686c999d329e57b3e1851b767df)
     add_test(NAME worldpainter_core COMMAND worldpainter_checks "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/upstream")
 endif()

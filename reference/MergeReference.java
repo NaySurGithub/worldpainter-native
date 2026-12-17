@@ -40,6 +40,9 @@ public class MergeReference {
         final var fluidRandom = MC118AnvilChunk.class.getDeclaredField("RANDOM");
         fluidRandom.setAccessible(true);
         ((java.util.Random) fluidRandom.get(null)).setSeed(FIXED_TIME);
+        final var plantRandom = org.pepsoft.worldpainter.layers.plants.Plants.class.getDeclaredField("RANDOM");
+        plantRandom.setAccessible(true);
+        ((java.util.Random) plantRandom.get(null)).setSeed(world.getDimension(Dimension.Anchor.NORMAL_DETAIL).getSeed());
         switch (args[0]) {
             case "edit" -> {
                 final Dimension surface = world.getDimension(Dimension.Anchor.NORMAL_DETAIL);

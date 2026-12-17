@@ -44,6 +44,28 @@ struct MergeResult {
     int changedChunks = 0;
     int changedRegions = 0;
 };
+// The options of WorldPainter's Merge dialog (JavaWorldMerger).
+struct MergeOptions {
+    bool replaceChunks = false;
+    bool mergeBlocksAboveGround = false;
+    bool mergeBlocksUnderground = false;
+    bool mergeBiomesAboveGround = false;
+    bool mergeBiomesUnderground = false;
+    bool clearTrees = false;
+    bool clearResources = false;
+    bool fillCaves = false;
+    bool clearVegetation = false;
+    bool clearManMadeAboveGround = false;
+    bool clearManMadeBelowGround = false;
+    // How many blocks of the existing surface layer the new terrain replaces.
+    int surfaceMergeDepth = 1;
+    // The dimensions to merge (by their id); all when absent.
+    std::optional<QList<int>> dimensions;
+};
+// Merges into a copy of an existing Minecraft 1.18 or later save at destination. Without export settings the new
+// terrain uses the save's version and WorldPainter's defaults.
+MergeResult mergeAnvil(const Project &project, const QString &source, const QString &destination, const MergeOptions &options,
+                       std::optional<ExportSettings> settings, const Progress &progress = {});
 MergeResult mergeAnvil(const Project &project, const QString &source, const QString &destination,
                        const Progress &progress = {});
 Project importAnvilProject(const QString &directory, QRect selection = {}, const Progress &progress = {});
