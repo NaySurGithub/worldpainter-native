@@ -63,7 +63,8 @@ public final class TunnelsReference {
             case "objects-world" -> build(args[1].equals("112"), new File(args[2]), true, false);
             case "ceiling-world" -> buildCeiling(args[1].equals("112"), new File(args[2]));
             case "ceiling-caves-world" -> buildCeilingCaves(args[1].equals("112"), new File(args[2]), args.length < 4 || !args[3].equals("tunnels-only"));
-            case "cavefloor-world" -> buildCaveFloor(args[1].equals("112"), new File(args[2]), args.length > 3 && args[3].equals("layers"));
+            case "cavefloor-world" -> buildCaveFloor(args[1].equals("112"), new File(args[2]), args.length > 3 && args[3].equals("layers"),
+                    args.length > 3 && args[3].equals("cover"));
             case "floating-world" -> buildFloating(args[1].equals("112"), new File(args[2]), args.length > 3 && args[3].equals("layers"),
                     args.length > 3 && args[3].equals("biomes"), args.length > 3 && args[3].equals("beyond"), args.length > 3 && args[3].equals("cover"));
             case "roof-world" -> build(args[1].equals("112"), new File(args[2]), true, true);
@@ -434,7 +435,7 @@ public final class TunnelsReference {
 
     // A Custom Cave/Tunnel layer with a floor dimension: the cave floor, its flooding and its biome come from that
     // dimension, and its top layer is laid where the cave has room.
-    private static void buildCaveFloor(boolean legacy, File file, boolean floorLayers) throws Exception {
+    private static void buildCaveFloor(boolean legacy, File file, boolean floorLayers, boolean cover) throws Exception {
         final var platform = legacy ? DefaultPlugin.JAVA_ANVIL : DefaultPlugin.JAVA_ANVIL_1_21_11;
         final int minHeight = legacy ? 0 : -64, maxHeight = legacy ? 256 : 320;
         final var factory = TileFactoryFactory.createFlatTileFactory(123L, Terrain.STONE, minHeight, maxHeight, 58, minHeight, false, false);
@@ -482,6 +483,7 @@ public final class TunnelsReference {
         }
         cave.updateFloorDimension(surface, "Floored cave Floor");
         if (floorLayers) { paintFloorLayers(floor, "cave"); }
+        if (cover) { paintFloorCover(floor, legacy, "island"); }
         final var method = WorldIO.class.getDeclaredMethod("getMetadata");
         method.setAccessible(true);
         @SuppressWarnings("unchecked")
