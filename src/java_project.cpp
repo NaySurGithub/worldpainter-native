@@ -1205,6 +1205,10 @@ private:
                 key.id == End.id ? &type("endGenerator") : dimension_->get("generator");
             auto &value = clone(*generator);
             value.scalars["seed"] = world.seed;
+            if (key == Overworld && overworldGenerator_ != WorldOptions::Generator::Default &&
+                overworldGenerator_ != WorldOptions::Generator::LargeBiomes && overworldGenerator_ != WorldOptions::Generator::Amplified) {
+                throw std::runtime_error("New Java projects support the Default, Large Biomes and Amplified generators only.");
+            }
             if (key == Overworld && overworldGenerator_ != WorldOptions::Generator::Default) {
                 // SeededGenerator.type: the Generator enum constant.
                 if (const auto *kind = value.get("type")) {

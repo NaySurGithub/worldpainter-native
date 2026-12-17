@@ -1228,9 +1228,11 @@ void patchWorldOptions(java::Stream &graph, Object &root, const WorldOptions &op
     if (auto *surface = const_cast<Object *>(findDimensions(root).value(Overworld))) {
         auto *generator = const_cast<Object *>(surface->get("generator"));
         const auto *type = generator ? generator->get("type") : nullptr;
-        const char *wanted = options.generator == WorldOptions::Generator::LargeBiomes ? "LARGE_BIOMES"
-                           : options.generator == WorldOptions::Generator::Amplified ? "AMPLIFIED" : "DEFAULT";
+        static const char *names[]{"DEFAULT", "LARGE_BIOMES", "AMPLIFIED", "FLAT", "CUSTOM", "BUFFET", "CUSTOMIZED"};
+        const char *wanted = names[int(options.generator)];
         if (type && type->kind == Object::Kind::Enum && type->text != QLatin1String(wanted)) {
+            require(int(options.generator) <= int(WorldOptions::Generator::Amplified),
+                    "The native editor can switch a Java project between the Default, Large Biomes and Amplified generators only.");
             require(type->text == u"DEFAULT" || type->text == u"LARGE_BIOMES" || type->text == u"AMPLIFIED",
                     "This Java project uses a Minecraft generator the native editor cannot change.");
             auto &value = graph.create(Object::Kind::Enum);
@@ -1281,6 +1283,57 @@ WorldOptions readWorldOptions(const Object &root) {
         const auto *type = generator ? generator->get("type") : nullptr;
         if (type && type->text == u"LARGE_BIOMES") { options.generator = WorldOptions::Generator::LargeBiomes; }
         if (type && type->text == u"AMPLIFIED") { options.generator = WorldOptions::Generator::Amplified; }
+        if (type && type->text == u"BUFFET") { options.generator = WorldOptions::Generator::Buffet; }
+        if (type && type->text == u"CUSTOMIZED") { options.generator = WorldOptions::Generator::Customized; }
+        if (type && type->text == u"CUSTOM") {
+            // CustomGenerator: a generator name and its settings tag.
+            options.generator = WorldOptions::Generator::Custom;
+            if (const auto *name = generator->get("name")) { options.customName = name->text; }
+            if (const auto tag = readJavaNbtTag(generator->get("settings"))) {
+                options.customSettings = nbt::write(*tag);
+                if (const auto *name = generator->get("settings")->get("name")) { options.customSettingsName = name->text; }
+            }
+        }
+        if (type && type->text == u"FLAT") {
+            // SuperflatGenerator with its SuperflatPreset (none: WorldPainter's default preset, not stored).
+            options.generator = WorldOptions::Generator::Flat;
+            if (const auto *preset = generator->get("settings")) {
+                auto &flat = options.superflat;
+                flat.biome = int(preset->number("biome", -1));
+                if (const auto *name = preset->get("biomeName")) { flat.biomeName = name->text; }
+                flat.features = preset->number("features");
+                flat.lakes = preset->number("lakes");
+                if (const auto *layers = preset->get("layers")) {
+                    const auto *items = layers->get("elements") ? layers->get("elements") : layers;
+                    for (const auto *layer : items->children) {
+                        if (!layer) { continue; }
+                        const auto *block = layer->get("materialName");
+                        flat.layers.append({block ? block->text : QString(), int(layer->number("thickness"))});
+                    }
+                }
+                const auto pairs = [](const Object *map) {
+                    QVector<std::pair<const Object *, const Object *>> entries;
+                    if (!map) { return entries; }
+                    for (std::size_t i = 1; i < map->children.size(); i += 2) { entries.append(std::pair(map->children[i - 1], map->children[i])); }
+                    return entries;
+                };
+                if (const auto *structures = preset->get("structuresMap")) {
+                    for (const auto &[key, value] : pairs(structures)) {
+                        if (!key) { continue; }
+                        QVector<std::pair<QString, QString>> attributes;
+                        for (const auto &[name, text] : pairs(value)) {
+                            if (name && text) { attributes.append({name->text, text->text}); }
+                        }
+                        flat.structures.append({key->text.toLower(), attributes});
+                    }
+                } else if (const auto *structures = preset->get("structures")) {
+                    const auto *items = structures->get("map") ? structures->get("map") : structures;
+                    for (std::size_t i = 0; i < items->children.size(); i += items->get("map") ? 2 : 1) {
+                        if (const auto *key = items->children[i]) { flat.structures.append({key->text.toLower(), {}}); }
+                    }
+                }
+            }
+        }
     }
     if (const auto *border = root.get("borderSettings")) {
         auto &b = options.border;

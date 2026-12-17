@@ -4970,14 +4970,96 @@ Tag flatGeneratorOptions(const FlatBorder &preset, Edition edition) {
                     {"features", byte(preset.features)}, {"lakes", byte(0)}, {"biome", biome}});
 }
 
-Tag generationDimensions(qint64 seed, Edition edition, const Project &project, WorldOptions::Generator overworldGenerator = {}) {
+#include "data/superflat_biomes.inc"
+
+// SuperflatPreset.toMinecraft1_12_2, toMinecraft1_15_2 and toMinecraft1_18_0 for a preset from the project.
+Tag superflatOptions(const SuperflatSettings &preset, Edition edition) {
+    if (edition >= Edition::Java112) {
+        QStringList layers, structures;
+        for (const auto &[block, thickness] : preset.layers) { layers.push_back(thickness == 1 ? block : QString::number(thickness) + u'*' + block); }
+        for (const auto &[name, attributes] : preset.structures) {
+            QStringList values;
+            for (const auto &[key, value] : attributes) { values.push_back(key + u'=' + value); }
+            structures.push_back(values.isEmpty() ? name : name + u'(' + values.join(u' ') + u')');
+        }
+        return string(QStringLiteral("3;%1;%2;%3").arg(layers.join(u','), QString::number(preset.biome), structures.join(u',')));
+    }
+    const auto copyOrder = [](const QStringList &keys) { return javaIterationOrder(keys, javaCopyCapacity(int(keys.size()))); };
+    QString biome = preset.biomeName;
+    const bool legacy = edition == Edition::Java115;
+    if (biome.isNull() && preset.biome >= 0) {
+        if (legacy && preset.biome < int(std::size(SuperflatLegacyNames)) && SuperflatLegacyNames[preset.biome]) {
+            biome = QString::fromUtf16(SuperflatLegacyNames[preset.biome]);
+        } else if (!legacy && preset.biome < int(std::size(SuperflatModernIds)) && SuperflatModernIds[preset.biome]) {
+            biome = QString::fromUtf16(SuperflatModernIds[preset.biome]);
+        }
+    }
+    if (biome.isNull()) { biome = QStringLiteral("minecraft:plains"); }
+    Tag::List layers;
+    for (const auto &[block, thickness] : preset.layers) {
+        auto height = integer(thickness);
+        if (legacy) { height = Tag{.type = Type::Short, .number = qint16(thickness)}; }
+        auto layer = compound({{"block", string(block)}, {"height", height}});
+        layer.keyOrder = copyOrder({"block", "height"});
+        layers.push_back(std::move(layer));
+    }
+    if (legacy) {
+        // toMap into a HashMap, then CompoundTag's copy: the order of a map read back.
+        Tag structures = compound({});
+        QStringList names;
+        for (const auto &[name, attributes] : preset.structures) {
+            Tag values = compound({});
+            QStringList keys;
+            for (const auto &[key, value] : attributes) { values.fields[key] = string(value); keys.push_back(key); }
+            values.keyOrder = javaRereadOrder(keys);
+            structures.fields[name] = std::move(values);
+            names.push_back(name);
+        }
+        structures.keyOrder = javaRereadOrder(names);
+        auto root = compound({{"biome", string(biome)}, {"layers", list(Type::Compound, std::move(layers))}, {"structures", std::move(structures)}});
+        root.keyOrder = copyOrder({"biome", "layers", "structures"});
+        return root;
+    }
+    auto structures = compound({{"stronghold", compound({})}, {"structures", compound({})}});
+    structures.keyOrder = copyOrder({"stronghold", "structures"});
+    auto root = compound({{"biome", string(biome)}, {"features", byte(preset.features)}, {"lakes", byte(preset.lakes)},
+                          {"layers", list(Type::Compound, std::move(layers))}, {"structures", std::move(structures)}});
+    root.keyOrder = copyOrder({"biome", "features", "lakes", "layers", "structures"});
+    return root;
+}
+
+// Java115Level and Java116Level cannot export Buffet or Customized worlds, nor a custom generator from 1.16.
+void requireExportableGenerator(const ExportSettings &settings) {
+    using Generator = WorldOptions::Generator;
+    if (settings.generator == Generator::Buffet || settings.generator == Generator::Customized) {
+        throw std::runtime_error("WorldPainter cannot export a world with the Buffet or Customized Minecraft generator.");
+    }
+    if (settings.generator == Generator::Custom && !usesOldBuildHeight(settings.edition) &&
+        (settings.edition == Edition::Java117 || nbt::read(settings.customGeneratorSettings).type != Type::Compound)) {
+        throw std::runtime_error("This Minecraft version needs the custom generator's settings as an NBT compound.");
+    }
+}
+
+Tag generationDimensions(qint64 seed, Edition edition, const Project &project, WorldOptions::Generator overworldGenerator = {},
+                         const ExportSettings *custom = nullptr) {
     const bool legacy = edition == Edition::Java117;
     using Generator = WorldOptions::Generator;
-    const auto dimension = [seed, edition, legacy, &project, overworldGenerator](DimensionKey key, const char *name, const char *preset) {
+    const auto dimension = [seed, edition, legacy, &project, overworldGenerator, custom](DimensionKey key, const char *name, const char *preset) {
         const auto it = project.dimensions.constFind(key);
         if (it != project.dimensions.cend() && it->edges.endless()) {
             return ordered({{"generator", ordered({{"settings", flatGeneratorOptions(endlessBorder(*it, key, edition), edition)},
                                                     {"type", string(id("flat"))}})}, {"type", string(id(name))}});
+        }
+        if (key == Overworld && custom && overworldGenerator == Generator::Flat) {
+            return ordered({{"generator", ordered({{"settings", superflatOptions(custom->superflat, edition)},
+                                                    {"type", string(id("flat"))}})}, {"type", string(id(name))}});
+        }
+        if (key == Overworld && custom && overworldGenerator == Generator::Custom) {
+            // The settings tag sits where the generator goes, written under its own name.
+            const auto key = custom->customGeneratorSettingsName.isNull() ? QStringLiteral("generator") : custom->customGeneratorSettingsName;
+            auto tag = compound({{key, nbt::read(custom->customGeneratorSettings)}, {"type", string(id(name))}});
+            tag.keyOrder = {key, "type"};
+            return tag;
         }
         auto biomeSource = preset == std::string_view("end")
             ? ordered({{"seed", longInt(seed)}, {"type", string(id("the_end"))}})
@@ -5051,12 +5133,29 @@ QByteArray legacyLevelData(const World &world, const ExportSettings &settings, i
     const auto player = ordered({{"SpawnY", spawnY}, {"SpawnZ", spawnZ}, {"Pos", list(Type::Double,
         {decimal(world.spawn.x() + 0.5), decimal(spawnHeight), decimal(world.spawn.y() + 0.5)})}, {"SpawnX", spawnX}, {"SpawnForced", byte(1)}});
     const auto writeEarlyLevel = [&](Tag data, const char *flat, const char *anchor) {
+        using Generator = WorldOptions::Generator;
+        std::optional<Tag> options;
         if (world.edges.endless()) {
             data.fields["generatorName"] = string(flat);
-            data.fields["generatorOptions"] = flatGeneratorOptions(endlessBorder(world, Overworld, settings.edition), settings.edition);
+            options = flatGeneratorOptions(endlessBorder(world, Overworld, settings.edition), settings.edition);
+        } else if (settings.generator == Generator::Flat) {
+            data.fields["generatorName"] = string(flat);
+            options = superflatOptions(settings.superflat, settings.edition);
+        } else if (settings.generator == Generator::Custom) {
+            // CustomGenerator: its name, and its settings as the generator options when it has them.
+            data.fields["generatorName"] = string(settings.customGeneratorName);
+            if (!settings.customGeneratorSettings.isEmpty()) { options = nbt::read(settings.customGeneratorSettings); }
+        }
+        if (world.edges.endless() || settings.generator == Generator::Flat || settings.generator == Generator::Custom) {
             data.fields.erase("generatorVersion");
             data.keyOrder.removeAll("generatorVersion");
-            data.keyOrder.insert(data.keyOrder.indexOf(QLatin1String(anchor)), "generatorOptions");
+        }
+        if (options) {
+            // A custom generator's settings tag keeps its own name in the file.
+            const auto key = settings.generator == Generator::Custom && !world.edges.endless() && !settings.customGeneratorSettingsName.isNull()
+                ? settings.customGeneratorSettingsName : QStringLiteral("generatorOptions");
+            data.fields[key] = std::move(*options);
+            data.keyOrder.insert(data.keyOrder.indexOf(QLatin1String(anchor)), key);
         }
         return zip(write(compound({{"Data", withOptions(settings, std::move(data))}})), true);
     };
@@ -5076,7 +5175,7 @@ QByteArray legacyLevelData(const World &world, const ExportSettings &settings, i
             {"version", integer(19133)}, {"BorderSafeZone", decimal(5)}, {"BorderWarningBlocks", decimal(5)},
             {"BorderDamagePerBlock", decimal(0.2f)}, {"BorderWarningTime", decimal(15)}, {"LastPlayed", longInt(now)},
             {"WorldGenSettings", ordered({{"seed", longInt(world.seed)}, {"generate_features", byte(settings.structures)},
-                {"dimensions", generationDimensions(world.seed, settings.edition, project, settings.generator)}})},
+                {"dimensions", generationDimensions(world.seed, settings.edition, project, settings.generator, &settings)}})},
             {"BorderSizeLerpTarget", decimal(60000000)}, {"Version", versionTag}, {"LevelName", string(world.name)},
             {"BorderSize", decimal(60000000)}, {"DataVersion", version}, {"allowCommands", byte(settings.allowCommands)},
             {"SpawnDimension", string(id("overworld"))}}))}})), true);
@@ -5093,11 +5192,12 @@ QByteArray legacyLevelData(const World &world, const ExportSettings &settings, i
 
 QByteArray generationData(const World &world, const ExportSettings &settings, const Project &project) {
     return zip(write(ordered({{"data", ordered({{"generate_structures", byte(settings.structures)},
-        {"seed", longInt(world.seed)}, {"dimensions", generationDimensions(world.seed, settings.edition, project, settings.generator)}})},
+        {"seed", longInt(world.seed)}, {"dimensions", generationDimensions(world.seed, settings.edition, project, settings.generator, &settings)}})},
         {"DataVersion", integer(DataVersion261)}})), true);
 }
 
 QByteArray levelData(const World &world, const ExportSettings &settings, qint64 now, const Project &project) {
+    requireExportableGenerator(settings);
     const auto &spawn = world.at(world.spawn);
     const bool oldHeight = usesOldBuildHeight(settings.edition);
     const int spawnHeight = std::clamp(std::max(int(std::lround(spawn.height)), int(spawn.water)) + 1,
@@ -5129,7 +5229,7 @@ QByteArray levelData(const World &world, const ExportSettings &settings, qint64 
             {"GameType", integer(int(settings.mode))}, {"BorderCenterX", decimal(0)}, {"BorderWarningBlocks", decimal(5)},
             {"BorderDamagePerBlock", decimal(0.2f)},
             {"WorldGenSettings", ordered({{"seed", longInt(world.seed)}, {"generate_features", byte(settings.structures)},
-                {"dimensions", generationDimensions(world.seed, settings.edition, project, settings.generator)}})},
+                {"dimensions", generationDimensions(world.seed, settings.edition, project, settings.generator, &settings)}})},
             {"BorderSizeLerpTarget", decimal(60000000)},
             {"Version", ordered({{"Snapshot", byte(0)}, {"Id", version}, {"Name", string("WorldPainter")}})},
             {"allowCommands", byte(settings.allowCommands)}, {"SpawnDimension", string(id("overworld"))},
@@ -5151,7 +5251,7 @@ QByteArray levelData(const World &world, const ExportSettings &settings, qint64 
     nether.fields["type"] = string(id("the_nether"));
     auto end = compound({{"type", string(id("the_end"))}, {"generator", compound({{"type", string(id("noise"))},
         {"settings", string(id("end"))}, {"biome_source", compound({{"type", string(id("the_end"))}})}})}});
-    const auto generated = generationDimensions(world.seed, settings.edition, project, settings.generator);
+    const auto generated = generationDimensions(world.seed, settings.edition, project, settings.generator, &settings);
     for (const auto &[name, dimension] : {std::pair{"overworld", &overworld}, std::pair{"the_nether", &nether}, std::pair{"the_end", &end}}) {
         const auto &flat = generated.get(id(name));
         if (flat.get("generator").get("type").text == "minecraft:flat") { *dimension = flat; }
@@ -6693,6 +6793,10 @@ ExportSettings exportSettingsFor(const WorldOptions &options) {
     settings.starterChest = options.starterChest;
     settings.border = options.border;
     settings.generator = options.generator;
+    settings.superflat = options.superflat;
+    settings.customGeneratorName = options.customName;
+    settings.customGeneratorSettings = options.customSettings;
+    settings.customGeneratorSettingsName = options.customSettingsName;
     settings.dataPacks = options.dataPacks;
     return settings;
 }

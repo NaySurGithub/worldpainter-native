@@ -168,7 +168,9 @@ if(BUILD_TESTING)
     # World2 export options in level.dat (ExportReference.java controlledLevel*)
     foreach(entry Level:12111 LevelHardcore:12111 Level17:117 LevelHardcore17:117 Level15:115 Level12:112 LevelHardcore12:112
                   LevelRegion:region LevelHardcoreRegion:region LevelLarge:12111 LevelAmplified:12111 LevelLarge17:117
-                  LevelAmplified17:117 LevelLarge15:115 LevelLarge12:112 LevelAmplified12:112)
+                  LevelAmplified17:117 LevelLarge15:115 LevelLarge12:112 LevelAmplified12:112
+                  LevelFlat:12111 LevelFlat17:117 LevelFlat15:115 LevelFlat12:112 LevelFlatRegion:region
+                  LevelCustom:12111 LevelCustom15:115 LevelCustom12:112 LevelCustomRegion:region)
         string(REPLACE ":" ";" parts ${entry})
         list(GET parts 0 name)
         list(GET parts 1 version)
@@ -178,6 +180,8 @@ if(BUILD_TESTING)
     endforeach()
     add_test(NAME data_packs COMMAND worldpainter_checks --data-packs "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/data-packs.world"
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/datapacks" "${CMAKE_CURRENT_BINARY_DIR}/data-packs" "${CMAKE_CURRENT_BINARY_DIR}/data-packs")
+    add_test(NAME generator_options COMMAND worldpainter_checks --generator-options "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/level/LevelFlat.world"
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/level/LevelCustom.world" "${CMAKE_CURRENT_BINARY_DIR}/generator-options")
     add_test(NAME world_options COMMAND worldpainter_checks --world-options "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/level/Level.world"
         "${CMAKE_CURRENT_BINARY_DIR}/world-options-edited.world" "${CMAKE_CURRENT_BINARY_DIR}/world-options-new.world")
     add_executable(export_parity tests/export_parity.cpp)

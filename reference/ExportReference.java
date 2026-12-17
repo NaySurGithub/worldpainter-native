@@ -149,7 +149,11 @@ public final class ExportReference {
             case "controlled12", "controlledLegacyLights12" -> DefaultPlugin.JAVA_ANVIL;
             case "controlled15", "controlledLegacyLights15", "controlledTerrains15" -> DefaultPlugin.JAVA_ANVIL_1_15;
             case "controlledTerrains17", "controlledLevel17", "controlledLevelHardcore17" -> DefaultPlugin.JAVA_ANVIL_1_17;
-            case "controlledLevel12", "controlledLevelHardcore12", "controlledLevelLarge12", "controlledLevelAmplified12" -> DefaultPlugin.JAVA_ANVIL;
+            case "controlledLevel12", "controlledLevelHardcore12", "controlledLevelLarge12", "controlledLevelAmplified12",
+                 "controlledLevelFlat12", "controlledLevelCustom12" -> DefaultPlugin.JAVA_ANVIL;
+            case "controlledLevelFlat15", "controlledLevelCustom15" -> DefaultPlugin.JAVA_ANVIL_1_15;
+            case "controlledLevelFlat17" -> DefaultPlugin.JAVA_ANVIL_1_17;
+            case "controlledLevelFlatRegion", "controlledLevelCustomRegion" -> DefaultPlugin.JAVA_MCREGION;
             case "controlledLevelLarge17", "controlledLevelAmplified17" -> DefaultPlugin.JAVA_ANVIL_1_17;
             case "controlledLevelLarge15", "controlledLevelAmplified15" -> DefaultPlugin.JAVA_ANVIL_1_15;
             case "controlledLevel15", "controlledLevelHardcore15" -> DefaultPlugin.JAVA_ANVIL_1_15;
@@ -832,6 +836,23 @@ public final class ExportReference {
                 surface.setGenerator(new org.pepsoft.minecraft.SeededGenerator(org.pepsoft.worldpainter.Generator.LARGE_BIOMES, surface.getMinecraftSeed()));
             } else if (args[0].startsWith("controlledLevelAmplified")) {
                 surface.setGenerator(new org.pepsoft.minecraft.SeededGenerator(org.pepsoft.worldpainter.Generator.AMPLIFIED, surface.getMinecraftSeed()));
+            } else if (args[0].startsWith("controlledLevelFlat")) {
+                // A Superflat preset with a legacy biome ID, one structure with attributes, features and lakes.
+                final var preset = org.pepsoft.minecraft.SuperflatPreset.builder(4, org.pepsoft.minecraft.SuperflatPreset.Structure.VILLAGE)
+                        .addLayer("minecraft:bedrock", 1).addLayer("minecraft:stone", 3).addLayer("minecraft:grass_block", 1).build();
+                final var structures = new java.util.HashMap<org.pepsoft.minecraft.SuperflatPreset.Structure, Map<String, String>>();
+                structures.put(org.pepsoft.minecraft.SuperflatPreset.Structure.VILLAGE, new java.util.HashMap<>(Map.of("distance", "9", "size", "2")));
+                preset.setStructures(structures);
+                preset.setFeatures(true);
+                preset.setLakes(true);
+                surface.setGenerator(new org.pepsoft.minecraft.SuperflatGenerator(preset));
+            } else if (args[0].startsWith("controlledLevelCustom")) {
+                // A generator WorldPainter knows only by name, with settings for the level.
+                final var biomeSource = new org.jnbt.CompoundTag("biome_source", new java.util.HashMap<>(Map.of(
+                        "type", new org.jnbt.StringTag("type", "minecraft:fixed"), "biome", new org.jnbt.StringTag("biome", "minecraft:desert"))));
+                surface.setGenerator(new org.pepsoft.minecraft.CustomGenerator("modded_noise", new org.jnbt.CompoundTag("settings", new java.util.HashMap<>(Map.of(
+                        "type", new org.jnbt.StringTag("type", "minecraft:noise"), "settings", new org.jnbt.StringTag("settings", "minecraft:caves"),
+                        "biome_source", biomeSource)))));
             }
             else { world.setGameType(org.pepsoft.worldpainter.GameType.ADVENTURE); }
             final var worldBorder = world.getBorderSettings();

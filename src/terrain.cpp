@@ -3650,7 +3650,7 @@ Project readWorkspace(const QString &path) {
     stream.setVersion(StreamVersion);
     quint16 version, count;
     stream >> version >> count;
-    require(stream.status() == QDataStream::Ok && version >= 1 && version <= 3 && count > 0 && count <= 254,
+    require(stream.status() == QDataStream::Ok && version >= 1 && version <= 4 && count > 0 && count <= 254,
             "Unsupported WorldPainter workspace format.");
     for (int i = 0; i < count; ++i) {
         qint32 dimension, layer;
@@ -3665,8 +3665,8 @@ Project readWorkspace(const QString &path) {
         project.dimensions.insert(key, readWorld(file, length));
     }
     bool hasJava = version == 2;
-    if (version == 3) {
-        // Version 3 adds the World2 export options.
+    if (version >= 3) {
+        // Version 3 adds the World2 export options, version 4 the Superflat and custom generators.
         quint8 java, gameType, difficulty, flags, generator;
         auto &o = project.options;
         auto &b = o.border;
@@ -3675,7 +3675,7 @@ Project readWorkspace(const QString &path) {
         stream >> java >> gameType >> difficulty >> flags;
         for (auto &value : border) { stream >> value; }
         stream >> damage >> generator;
-        require(stream.status() == QDataStream::Ok && java <= 1 && gameType <= 3 && difficulty <= 3 && generator <= 2 && std::isfinite(damage),
+        require(stream.status() == QDataStream::Ok && java <= 1 && gameType <= 3 && difficulty <= 3 && generator <= 6 && std::isfinite(damage),
                 "The workspace has invalid export options.");
         hasJava = java;
         o.gameType = WorldOptions::GameType(gameType);
@@ -3689,6 +3689,36 @@ Project readWorkspace(const QString &path) {
         stream >> packs;
         require(stream.status() == QDataStream::Ok && packs <= 4096, "The workspace has invalid data packs.");
         for (quint32 i = 0; i < packs; ++i) { QString pack; stream >> pack; o.dataPacks.append(pack); }
+        if (version >= 4) {
+            auto &flat = o.superflat;
+            qint32 biome;
+            quint32 layers, structures;
+            quint8 flatFlags;
+            stream >> biome >> flat.biomeName >> layers;
+            require(stream.status() == QDataStream::Ok && layers <= 4096, "The workspace has an invalid Superflat preset.");
+            flat.biome = biome;
+            for (quint32 i = 0; i < layers; ++i) {
+                QString block;
+                qint32 thickness;
+                stream >> block >> thickness;
+                flat.layers.append({block, thickness});
+            }
+            stream >> structures;
+            require(stream.status() == QDataStream::Ok && structures <= 256, "The workspace has an invalid Superflat preset.");
+            for (quint32 i = 0; i < structures; ++i) {
+                QString name;
+                quint32 attributes;
+                stream >> name >> attributes;
+                require(stream.status() == QDataStream::Ok && attributes <= 256, "The workspace has an invalid Superflat preset.");
+                QVector<std::pair<QString, QString>> values;
+                for (quint32 k = 0; k < attributes; ++k) { QString key, value; stream >> key >> value; values.append({key, value}); }
+                flat.structures.append({name, values});
+            }
+            stream >> flatFlags >> o.customName >> o.customSettings >> o.customSettingsName;
+            flat.features = flatFlags & 1;
+            flat.lakes = flatFlags & 2;
+            require(stream.status() == QDataStream::Ok, "The workspace has invalid generator settings.");
+        }
     }
     if (hasJava) {
         qint64 length;
@@ -3718,7 +3748,7 @@ void writeWorkspace(const Project &project, const QString &path) {
     QDataStream stream(&file);
     stream.setVersion(StreamVersion);
     stream.writeRawData(WorkspaceMagic, 8);
-    stream << quint16(options ? 3 : preserveJava ? 2 : 1) << quint16(project.dimensions.size());
+    stream << quint16(options ? 4 : preserveJava ? 2 : 1) << quint16(project.dimensions.size());
     for (auto it = project.dimensions.cbegin(); it != project.dimensions.cend(); ++it) {
         const auto key = it.key();
         stream << qint32(key.id) << quint8(key.role) << quint8(key.inverted) << qint32(key.layer);
@@ -3741,6 +3771,15 @@ void writeWorkspace(const Project &project, const QString &path) {
         }
         stream << b.damagePerBlock << quint8(o.generator) << quint32(o.dataPacks.size());
         for (const auto &pack : o.dataPacks) { stream << pack; }
+        const auto &flat = o.superflat;
+        stream << qint32(flat.biome) << flat.biomeName << quint32(flat.layers.size());
+        for (const auto &[block, thickness] : flat.layers) { stream << block << qint32(thickness); }
+        stream << quint32(flat.structures.size());
+        for (const auto &[name, values] : flat.structures) {
+            stream << name << quint32(values.size());
+            for (const auto &[key, value] : values) { stream << key << value; }
+        }
+        stream << quint8(int(flat.features) | int(flat.lakes) << 1) << o.customName << o.customSettings << o.customSettingsName;
     }
     if (preserveJava) {
         stream << qint64(project.legacySource.size());

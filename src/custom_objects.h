@@ -24,6 +24,8 @@ CustomObject loadCustomObject(const QString &path);
 CustomObject loadCustomObject(const QString &name, const QString &suffix, const QByteArray &bytes, const QString &directory = {});
 QStringList customObjectFileSuffixes();
 std::optional<CustomObject> readJavaCustomObject(const java::Object &object);
+// A serialized org.jnbt tag, its compounds in the order HashMap.readObject gives them.
+std::optional<nbt::Tag> readJavaNbtTag(const java::Object *object);
 bool isCustomObjectLayer(const java::Object &layer);
 std::optional<CustomObjectLayer> readCustomObjectLayer(const java::Object &layer);
 bool validCustomObjectLayer(const CustomObjectLayer &layer);

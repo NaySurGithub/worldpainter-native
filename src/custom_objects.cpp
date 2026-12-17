@@ -1043,6 +1043,8 @@ PlacedObject transformObject(const PlacedObject &object, int mirror, int rotateS
     return current;
 }
 
+std::optional<nbt::Tag> readJavaNbtTag(const Object *object) { return jnbt(object); }
+
 std::optional<CustomObject> readJavaCustomObject(const Object &value) {
     const auto flagged = [](std::optional<CustomObject> object) {
         if (object) {

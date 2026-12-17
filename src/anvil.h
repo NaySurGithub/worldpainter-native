@@ -17,6 +17,11 @@ struct ExportSettings {
     int difficulty = 2;
     WorldBorderSettings border;
     WorldOptions::Generator generator = WorldOptions::Generator::Default;
+    // Flat: the Superflat preset; Custom: the generator name and settings tag (see WorldOptions).
+    SuperflatSettings superflat;
+    QString customGeneratorName;
+    QByteArray customGeneratorSettings;
+    QString customGeneratorSettingsName;
     QStringList dataPacks;
     bool structures = false;
     bool allowCommands = true;

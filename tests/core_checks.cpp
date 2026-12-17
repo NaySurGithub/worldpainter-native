@@ -992,6 +992,32 @@ int main(int argc, char **argv) {
             std::cout << "data packs ok\n";
             return 0;
         }
+        if (arguments.size() == 5 && arguments[1] == "--generator-options") {
+            // --generator-options <Superflat project> <custom generator project> <output directory>: the generator settings
+            // survive edited Java copies and native workspaces; Buffet and Customized worlds are refused at export.
+            QDir().mkpath(arguments[4]);
+            for (const auto &source : {arguments[2], arguments[3]}) {
+                const auto imported = readLegacyWorld(source);
+                require(imported.options.generator == WorldOptions::Generator::Flat ? imported.options.superflat.layers.size() == 3
+                                                                                    : !imported.options.customSettings.isEmpty(),
+                        "The Java project's generator settings are read");
+                auto project = imported.project();
+                project.options.difficulty = 3;
+                const auto copy = QDir(arguments[4]).filePath(QFileInfo(source).fileName());
+                writeLegacyCopy(imported.sourceBytes, project, copy);
+                require(readLegacyWorld(copy).options == project.options, "An edited Java copy keeps its generator");
+                const auto workspace = QDir(arguments[4]).filePath(QFileInfo(source).baseName() + ".wpnative");
+                writeWorkspace(project, workspace);
+                require(readWorkspace(workspace).options == project.options, "A native workspace keeps the generator settings");
+                project.options.generator = WorldOptions::Generator::Buffet;
+                bool refused = false;
+                try { exportAnvil(project, QDir(arguments[4]).filePath("buffet"), exportSettingsFor(project.options)); }
+                catch (const std::runtime_error &) { refused = true; }
+                require(refused, "A Buffet world is refused like WorldPainter does");
+            }
+            std::cout << "generator options ok\n";
+            return 0;
+        }
         if (arguments.size() == 6 && arguments[1] == "--export-level") {
             // --export-level <project.world> <12111|117|115|112|region> <output> <Java level.dat>: the project's World2
             // export options (game type, difficulty, commands, structures, world border) give Java's level.dat.
