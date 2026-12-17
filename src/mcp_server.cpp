@@ -308,7 +308,7 @@ private:
             tool("terrain_sample", "Read one terrain column at Minecraft X and Z.", schema({{"x", coordinate}, {"z", coordinate}},
                                                                                        {"x", "z"}), true),
             tool("terrain_stamp", "Apply a single brush tick to the open terrain as one undoable edit.",
-                schema({{"x", coordinate}, {"z", coordinate}, {"radius", integerSchema(1, 256)},
+                schema({{"x", coordinate}, {"z", coordinate}, {"radius", integerSchema(0, 256)},
                         {"strength", integerSchema(1, 100)}, {"tool", QJsonObject{{"type", "string"}, {"enum", QJsonArray{
                              "raise", "lower", "smooth", "flatten", "erode", "flood", "lava", "river", "sponge", "mountain", "pyramid", "rotated_pyramid",
                              "material", "biome", "layer", "select"}}}},
@@ -321,6 +321,9 @@ private:
                         {"annotationColor", integerSchema(1, 15)},
                         {"fillMode", QJsonObject{{"type", "string"}, {"enum", QJsonArray{"paint", "raise", "raise_and_paint", "raise_and_theme"}}}},
                         {"pressure", QJsonObject{{"type", "number"}, {"minimum", 0}, {"maximum", 1}}},
+                        {"pencil", QJsonObject{{"type", "boolean"}, {"description", "Paint like WorldPainter's Pencil: no dithering, and radius 0 paints single columns."}}},
+                        {"toX", QJsonObject{{"type", "integer"}, {"description", "With pencil, draw a straight line from x, z to toX, toZ."}}},
+                        {"toZ", QJsonObject{{"type", "integer"}}},
                         {"invert", QJsonObject{{"type", "boolean"}}}}, {"x", "z", "tool"}), false),
             tool("selection_copy", "Paste the current selection with its upper-left corner at X and Z as one undoable edit.",
                 schema({{"x", coordinate}, {"z", coordinate}, {"height", flag}, {"materials", flag}, {"fluids", flag},
@@ -402,7 +405,8 @@ private:
             if (!world.contains(point) || !types.contains(selected)) { throw std::invalid_argument("Choose a supported tool and a point inside the map."); }
             Brush brush;
             brush.tool = types.value(selected);
-            brush.radius = integer(arguments, "radius", 1, 256, 24);
+            brush.pencil = boolean(arguments, "pencil");
+            brush.radius = integer(arguments, "radius", brush.pencil ? 0 : 1, 256, 24);
             brush.strength = integer(arguments, "strength", 1, 100, 55);
             brush.floodWithLava = selected == "lava";
             if (arguments.contains("shape")) { brush.shape = paletteValue(arguments.value("shape").toString(), BrushShape::Count); }
@@ -442,7 +446,14 @@ private:
             const double pressure = pressureValue.isUndefined() ? 1 : pressureValue.toDouble(-1);
             if (!std::isfinite(pressure) || pressure < 0 || pressure > 1) { throw std::invalid_argument("pressure must be a number from 0 to 1."); }
             const auto step = document_.history().index();
-            document_.applyBrush(brush, point, boolean(arguments, "invert"), float(pressure));
+            if (brush.pencil && arguments.contains("toX") && arguments.contains("toZ")) {
+                const QPoint to(integer(arguments, "toX", -30000000, 30000000, point.x()), integer(arguments, "toZ", -30000000, 30000000, point.y()));
+                document_.beginStroke(brush, point, boolean(arguments, "invert"), float(pressure));
+                document_.moveStroke(to, float(pressure));
+                document_.endStroke();
+            } else {
+                document_.applyBrush(brush, point, boolean(arguments, "invert"), float(pressure));
+            }
             return {{"changed", document_.history().index() != step}, {"height", world.at(point).height}};
         }
         if (tool == "selection_copy") {

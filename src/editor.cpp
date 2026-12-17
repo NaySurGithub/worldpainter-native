@@ -427,7 +427,7 @@ QWidget *Editor::buildInspector() {
         canvas_->update();
     });
     layout->addWidget(shape);
-    auto slider = [&](const QString &title, int initial, int maximum, int Brush::*field, const QString &unit) {
+    auto slider = [&](const QString &title, int initial, int minimum, int maximum, int Brush::*field, const QString &unit) {
         auto *row = new QHBoxLayout;
         row->addWidget(label(title));
         row->addStretch();
@@ -435,7 +435,7 @@ QWidget *Editor::buildInspector() {
         row->addWidget(readout);
         layout->addLayout(row);
         auto *control = new QSlider(Qt::Horizontal);
-        control->setRange(1, maximum);
+        control->setRange(minimum, maximum);
         control->setValue(initial);
         connect(control, &QSlider::valueChanged, this, [this, readout, field, unit](int value) {
             canvas_->brush().*field = value;
@@ -444,8 +444,9 @@ QWidget *Editor::buildInspector() {
         });
         layout->addWidget(control);
     };
-    slider("Radius", 24, 256, &Brush::radius, " blocks");
-    slider("Strength", 55, 100, &Brush::strength, "%");
+    // Radius 0 paints single columns with the Pencil; the other brushes use at least 1.
+    slider("Radius", 24, 0, 256, &Brush::radius, " blocks");
+    slider("Strength", 55, 1, 100, &Brush::strength, "%");
     layout->addSpacing(4);
     layout->addWidget(line());
     layout->addWidget(label("TOOL OPTIONS", "Eyebrow"));
@@ -567,6 +568,11 @@ QWidget *Editor::buildInspector() {
         canvas_->brush().maxHeight = value;
         low->setMaximum(value);
     });
+    auto *pencil = new QCheckBox("Pencil (no dithering, lines)");
+    pencil->setObjectName("PencilMode");
+    pencil->setToolTip("Paint like WorldPainter's Pencil: solid edges, radius 0 paints single columns and dragging draws straight lines");
+    connect(pencil, &QCheckBox::toggled, this, [this](bool on) { canvas_->brush().pencil = on; });
+    layout->addWidget(pencil);
     auto *dry = new QCheckBox("Dry terrain only");
     connect(dry, &QCheckBox::toggled, this, [this](bool on) { canvas_->brush().onlyLand = on; });
     layout->addWidget(dry);
@@ -663,6 +669,9 @@ void Editor::buildMenus() {
     edit->addAction("Underground Pockets…", this, &Editor::manageUndergroundPockets)->setObjectName("UndergroundPocketsAction");
     edit->addAction("Combined Layers…", this, &Editor::manageCombinedLayers)->setObjectName("CombinedLayersAction");
     edit->addAction("Tree layers…", this, &Editor::manageTreeLayers)->setObjectName("TreeLayersAction");
+    edit->addAction("Custom annotations…", this, &Editor::manageAnnotationLayers)->setObjectName("CustomAnnotationsAction");
+    edit->addAction("Rotate dimension…", this, [this] { transformDimension(true); })->setObjectName("RotateDimensionAction");
+    edit->addAction("Shift dimension…", this, [this] { transformDimension(false); })->setObjectName("ShiftDimensionAction");
     edit->addAction("Place text…", QKeySequence(QStringLiteral("X")), this, &Editor::placeText)->setObjectName("PlaceTextAction");
     auto *exportAnnotations = edit->addAction("Export annotations as wool");
     exportAnnotations->setCheckable(true);
@@ -1101,6 +1110,76 @@ void Editor::manageObjectLayers() {
     }
 }
 
+void Editor::manageAnnotationLayers() {
+    if (busy_) { return; }
+    const auto &layers = document_.world().plantLayers;
+    QDialog dialog(this);
+    dialog.setObjectName("CustomAnnotationLayers");
+    auto *layout = form(dialog, "Custom annotations");
+    auto *choices = new QComboBox(&dialog);
+    choices->setObjectName("AnnotationLayer");
+    choices->addItem("New annotation layer", QString());
+    for (auto it = layers.cbegin(); it != layers.cend(); ++it) {
+        if (it->annotation) { choices->addItem(swatch(QColor::fromRgb(it->color)), it->name, it.key()); }
+    }
+    choices->setCurrentIndex(std::max(0, choices->findData(canvas_->brush().groundCover)));
+    layout->addRow("Layer", choices);
+    auto *name = new QLineEdit(&dialog);
+    name->setObjectName("AnnotationName");
+    auto *description = new QLineEdit(&dialog);
+    auto *colorButton = new QPushButton(&dialog);
+    QRgb color = 0xffffff00;
+    const auto showColor = [&] { colorButton->setIcon(swatch(QColor::fromRgb(color))); colorButton->setText(QColor::fromRgb(color).name()); };
+    connect(colorButton, &QPushButton::clicked, &dialog, [&] {
+        const auto chosen = QColorDialog::getColor(QColor::fromRgb(color), &dialog, "Annotation colour");
+        if (chosen.isValid()) { color = chosen.rgb(); showColor(); }
+    });
+    layout->addRow("Name", name);
+    layout->addRow("Description", description);
+    layout->addRow("Colour", colorButton);
+    const auto show = [&] {
+        const auto id = choices->currentData().toString();
+        const auto layer = layers.value(id, PlantLayer{.name = "My Custom Annotation", .description = "A custom annotations layer",
+                                                       .color = 0xffffff00, .exportLayer = false, .annotation = true});
+        name->setText(layer.name);
+        description->setText(layer.description);
+        color = layer.color;
+        showColor();
+    };
+    connect(choices, &QComboBox::currentIndexChanged, &dialog, show);
+    show();
+    auto *buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog);
+    auto *remove = buttons->addButton("Remove", QDialogButtonBox::DestructiveRole);
+    constexpr int Remove = 2;
+    connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
+    connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+    connect(remove, &QPushButton::clicked, &dialog, [&] { dialog.done(Remove); });
+    const auto refresh = [&] { remove->setEnabled(choices->currentIndex() > 0); };
+    connect(choices, &QComboBox::currentIndexChanged, &dialog, refresh);
+    refresh();
+    layout->addRow(buttons);
+    const int result = dialog.exec();
+    if (result == QDialog::Rejected) { return; }
+    auto id = choices->currentData().toString();
+    try {
+        if (result == Remove) {
+            document_.setPlantLayer(id, std::nullopt);
+            return;
+        }
+        auto layer = layers.value(id, PlantLayer{.exportLayer = false, .annotation = true});
+        layer.name = name->text();
+        layer.description = description->text();
+        layer.color = color;
+        if (id.isEmpty()) { id = QUuid::createUuid().toString(QUuid::WithoutBraces); }
+        document_.setPlantLayer(id, layer);
+        auto &brush = canvas_->brush();
+        brush.groundCover = id;
+        brush.undergroundPockets.clear();
+        brush.combinedLayer.clear();
+        selectTool(Tool::Layer);
+    } catch (const std::exception &error) { showError(QString::fromUtf8(error.what())); }
+}
+
 void Editor::managePlants() {
     const auto &layers = document_.world().plantLayers;
     QDialog picker(this);
@@ -1109,6 +1188,7 @@ void Editor::managePlants() {
     auto *choices = new QComboBox(&picker);
     choices->addItem("New Plants layer", QString());
     for (auto it = layers.cbegin(); it != layers.cend(); ++it) {
+        if (it->annotation) { continue; }
         choices->addItem(swatch(QColor::fromRgb(it->color)), it->name, it.key());
     }
     choices->setCurrentIndex(std::max(0, choices->findData(canvas_->brush().groundCover)));
@@ -1275,6 +1355,42 @@ void Editor::manageUndergroundPockets() {
         }
         selectTool(Tool::Layer);
     }
+}
+
+void Editor::transformDimension(bool rotate) {
+    if (busy_) { return; }
+    QDialog dialog(this);
+    dialog.setObjectName(rotate ? "RotateDimension" : "ShiftDimension");
+    dialog.setWindowTitle(rotate ? "Rotate dimension" : "Shift dimension");
+    auto *form = new QFormLayout(&dialog);
+    auto *angle = new QComboBox;
+    angle->addItem("90° clockwise", 90);
+    angle->addItem("180°", 180);
+    angle->addItem("90° anticlockwise", 270);
+    const auto spin = [] {
+        auto *box = new QSpinBox;
+        box->setRange(-30000000, 30000000);
+        box->setSingleStep(128);
+        box->setSuffix(" blocks");
+        return box;
+    };
+    auto *east = spin(), *south = spin();
+    if (rotate) {
+        form->addRow("Rotation", angle);
+        form->addRow(new QLabel("The dimension turns around the origin. Overlay images keep their orientation."));
+    } else {
+        form->addRow("East", east);
+        form->addRow("South", south);
+        form->addRow(new QLabel("Like WorldPainter, the dimension moves in whole tiles of 128 blocks."));
+    }
+    auto *buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel);
+    connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
+    connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+    form->addRow(buttons);
+    if (dialog.exec() != QDialog::Accepted) { return; }
+    try {
+        document_.transformWorld(rotate ? angle->currentData().toInt() : 0, rotate ? QPoint() : QPoint(east->value(), south->value()));
+    } catch (const std::exception &error) { showError(QString::fromUtf8(error.what())); }
 }
 
 void Editor::manageTreeLayers() {

@@ -5706,7 +5706,7 @@ static void exportDimension(const World &world, const World *ceiling, const QMap
                     frostColumns(target, world, x1, x2, y1, y2, *world.frostSettings, fixupFrostRandom);
                 }
                 const int minZ = std::max(fixup.z1() - 1, fixupMinHeight), maxZ = std::min(fixup.z2() + 1, fixupMaxHeight) - 1;
-                postProcessObjects(target, x1, x2, y1, y2, minZ, maxZ);
+                postProcessObjects(target, x1, x2, y1, y2, minZ, maxZ, !settings.calculateLeafDistances);
                 removeUnsupportedPlants(target, x1, x2, y1, y2, minZ, maxZ);
                 if (fluids && !legacyFlow) { markFluidUpdates(target, x1, x2, y1, y2, minZ, maxZ, fluidRandom); }
                 if (legacyFlow) { flowLegacyFluidsBox(target, retained, x1, x2, y1, y2, minZ, maxZ, catalog); }
@@ -6034,7 +6034,8 @@ static void exportDimension(const World &world, const World *ceiling, const QMap
             const int maxHeight = (key == Overworld || oldHeight ? lastBuildHeight(settings.edition) : 255) + 1;
             CacheObjectWorld target(cache, catalog, minY, maxHeight, settings.edition != Edition::Java112 && settings.edition != Edition::McRegion);
             if (std::any_of(featureLayers.cbegin(), featureLayers.cend(), [](const FeatureLayer &layer) { return !layer.plants; })) {
-                postProcessObjects(target, minX * ChunkSize, maxX * ChunkSize + 15, minZ * ChunkSize, maxZ * ChunkSize + 15);
+                postProcessObjects(target, minX * ChunkSize, maxX * ChunkSize + 15, minZ * ChunkSize, maxZ * ChunkSize + 15,
+                                   std::numeric_limits<int>::min(), std::numeric_limits<int>::max(), !settings.calculateLeafDistances);
             }
             removeUnsupportedPlants(target, minX * ChunkSize, maxX * ChunkSize + 15, minZ * ChunkSize, maxZ * ChunkSize + 15);
         }

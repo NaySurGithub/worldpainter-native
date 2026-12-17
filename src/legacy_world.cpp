@@ -414,6 +414,31 @@ std::optional<TunnelLayer> readTunnelLayer(const Object &layer) {
     return result;
 }
 
+bool isAnnotationLayer(const Object &layer) {
+    return layer.is("org.pepsoft.worldpainter.layers.CustomAnnotationLayer");
+}
+
+// CustomAnnotationLayer: the CustomLayer fields only.
+std::optional<PlantLayer> readAnnotationLayer(const Object &layer) {
+    PlantLayer result{.exportLayer = false, .annotation = true};
+    if (const auto *name = layer.get("name")) { result.name = name->text; }
+    if (const auto *description = layer.get("description")) { result.description = description->text; }
+    if (const auto *palette = layer.get("palette")) { result.palette = palette->text; }
+    else { result.palette = QString(); }
+    if (const auto *index = layer.get("index")) { result.exportIndex = int(index->number("value")); }
+    if (const auto *index = layer.get("paletteIndex")) { result.paletteIndex = int(index->number("value")); }
+    if (layer.scalars.contains("colour")) { result.color = QRgb(layer.number("colour")); }
+    result.opacity = std::bit_cast<float>(quint32(layer.number("opacity", 0x3f800000)));
+    if (!std::isfinite(result.opacity)) { return std::nullopt; }
+    result.biome = int(layer.number("biome", -1));
+    result.hidden = layer.number("hide");
+    result.discrete = layer.number("discrete");
+    result.icon = array(layer, "storedIcon").toByteArray();
+    result.pattern = array(layer, "storedPattern").toByteArray();
+    if (result.name.isEmpty()) { return std::nullopt; }
+    return result;
+}
+
 bool isCombinedLayer(const Object &layer) {
     return layer.is("org.pepsoft.worldpainter.layers.CombinedLayer");
 }
@@ -566,7 +591,7 @@ Masks layers(const Object &tile, bool &converted) {
             else if (layer == "Chasms") { masks.chasms = value->data; }
             else if (layer == "Caves") { masks.caves = value->data; }
             else if (layer == "Annotations") { masks.annotations = value->data; }
-            else if (const int tree = javaTreeLayerIndex(layer); tree >= 0) { masks.forests[tree] = value->data; } else if (isGroundCover(*key) || isPlantLayer(*key) || isTunnelLayer(*key)) {
+            else if (const int tree = javaTreeLayerIndex(layer); tree >= 0) { masks.forests[tree] = value->data; } else if (isGroundCover(*key) || isPlantLayer(*key) || isAnnotationLayer(*key) || isTunnelLayer(*key)) {
                 masks.groundCover.insert(customLayerId(*key), {key, array(*value, "bits")});
             } else if (isUndergroundPockets(*key)) {
                 masks.undergroundPockets.insert(customLayerId(*key), {key, value->data});
@@ -785,6 +810,12 @@ public:
         const auto id = customLayerId(definition);
         if (isCustomObjectLayer(definition)) { addObjects(definition, id); }
         else if (isPlantLayer(definition)) { addPlants(definition, id); }
+        else if (isAnnotationLayer(definition)) {
+            if (world_.plantLayers.contains(id)) { return; }
+            auto notes = readAnnotationLayer(definition);
+            if (notes && !id.isEmpty()) { world_.plantLayers.insert(id, std::move(*notes)); }
+            else { converted_ = true; }
+        }
         else if (isTunnelLayer(definition)) { addTunnel(definition, id); }
         else if (isGroundCover(definition)) { addGroundCover(definition, id); }
         else if (isUndergroundPockets(definition)) { addPockets(definition, id); }
@@ -1146,6 +1177,8 @@ std::pair<QString, CustomLayerPreset> readJavaLayerPreset(const QString &path) {
         if (auto settings = readUndergroundPockets(layer)) { return {std::move(id), std::move(*settings)}; }
     } else if (isPlantLayer(layer)) {
         if (auto settings = readPlantLayer(layer)) { return {std::move(id), std::move(*settings)}; }
+    } else if (isAnnotationLayer(layer)) {
+        if (auto settings = readAnnotationLayer(layer)) { return {std::move(id), std::move(*settings)}; }
     } else if (isTunnelLayer(layer)) {
         if (auto settings = readTunnelLayer(layer)) {
             settings->java = reserializeJavaLayer(layer);

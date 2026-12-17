@@ -80,6 +80,8 @@ private:
     void manageUndergroundPockets();
     void manageCombinedLayers();
     void manageTreeLayers();
+    void manageAnnotationLayers();
+    void transformDimension(bool rotate);
     void placeText();
     bool importLayerPresets(QStringList paths = {});
     enum class PresetKind { GroundCover, UndergroundPockets, Combined, Plants, Objects, Tunnel };

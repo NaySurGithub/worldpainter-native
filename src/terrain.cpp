@@ -865,7 +865,7 @@ void Document::beginStroke(const Brush &brush, QPointF point, bool inverted, flo
     if (!world_.contains(column)) { return; }
     if (brush.tool == Tool::Spawn) { setSpawn(column); return; }
     brush_ = brush;
-    brush_.radius = std::clamp(brush.radius, 1, 256);
+    brush_.radius = std::clamp(brush.radius, brush.pencil ? 0 : 1, 256);
     brush_.strength = std::clamp(brush.strength, 1, 100);
     lastStamp_ = point;
     pressure_ = std::clamp(pressure, 0.0f, 1.0f);
@@ -887,6 +887,9 @@ void Document::beginStroke(const Brush &brush, QPointF point, bool inverted, flo
                (brush_.tool == Tool::Paint || brush_.tool == Tool::Biome || brush_.tool == Tool::Layer)) {
         fillArea(column);
         endStroke();
+    } else if (brush_.pencil && discretePaint()) {
+        pencilLast_ = column;
+        paintPoint(column, 1);
     } else {
         applyStamp(point);
     }
@@ -895,6 +898,15 @@ void Document::beginStroke(const Brush &brush, QPointF point, bool inverted, flo
 void Document::moveStroke(QPointF point, float pressure) {
     if (!stroking_) { return; }
     pressure_ = std::clamp(pressure, 0.0f, 1.0f);
+    if (brush_.pencil && discretePaint()) {
+        // Pencil.tick: a neighbouring column is a point, anything further a straight line from the previous position.
+        const auto column = point.toPoint();
+        if (column == pencilLast_) { return; }
+        if (std::abs(column.x() - pencilLast_.x()) <= 1 && std::abs(column.y() - pencilLast_.y()) <= 1) { paintPoint(column, 1); }
+        else { paintLine(pencilLast_, column); }
+        pencilLast_ = column;
+        return;
+    }
     if (usesTimedBrush(brush_.tool)) { lastStamp_ = point; return; }
     const QPointF delta = point - lastStamp_;
     const double length = std::hypot(delta.x(), delta.y());
@@ -1229,6 +1241,10 @@ void Document::setPlantLayer(QString id, std::optional<PlantLayer> settings) {
         require(layers.contains(id) || layers.size() < 1024, "This dimension has reached the Plants layer limit.");
         settings->name = settings->name.trimmed();
         require(validPlantLayer(*settings), "Enter a name and valid plant settings.");
+        if (settings->annotation) {
+            settings->exportLayer = false;
+            settings->plants.clear();
+        }
         settings->painted = layers.value(id).painted;
         layers.insert(id, std::move(*settings));
     } else {
@@ -1324,6 +1340,83 @@ QRect Document::applyCombinedLayer(const QString &id, std::optional<qint64> seed
     if (area.isEmpty()) { return area; }
     history_.push(new ResizeCommand(*this, std::move(next), "Apply Combined Layer"));
     return area;
+}
+
+// CoordinateTransform.ROTATE_CLOCKWISE_* and Translation for one column.
+static QPoint transformColumn(QPoint point, int degrees, QPoint shift) {
+    QPoint result = point;
+    switch (degrees) {
+        case 90: result = QPoint(-point.y() - 1, point.x()); break;
+        case 180: result = QPoint(-point.x() - 1, -point.y() - 1); break;
+        case 270: result = QPoint(point.y(), -point.x() - 1); break;
+        default: break;
+    }
+    return result + shift;
+}
+
+World transformedWorld(const World &world, int degrees, QPoint shift) {
+    require(degrees == 0 || degrees == 90 || degrees == 180 || degrees == 270, "Rotate by 90, 180 or 270 degrees.");
+    QRect bounds;
+    for (const auto corner : {world.bounds.topLeft(), world.bounds.bottomRight()}) { bounds |= QRect(transformColumn(corner, degrees, shift), QSize(1, 1)); }
+    validateBounds(bounds);
+    auto next = world;
+    next.bounds = bounds;
+    next.spawn = transformColumn(world.spawn, degrees, shift);
+    const auto count = world.cells.size();
+    std::vector<qsizetype> target(count);
+    for (int z = world.bounds.top(); z <= world.bounds.bottom(); ++z) {
+        for (int x = world.bounds.left(); x <= world.bounds.right(); ++x) {
+            target[world.index({x, z})] = next.index(transformColumn({x, z}, degrees, shift));
+        }
+    }
+    for (qsizetype i = 0; i < count; ++i) { next.cells[target[i]] = world.cells[i]; }
+    const auto bits = [&](const QBitArray &source) {
+        if (source.isEmpty()) { return source; }
+        QBitArray result(source.size());
+        for (qsizetype i = 0; i < count; ++i) { if (source.testBit(i)) { result.setBit(target[i]); } }
+        return result;
+    };
+    const auto nibbles = [&](const QByteArray &source) {
+        if (source.isEmpty()) { return source; }
+        QByteArray result(source.size(), '\0');
+        for (qsizetype i = 0; i < count; ++i) {
+            const quint8 value = (quint8(source[i / 2]) >> (i % 2 * 4)) & 15;
+            if (value) { result[target[i] / 2] = char(quint8(result[target[i] / 2]) | (value << (target[i] % 2 * 4))); }
+        }
+        return result;
+    };
+    for (auto &layer : next.groundCover) { layer.painted = bits(layer.painted); }
+    for (auto &layer : next.plantLayers) { layer.painted = bits(layer.painted); }
+    for (auto &layer : next.undergroundPockets) { layer.painted = nibbles(layer.painted); }
+    for (auto &layer : next.objectLayers) { layer.painted = nibbles(layer.painted); }
+    for (auto &layer : next.combinedLayers) {
+        QHash<QPoint, QByteArray> tiles;
+        for (auto it = layer.tiles.cbegin(); it != layer.tiles.cend(); ++it) {
+            for (int i = 0; i < 128 * 128; ++i) {
+                const quint8 value = (quint8(it.value()[i / 2]) >> (i % 2 * 4)) & 15;
+                if (!value) { continue; }
+                const auto point = transformColumn(it.key() + QPoint(i % 128, i / 128), degrees, shift);
+                const QPoint origin(point.x() & ~127, point.y() & ~127);
+                auto &paint = tiles[origin];
+                if (paint.isEmpty()) { paint = QByteArray(128 * 128 / 2, '\0'); }
+                const int offset = (point.y() - origin.y()) * 128 + (point.x() - origin.x());
+                paint[offset / 2] = char(quint8(paint[offset / 2]) | (value << (offset % 2 * 4)));
+            }
+        }
+        layer.tiles = std::move(tiles);
+    }
+    // The tiles are added back in a new order.
+    next.combinedTileOrder.clear();
+    for (auto &overlay : next.overlays) { overlay.origin = transformColumn(overlay.origin, degrees, shift); }
+    return next;
+}
+
+void Document::transformWorld(int degrees, QPoint shift) {
+    endStroke();
+    shift = QPoint(int(std::floor(shift.x() / 128.0)) * 128, int(std::floor(shift.y() / 128.0)) * 128);
+    if (degrees == 0 && shift.isNull()) { return; }
+    history_.push(new ResizeCommand(*this, transformedWorld(world_, degrees, shift),
+                                    degrees ? QStringLiteral("Rotate dimension") : QStringLiteral("Shift dimension")));
 }
 
 void Document::setTreeLayerSettings(Layer layer, std::optional<TreeLayerSettings> settings) {
@@ -2164,7 +2257,98 @@ void Document::raisePyramid(QPoint center, bool rotated) {
     }
 }
 
+bool Document::discretePaint() const {
+    if (brush_.tool == Tool::Paint || brush_.tool == Tool::Biome) { return true; }
+    if (brush_.tool != Tool::Layer || !brush_.undergroundPockets.isEmpty() || !brush_.combinedLayer.isEmpty()) { return false; }
+    if (!brush_.groundCover.isEmpty()) { return true; }
+    return !intensityField(brush_.layer) && brush_.layer != Layer::ReadOnly;
+}
+
+void Document::paintPoint(QPoint center, float dynamicLevel) {
+    QRect dirty;
+    // TerrainPaint.removePixel applies the dimension's theme, like a themed fill.
+    TerrainTheme theme;
+    bool themeReady = false;
+    const auto paintColumn = [&](QPoint column) {
+        if (!world_.contains(column)) { return; }
+        auto next = world_.at(column);
+        if (brush_.tool == Tool::Paint && inverted_) {
+            if (!std::exchange(themeReady, true)) {
+                if (!legacySource_.isEmpty()) { theme = legacyFactoryTheme(legacySource_, active_, world_); }
+                if (!theme) { theme = upstreamTheme(world_); }
+            }
+            const auto prior = next.terrain;
+            if (theme) { theme(column, next); }
+            else { next.terrain = themedTerrain(next.height, world_.seaLevel); }
+            if (next.terrain == Terrain::Count) { next.terrain = prior; }
+        } else if (brush_.tool == Tool::Biome && inverted_) {
+            next.biome = Biome::Plains;
+            next.biomeExplicit = false;
+        } else if (!brush_.groundCover.isEmpty()) {
+            changeGroundCover(brush_.groundCover, column, !inverted_, dirty);
+            return;
+        } else if (brush_.tool == Tool::Layer && brush_.layer != Layer::Annotations) {
+            const auto mask = static_cast<quint8>(brush_.layer);
+            next.layers = inverted_ ? next.layers & ~mask : next.layers | mask;
+        } else {
+            paintPixel(column, next, brush_, inverted_, dirty);
+        }
+        changeCell(column, next, dirty);
+    };
+    const int radius = brush_.radius;
+    if (radius == 0) {
+        paintColumn(center);
+    } else {
+        const float level = brush_.strength / 100.0f;
+        const bool dither = !brush_.pencil;
+        for (int y = center.y() - radius; y <= center.y() + radius; ++y) {
+            for (int x = center.x() - radius; x <= center.x() + radius; ++x) {
+                const QPoint column(x, y);
+                const float full = radialStrength(brush_.shape, x - center.x(), y - center.y(), radius);
+                bool paint;
+                if (!dither) {
+                    paint = dynamicLevel * filterStrength(column, full) > 0.75f;
+                } else {
+                    // Applying dithers with the brush level, removing with the full strength.
+                    const float strength = dynamicLevel * (inverted_ ? filterStrength(column, full) : filterStrength(column, full * level));
+                    paint = strength > 0.95f || paintRandom_.nextDouble() < strength;
+                }
+                if (paint) { paintColumn(column); }
+            }
+        }
+    }
+    if (!dirty.isEmpty()) {
+        strokeBounds_ |= dirty;
+        emit changed(dirty);
+    }
+}
+
+void Document::paintLine(QPoint from, QPoint to) {
+    int x1 = from.x(), y1 = from.y(), x2 = to.x(), y2 = to.y();
+    const int dx = std::abs(x2 - x1), dy = std::abs(y2 - y1);
+    // Math.round(float).
+    const auto round = [](float value) { return int(std::floor(value + 0.5f)); };
+    if (dx < dy) {
+        if (y2 < y1) { std::swap(x1, x2); std::swap(y1, y2); }
+        float x = x1 - 0.5f;
+        const float step = float(x2 - x1) / dy;
+        for (int y = y1; y <= y2; ++y) {
+            paintPoint({round(x), y}, 1);
+            x += step;
+        }
+    } else {
+        if (x2 < x1) { std::swap(x1, x2); std::swap(y1, y2); }
+        float y = y1 - 0.5f;
+        const float step = float(y2 - y1) / dx;
+        for (int x = x1; x <= x2; ++x) {
+            paintPoint({x, round(y)}, 1);
+            y += step;
+        }
+    }
+}
+
 void Document::applyStamp(QPointF point) {
+    if (discretePaint()) { paintPoint(point.toPoint(), pressure_); return; }
     if (brush_.tool == Tool::River) { paintRiver(point.toPoint()); return; }
     if (brush_.tool == Tool::Erode) { erode(point.toPoint()); return; }
     if (brush_.tool == Tool::Pyramid || brush_.tool == Tool::RotatedPyramid) {
@@ -2474,7 +2658,8 @@ static void writePlantLayers(const World &world, QDataStream &stream) {
         const auto &layer = it.value();
         for (const auto *text : {&it.key(), &layer.name, &layer.description, &layer.palette}) { writeBytes(text->toUtf8()); }
         const quint8 flags = quint8(layer.hidden) | (quint8(layer.exportLayer) << 1) | (quint8(layer.discrete) << 2) |
-            (quint8(layer.generateFarmland) << 3) | (quint8(layer.onlyOnValidBlocks) << 4) | (quint8(layer.palette.isNull()) << 5);
+            (quint8(layer.generateFarmland) << 3) | (quint8(layer.onlyOnValidBlocks) << 4) | (quint8(layer.palette.isNull()) << 5) |
+            (quint8(layer.annotation) << 6);
         stream << qint32(layer.exportIndex.value_or(-1)) << qint32(layer.paletteIndex.value_or(-1)) << quint32(layer.color)
                << double(layer.opacity) << qint32(layer.biome) << flags << quint16(layer.plants.size());
         for (const auto &plant : layer.plants) {
@@ -2526,6 +2711,8 @@ static void readPlantLayers(World &world, QDataStream &stream, QIODevice &file, 
         layer.discrete = flags & 4;
         layer.generateFarmland = flags & 8;
         layer.onlyOnValidBlocks = flags & 16;
+        layer.annotation = flags & 64;
+        if (layer.annotation) { layer.exportLayer = false; }
         for (int j = 0; j < plants; ++j) {
             quint8 present;
             stream >> present;

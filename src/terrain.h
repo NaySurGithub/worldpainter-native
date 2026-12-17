@@ -7,6 +7,7 @@
 #include <QImage>
 #include <QMap>
 #include <QPoint>
+#include <QRandomGenerator>
 #include <QRect>
 #include <QSet>
 #include <QString>
@@ -139,6 +140,9 @@ struct Brush {
     QString combinedLayer;
     quint8 annotation = 14;
     FillMode fillMode = FillMode::Brush;
+    // WorldPainter's Pencil instead of Spray Paint: no dithering, full pressure, a radius of 0 paints single columns, and
+    // dragging draws straight lines between the brush positions.
+    bool pencil = false;
 };
 
 struct ResourceDeposit {
@@ -262,6 +266,8 @@ struct PlantLayer {
     QByteArray pattern;
     bool generateFarmland = true;
     bool onlyOnValidBlocks = true;
+    // A CustomAnnotationLayer: a one-bit layer for notes on the map that never exports and has no plants.
+    bool annotation = false;
     QVector<std::optional<PlantSetting>> plants;
     QBitArray painted;
     bool operator==(const PlantLayer &) const = default;
@@ -671,6 +677,8 @@ public:
     void endStroke();
     void setSpawn(QPoint point);
     void applyBrush(const Brush &brush, QPointF point, bool inverted = false, float pressure = 1);
+    // Seeds the random numbers of dithered (Spray Paint) painting, like seeding Java's Math.random().
+    void setPaintSeed(qint64 seed) { paintRandom_.setSeed(seed); }
     void resizeWorld(QRect bounds);
     void setOverlays(QVector<MapOverlay> overlays, bool visible);
     void setDimensionEdges(DimensionEdges edges);
@@ -687,6 +695,9 @@ public:
     void setCombinedLayer(QString id, std::optional<CombinedLayer> settings);
     QRect applyCombinedLayer(const QString &id, std::optional<qint64> seed = {});
     void setAnnotationSettings(AnnotationSettings settings);
+    // Dimension.transform for rotations and shifts: rotates the active dimension clockwise by 0, 90, 180 or 270 degrees
+    // around the origin, then moves it by whole tiles (east, south). Like WorldPainter, shifts round down to tiles.
+    void transformWorld(int degrees, QPoint shift);
     // Replaces the settings of a built-in tree layer; none restores the layer's defaults.
     void setTreeLayerSettings(Layer layer, std::optional<TreeLayerSettings> settings);
     void importGroundCoverPresets(QMap<QString, GroundCoverSettings> presets);
@@ -721,6 +732,11 @@ private:
     template <typename Layer> friend class CustomLayerCommand;
     friend class SelectionCommand;
     void applyStamp(QPointF point);
+    // AbstractPaint.apply or remove of a terrain, biome or one-bit paint (Spray Paint dithers, the Pencil does not).
+    void paintPoint(QPoint center, float dynamicLevel);
+    // DimensionPainter.drawLine for the Pencil.
+    void paintLine(QPoint from, QPoint to);
+    bool discretePaint() const;
     World resizedWorld(QRect bounds, const QSet<QPoint> &newTiles = {}) const;
     QSet<QPoint> missingSelectionTiles(QRect selection, QPoint offset) const;
     float filterStrength(QPoint point, float strength) const;
@@ -753,6 +769,9 @@ private:
     bool riverLava_ = false;
     float pressure_ = 1;
     JavaRandom erosionRandom_{0};
+    // Stands in for the Math.random() that WorldPainter's dithered paints draw from.
+    JavaRandom paintRandom_{qint64(QRandomGenerator::global()->generate64())};
+    QPoint pencilLast_;
     QByteArray legacySource_;
     bool stroking_ = false;
     bool inverted_ = false;

@@ -112,10 +112,10 @@ QByteArray encodeObjectLayers(const QMap<QString, CustomObjectLayer> &layers);
 QMap<QString, CustomObjectLayer> decodeObjectLayers(const QByteArray &bytes, qsizetype cells);
 
 // The parts of WorldPainter's post processors (Java1_15PostProcessor, Java1_2PostProcessor) that apply to placed
-// objects: covered grass, mycelium and farmland turn to dirt, and leaves become persistent because the exporter does
-// not calculate leaf distances (WorldPainter's behaviour when the leaves step is skipped).
+// objects: covered grass, mycelium and farmland turn to dirt, and, when the leaves step is skipped (persistentLeaves),
+// every leaf block becomes persistent like WorldPainter's makeAllLeavesPersistent.
 // minZ and maxZ limit the processed heights like Java's post-processing volume; by default every height is processed.
 void postProcessObjects(ObjectWorld &world, int x1, int x2, int y1, int y2,
-                        int minZ = std::numeric_limits<int>::min(), int maxZ = std::numeric_limits<int>::max());
+                        int minZ = std::numeric_limits<int>::min(), int maxZ = std::numeric_limits<int>::max(), bool persistentLeaves = true);
 
 } // namespace wp

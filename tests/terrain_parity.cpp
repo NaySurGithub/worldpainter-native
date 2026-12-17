@@ -24,7 +24,7 @@ quint8 terrainOrdinal(Terrain terrain) {
         case Terrain::Beach: return 21;
         case Terrain::CoarseDirt: return 49;
         case Terrain::StoneMix: return 75;
-        default: throw std::runtime_error("Unexpected terrain in parity fixture.");
+        default: return quint8(javaTerrainId(terrain));
     }
 }
 
@@ -337,6 +337,52 @@ QByteArray paintFillSnapshot() {
     return bytes;
 }
 
+// The Pencil and Spray Paint, matching the end of reference/BrushReference.java (Math.random seeded with 4711).
+QByteArray pencilSpraySnapshot() {
+    auto world = generateUpstreamTerrain("Parity", QRect(-1, 0, 1, 1), -567,
+        {.shape = Shape::Flat, .baseHeight = 68, .beaches = false});
+    for (auto &cell : world.cells) {
+        cell.height = 66;
+        cell.terrain = Terrain::Grass;
+        cell.biomeExplicit = false;
+        cell.annotation = 0;
+        cell.layers = 0;
+    }
+    Document document;
+    document.replace(std::move(world));
+    document.setPaintSeed(4711);
+    const auto line = [&](const Brush &brush, QPoint from, QPoint to) {
+        document.beginStroke(brush, from, false);
+        document.moveStroke(to);
+        document.endStroke();
+    };
+    Brush sand{.tool = Tool::Paint, .shape = BrushShape::Soft, .radius = 6, .strength = 70, .terrain = Terrain::Sandstone, .pencil = true};
+    line(sand, {-100, 20}, {-80, 34});
+    line(Brush{.tool = Tool::Layer, .shape = BrushShape::LinearSquare, .radius = 3, .strength = 100, .layer = Layer::Frost, .pencil = true},
+         {-110, 50}, {-70, 57});
+    line(Brush{.tool = Tool::Biome, .shape = BrushShape::Hard, .radius = 0, .strength = 100, .biome = Biome::Desert, .pencil = true},
+         {-20, 5}, {-10, 30});
+    document.applyBrush(sand, {-90, 27}, true);
+    const Brush gravel{.tool = Tool::Paint, .shape = BrushShape::LinearCircle, .radius = 10, .strength = 60, .terrain = Terrain::Gravel};
+    document.applyBrush(gravel, {-60, 90}, false, 0.8f);
+    document.applyBrush(gravel, {-55, 94}, false, 1.0f);
+    const Brush frost{.tool = Tool::Layer, .shape = BrushShape::Soft, .radius = 9, .strength = 50, .layer = Layer::Frost};
+    document.applyBrush(frost, {-30, 100}, false, 1.0f);
+    document.applyBrush(frost, {-26, 104}, false, 0.9f);
+    document.applyBrush(frost, {-30, 100}, true, 0.7f);
+    document.applyBrush(Brush{.tool = Tool::Biome, .shape = BrushShape::LinearCircle, .radius = 10, .strength = 60, .biome = Biome::Swamp},
+                        {-50, 110});
+    document.applyBrush(Brush{.tool = Tool::Layer, .shape = BrushShape::Soft, .radius = 9, .strength = 50, .layer = Layer::Annotations,
+                              .annotation = 9}, {-100, 110});
+    QByteArray bytes;
+    QDataStream out(&bytes, QIODevice::WriteOnly);
+    for (const auto &cell : document.world().cells) {
+        out << terrainOrdinal(cell.terrain) << quint8(cell.biomeExplicit ? JavaBiomeIds[int(cell.biome)] : 255) << cell.annotation
+            << quint8(hasLayer(cell, Layer::Frost));
+    }
+    return bytes;
+}
+
 QByteArray sculptSnapshot(bool mountains) {
     auto world = generateUpstreamTerrain("Parity", QRect(-1, 0, 1, 1), -567,
         {.shape = Shape::Flat, .baseHeight = 68, .beaches = false});
@@ -512,6 +558,7 @@ int main(int argc, char **argv) {
           riverSnapshot(), 8);
     check("paint-fill.bin", "978d453ba85a68e31b001e1f358f8d35113756ed3221adb9d6bcf29b5236263c",
           paintFillSnapshot(), 8);
+    check("pencil-spray.bin", "7283ddff80c0fc6271009b723013b15f6324c3d07abfe6f90300a7145d11cd1a", pencilSpraySnapshot(), 4);
     check("brush-shapes.bin", "9419b45bd94ebc2e4a9e6e65a04cbdb7f78b78009fd6bc40177065f16b144ca0",
           sculptSnapshot(false), 4);
     check("mountain-pyramids.bin", "b295c3faf2aaaba8e8199a5a9874f5d05cb78ed88387de0aa0fd072a5e240a96",

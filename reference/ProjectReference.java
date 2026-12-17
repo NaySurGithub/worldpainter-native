@@ -589,6 +589,7 @@ public final class ProjectReference {
         types.put("chasmsSettings", new ChasmsSettings());
         types.put("cavesSettings", new CavesSettings());
         types.put("frostSettings", new FrostSettings());
+        types.put("customAnnotationLayer", new org.pepsoft.worldpainter.layers.CustomAnnotationLayer("Schema annotation", "", java.awt.Color.YELLOW));
         types.put("treeLayerSettings", new org.pepsoft.worldpainter.layers.exporters.TreesExporter.TreeLayerSettings<>(DeciduousForest.INSTANCE));
         types.put("annotationSettings", new AnnotationsSettings());
         types.put("decorationSettings", new CaveDecorationSettings());
@@ -748,6 +749,52 @@ public final class ProjectReference {
                 try (var out = new ObjectOutputStream(new GZIPOutputStream(Files.newOutputStream(Path.of(args[3]))))) {
                     out.writeObject(combinedLayer(surface, args[2]));
                 }
+            }
+            case "custom-annotations" -> {
+                // A flat project with a CustomAnnotationLayer painted in a square.
+                final var world = flatWorld("Created in C++ 🌍");
+                final var surface = world.getDimension(Dimension.Anchor.NORMAL_DETAIL);
+                final var notes = new org.pepsoft.worldpainter.layers.CustomAnnotationLayer("Survey notes", "Where to build", new java.awt.Color(0x33aa77));
+                final var id = org.pepsoft.worldpainter.layers.Layer.class.getDeclaredField("id");
+                id.setAccessible(true);
+                id.set(notes, "Reference notes");
+                surface.setCustomLayers(new java.util.ArrayList<>(java.util.List.of(notes)));
+                for (int z = 10; z < 20; z++) {
+                    for (int x = 30; x < 45; x++) { surface.setBitLayerValueAt(notes, x, z, true); }
+                }
+                write(args[1], world, null);
+            }
+            case "check-custom-annotations" -> {
+                // Prints every CustomAnnotationLayer with its colour and the number of painted columns.
+                final var surface = load(args[1]).getDimension(Dimension.Anchor.NORMAL_DETAIL);
+                for (final var layer : surface.getCustomLayers()) {
+                    if (!(layer instanceof org.pepsoft.worldpainter.layers.CustomAnnotationLayer)) { continue; }
+                    int painted = 0;
+                    for (final var tile : surface.getTiles()) {
+                        for (int x = 0; x < 128; x++) {
+                            for (int z = 0; z < 128; z++) { if (tile.getBitLayerValue(layer, x, z)) { painted++; } }
+                        }
+                    }
+                    final var colour = org.pepsoft.worldpainter.layers.CustomLayer.class.getDeclaredField("colour");
+                    colour.setAccessible(true);
+                    System.out.println(layer.getId() + " '" + layer.getName() + "' '" + layer.getDescription() + "' colour="
+                            + Integer.toHexString(colour.getInt(layer)) + " export=" + ((org.pepsoft.worldpainter.layers.CustomLayer) layer).isExport() + " painted=" + painted);
+                }
+            }
+            case "transform" -> {
+                // Rotates the surface clockwise by args[3] degrees, then shifts it by args[4], args[5] blocks.
+                final var world = load(args[1]);
+                final var anchor = Dimension.Anchor.NORMAL_DETAIL;
+                final int degrees = Integer.parseInt(args[3]);
+                if (degrees != 0) {
+                    world.transform(anchor, degrees == 90 ? org.pepsoft.worldpainter.CoordinateTransform.ROTATE_CLOCKWISE_90_DEGREES
+                            : degrees == 180 ? org.pepsoft.worldpainter.CoordinateTransform.ROTATE_180_DEGREES
+                            : org.pepsoft.worldpainter.CoordinateTransform.ROTATE_CLOCKWISE_270_DEGREES, null);
+                }
+                final int dx = Integer.parseInt(args[4]), dy = Integer.parseInt(args[5]);
+                if (dx != 0 || dy != 0) { world.transform(anchor, new org.pepsoft.worldpainter.Translation(dx, dy), null); }
+                System.out.println("spawn " + world.getSpawnPoint().x + "," + world.getSpawnPoint().y);
+                write(args[2], world, null);
             }
             case "check-tree-settings" -> {
                 // Prints the tree layer settings and the paint at the given columns, as Java reads them.

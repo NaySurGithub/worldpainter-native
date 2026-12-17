@@ -1377,7 +1377,7 @@ bool applyObjectFixup(const World &world, const ObjectPlacementFixup &fixup, Obj
     return true;
 }
 
-void postProcessObjects(ObjectWorld &world, int x1, int x2, int y1, int y2, int minZ, int maxZ) {
+void postProcessObjects(ObjectWorld &world, int x1, int x2, int y1, int y2, int minZ, int maxZ, bool persistentLeaves) {
     const bool modern = world.nameBased();
     const int worldMin = world.minHeight(), worldMax = world.maxHeight() - 1;
     const auto dirt = resolveTerrainMaterial("minecraft:dirt", {});
@@ -1399,7 +1399,7 @@ void postProcessObjects(ObjectWorld &world, int x1, int x2, int y1, int y2, int 
                         world.setBlock(x, y, z - 1, dirt);
                     } else if (below->nylium && material->opaque()) {
                         world.setBlock(x, y, z - 1, netherrack);
-                    } else if (material->info.leaf && material->material.properties.value("persistent") != u"true") {
+                    } else if (persistentLeaves && material->info.leaf && material->material.properties.value("persistent") != u"true") {
                         auto persistent = withProperty(material->material, "persistent", "true");
                         world.setBlock(x, y, z, persistent);
                         stores[next] = describeBlock(persistent);
@@ -1412,7 +1412,7 @@ void postProcessObjects(ObjectWorld &world, int x1, int x2, int y1, int y2, int 
                         (type == 8 || type == 9 || type == 79 || (type >= 0 && material->info.opacity == 15))) {
                         world.setBlock(x, y, z - 1, dirt);
                     }
-                    if ((type == 18 || type == 161) && (material->material.blockData & 4) == 0) {
+                    if (persistentLeaves && (type == 18 || type == 161) && (material->material.blockData & 4) == 0) {
                         auto persistent = legacyTerrainMaterial(type, material->material.blockData | 4);
                         world.setBlock(x, y, z, persistent);
                         stores[next] = describeBlock(persistent);
