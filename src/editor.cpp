@@ -521,6 +521,10 @@ QWidget *Editor::buildInspector() {
     auto *pockets = new QPushButton("Underground Pockets…", layerPanel);
     connect(pockets, &QPushButton::clicked, this, &Editor::manageUndergroundPockets);
     layerLayout->addWidget(pockets);
+    auto *trees = new QPushButton("Tree layers…", layerPanel);
+    trees->setObjectName("TreeLayersButton");
+    connect(trees, &QPushButton::clicked, this, &Editor::manageTreeLayers);
+    layerLayout->addWidget(trees);
     auto *combined = new QPushButton("Combined Layers…", layerPanel);
     connect(combined, &QPushButton::clicked, this, &Editor::manageCombinedLayers);
     layerLayout->addWidget(combined);
@@ -658,6 +662,7 @@ void Editor::buildMenus() {
     edit->addAction("Custom Objects…", this, &Editor::manageObjectLayers)->setObjectName("CustomObjectsAction");
     edit->addAction("Underground Pockets…", this, &Editor::manageUndergroundPockets)->setObjectName("UndergroundPocketsAction");
     edit->addAction("Combined Layers…", this, &Editor::manageCombinedLayers)->setObjectName("CombinedLayersAction");
+    edit->addAction("Tree layers…", this, &Editor::manageTreeLayers)->setObjectName("TreeLayersAction");
     edit->addAction("Place text…", QKeySequence(QStringLiteral("X")), this, &Editor::placeText)->setObjectName("PlaceTextAction");
     auto *exportAnnotations = edit->addAction("Export annotations as wool");
     exportAnnotations->setCheckable(true);
@@ -1270,6 +1275,81 @@ void Editor::manageUndergroundPockets() {
         }
         selectTool(Tool::Layer);
     }
+}
+
+void Editor::manageTreeLayers() {
+    if (busy_) { return; }
+    QDialog dialog(this);
+    dialog.setObjectName("TreeLayerSettings");
+    dialog.setWindowTitle("Tree layers");
+    auto *form = new QFormLayout(&dialog);
+    auto *layer = new QComboBox;
+    layer->setObjectName("TreeLayer");
+    for (const auto tree : TreeLayers) { layer->addItem(swatch(color(tree)), QString::fromLatin1(name(tree)), int(tree)); }
+    if (treeLayerIndex(canvas_->brush().layer) >= 0) { layer->setCurrentIndex(treeLayerIndex(canvas_->brush().layer)); }
+    form->addRow("Layer", layer);
+    const auto spin = [](int minimum, int maximum) {
+        auto *box = new QSpinBox;
+        box->setRange(minimum, maximum);
+        return box;
+    };
+    auto *minimum = spin(0, 15);
+    minimum->setToolTip("Grow trees everywhere at this intensity, even where the layer is not painted");
+    auto *chance = spin(1, 1000000);
+    chance->setToolTip("A column with intensity n grows a tree with a chance of n squared in this many");
+    auto *water = spin(0, 384);
+    water->setToolTip("The deepest water a tree may stand in");
+    auto *cap = spin(0, 15);
+    cap->setToolTip("The highest intensity used for the tree density");
+    auto *incidence = spin(1, 10000);
+    incidence->setToolTip("One in this many blocks around a tree may grow a mushroom");
+    auto *mushrooms = new QDoubleSpinBox;
+    mushrooms->setDecimals(6);
+    mushrooms->setRange(0, 1);
+    mushrooms->setSingleStep(0.01);
+    mushrooms->setToolTip("The noise level above which mushrooms grow around trees; higher means fewer mushrooms");
+    form->addRow("Minimum intensity", minimum);
+    form->addRow("Tree chance (1 in)", chance);
+    form->addRow("Maximum water depth", water);
+    form->addRow("Intensity cap", cap);
+    form->addRow("Mushroom incidence (1 in)", incidence);
+    form->addRow("Mushroom threshold", mushrooms);
+    const auto show = [&] {
+        const auto tree = Layer(layer->currentData().toInt());
+        const auto settings = document_.world().treeSettings[treeLayerIndex(tree)].value_or(defaultTreeLayerSettings(tree));
+        minimum->setValue(settings.minimumLevel);
+        chance->setValue(settings.treeChance);
+        water->setValue(settings.maxWaterDepth);
+        cap->setValue(std::min(settings.layerStrengthCap, 15));
+        incidence->setValue(settings.mushroomIncidence);
+        mushrooms->setValue(settings.mushroomChance);
+    };
+    connect(layer, &QComboBox::currentIndexChanged, &dialog, show);
+    show();
+    auto *buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel | QDialogButtonBox::RestoreDefaults);
+    connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
+    connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+    constexpr int Defaults = 2;
+    connect(buttons->button(QDialogButtonBox::RestoreDefaults), &QPushButton::clicked, &dialog, [&] { dialog.done(Defaults); });
+    form->addRow(buttons);
+    const int result = dialog.exec();
+    if (result == QDialog::Rejected) { return; }
+    const auto tree = Layer(layer->currentData().toInt());
+    std::optional<TreeLayerSettings> settings;
+    if (result != Defaults) {
+        auto edited = document_.world().treeSettings[treeLayerIndex(tree)].value_or(defaultTreeLayerSettings(tree));
+        edited.minimumLevel = minimum->value();
+        edited.treeChance = chance->value();
+        edited.maxWaterDepth = water->value();
+        // An uncapped layer keeps Java's "no cap" value unless the cap was lowered.
+        if (cap->value() < 15 || edited.layerStrengthCap < 15) { edited.layerStrengthCap = cap->value(); }
+        edited.mushroomIncidence = incidence->value();
+        if (std::abs(double(edited.mushroomChance) - mushrooms->value()) > 5e-7) { edited.mushroomChance = float(mushrooms->value()); }
+        const bool unchangedDefaults = !document_.world().treeSettings[treeLayerIndex(tree)] && edited == defaultTreeLayerSettings(tree);
+        if (!unchangedDefaults) { settings = edited; }
+    }
+    try { document_.setTreeLayerSettings(tree, settings); }
+    catch (const std::exception &error) { showError(QString::fromUtf8(error.what())); }
 }
 
 void Editor::manageCombinedLayers() {

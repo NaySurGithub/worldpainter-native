@@ -835,6 +835,20 @@ private:
         return &value;
     }
 
+    // TreesExporter.TreeLayerSettings of the tree layer at index in TreeLayers.
+    Object &treeLayerSettings(int index, const TreeLayerSettings &tree) {
+        static constexpr const char *classes[]{"DeciduousForest", "PineForest", "SwampLand", "Jungle"};
+        auto &value = clone(type("treeLayerSettings"));
+        value.fields["layer"] = &layer(QLatin1String(classes[index]));
+        value.scalars["minimumLevel"] = tree.minimumLevel;
+        value.scalars["maxWaterDepth"] = tree.maxWaterDepth;
+        value.scalars["treeChance"] = tree.treeChance;
+        value.scalars["mushroomIncidence"] = tree.mushroomIncidence;
+        value.scalars["layerStrengthCap"] = tree.layerStrengthCap;
+        value.scalars["mushroomChance"] = std::bit_cast<quint32>(tree.mushroomChance);
+        return value;
+    }
+
     Object &annotationSettings(const AnnotationSettings &settings) {
         auto &value = clone(type("annotationSettings"));
         value.scalars["export"] = settings.exportAnnotations;
@@ -1157,6 +1171,11 @@ private:
             layerSettings.emplace_back(&layer("Frost"), &frost);
         }
         if (world.annotationSettings) { layerSettings.emplace_back(&layer("Annotations"), &annotationSettings(*world.annotationSettings)); }
+        for (int i = 0; i < int(TreeLayers.size()); ++i) {
+            if (!world.treeSettings[i]) { continue; }
+            auto &value = treeLayerSettings(i, *world.treeSettings[i]);
+            layerSettings.emplace_back(value.get("layer"), &value);
+        }
         dimension.fields["layerSettings"] = &hashMap(field(*dimension_, "layerSettings"), std::move(layerSettings));
 
         QMap<QString, const Object *> covers;
@@ -1563,6 +1582,25 @@ public:
         }
     }
 
+    void setTreeSettings(const JavaTreeSettingsEdit &update) {
+        static constexpr const char *classes[]{"DeciduousForest", "PineForest", "SwampLand", "Jungle"};
+        auto &map = edit(field(*update.dimension, "layerSettings"));
+        auto entries = mapEntries(map);
+        for (int i = 0; i < int(TreeLayers.size()); ++i) {
+            const auto type = QStringLiteral("org.pepsoft.worldpainter.layers.") + QLatin1String(classes[i]);
+            const auto previous = std::find_if(entries.begin(), entries.end(), [&](const auto &item) { return item.first && item.first->is(type); });
+            const auto &desired = (*update.settings)[i];
+            if (desired) {
+                const auto *value = transplant(&builder_.treeLayerSettings(i, *desired));
+                if (previous != entries.end()) { previous->second = value; }
+                else { entries.emplace_back(&layer(QLatin1String(classes[i])), value); }
+            } else if (previous != entries.end()) {
+                entries.erase(previous);
+            }
+        }
+        setHashMap(map, std::move(entries));
+    }
+
     void setCavePatches(const JavaCavePatchEdit &update) {
         const auto layerName = QString::fromLatin1(name(update.layer));
         auto &map = edit(field(*update.dimension, "layerSettings"));
@@ -1925,7 +1963,8 @@ void patchJavaProject(java::Stream &graph, const java::Object &root, std::vector
                       const std::vector<JavaCustomTerrainEdit> &materials,
                       const std::vector<JavaTerrainLayerEdit> &terrainLayers, const std::vector<JavaCustomLayerEdit> &customLayers,
                       const std::vector<JavaCombinedLayerEdit> &combinedLayers,
-                      const std::vector<JavaAnnotationEdit> &annotations, const std::vector<JavaCavePatchEdit> &cavePatches) {
+                      const std::vector<JavaAnnotationEdit> &annotations, const std::vector<JavaCavePatchEdit> &cavePatches,
+                      const std::vector<JavaTreeSettingsEdit> &treeSettings) {
     ProjectEditor editor(graph);
     for (const auto &layer : customLayers) { editor.updateCustomLayer(layer); }
     for (const auto &layer : combinedLayers) { editor.updateCombinedLayers(layer); }
@@ -1935,6 +1974,7 @@ void patchJavaProject(java::Stream &graph, const java::Object &root, std::vector
     for (const auto &layers : terrainLayers) { editor.setTerrainLayers(layers); }
     for (const auto &layer : annotations) { editor.setAnnotations(layer); }
     for (const auto &layer : cavePatches) { editor.setCavePatches(layer); }
+    for (const auto &trees : treeSettings) { editor.setTreeSettings(trees); }
     editor.updateCustomTerrain(root, materials);
 }
 

@@ -589,6 +589,7 @@ public final class ProjectReference {
         types.put("chasmsSettings", new ChasmsSettings());
         types.put("cavesSettings", new CavesSettings());
         types.put("frostSettings", new FrostSettings());
+        types.put("treeLayerSettings", new org.pepsoft.worldpainter.layers.exporters.TreesExporter.TreeLayerSettings<>(DeciduousForest.INSTANCE));
         types.put("annotationSettings", new AnnotationsSettings());
         types.put("decorationSettings", new CaveDecorationSettings());
         types.put("dripstoneSettings", new CaveDecorationSettings(false, false, false, true));
@@ -746,6 +747,21 @@ public final class ProjectReference {
                 final var surface = load(args[1]).getDimension(Dimension.Anchor.NORMAL_DETAIL);
                 try (var out = new ObjectOutputStream(new GZIPOutputStream(Files.newOutputStream(Path.of(args[3]))))) {
                     out.writeObject(combinedLayer(surface, args[2]));
+                }
+            }
+            case "check-tree-settings" -> {
+                // Prints the tree layer settings and the paint at the given columns, as Java reads them.
+                final var surface = load(args[1]).getDimension(Dimension.Anchor.NORMAL_DETAIL);
+                for (var layer : new org.pepsoft.worldpainter.layers.Layer[]{DeciduousForest.INSTANCE, org.pepsoft.worldpainter.layers.PineForest.INSTANCE,
+                        org.pepsoft.worldpainter.layers.SwampLand.INSTANCE, org.pepsoft.worldpainter.layers.Jungle.INSTANCE}) {
+                    final var settings = (org.pepsoft.worldpainter.layers.exporters.TreesExporter.TreeLayerSettings<?>) surface.getLayerSettings(layer);
+                    System.out.print(layer.getName() + (settings == null ? " defaults" : " min=" + settings.getMinimumLevel() + " chance=" + settings.getTreeChance()
+                            + " water=" + settings.getMaxWaterDepth() + " incidence=" + settings.getMushroomIncidence() + " cap=" + settings.getLayerStrengthCap()
+                            + " mushrooms=" + settings.getMushroomChance()));
+                    for (int i = 2; i + 1 < args.length; i += 2) {
+                        System.out.print(" " + args[i] + "," + args[i + 1] + "=" + surface.getLayerValueAt(layer, Integer.parseInt(args[i]), Integer.parseInt(args[i + 1])));
+                    }
+                    System.out.println();
                 }
             }
             case "check-combined-preset" -> {
