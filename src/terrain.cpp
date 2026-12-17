@@ -1269,6 +1269,22 @@ QRect Document::applyCombinedLayer(const QString &id, std::optional<qint64> seed
     return area;
 }
 
+void Document::setTreeLayerSettings(Layer layer, std::optional<TreeLayerSettings> settings) {
+    endStroke();
+    const int index = treeLayerIndex(layer);
+    require(index >= 0, "Choose a tree layer.");
+    if (settings) {
+        require(settings->minimumLevel >= 0 && settings->minimumLevel <= 15 && settings->treeChance > 0 && settings->treeChance <= 1000000 &&
+                settings->maxWaterDepth >= 0 && settings->maxWaterDepth <= 384 && settings->mushroomIncidence > 0 &&
+                settings->mushroomIncidence <= 10000 && settings->layerStrengthCap >= 0 && std::isfinite(settings->mushroomChance),
+                "The tree layer settings are invalid.");
+    }
+    if (world_.treeSettings[index] == settings) { return; }
+    auto next = world_;
+    next.treeSettings[index] = settings;
+    history_.push(new ResizeCommand(*this, std::move(next), "Edit tree layer settings"));
+}
+
 void Document::setAnnotationSettings(AnnotationSettings settings) {
     endStroke();
     require(settings.font.size() <= 4096 && settings.size > 0, "The annotation settings are invalid.");

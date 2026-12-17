@@ -627,6 +627,8 @@ public:
     void setCombinedLayer(QString id, std::optional<CombinedLayer> settings);
     QRect applyCombinedLayer(const QString &id, std::optional<qint64> seed = {});
     void setAnnotationSettings(AnnotationSettings settings);
+    // Replaces the settings of a built-in tree layer; none restores the layer's defaults.
+    void setTreeLayerSettings(Layer layer, std::optional<TreeLayerSettings> settings);
     void importGroundCoverPresets(QMap<QString, GroundCoverSettings> presets);
     void importLayerPresets(QMap<QString, CustomLayerPreset> presets);
     QList<Terrain> importCustomTerrains(QVector<CustomTerrain> definitions, bool duplicateIdentities);

@@ -994,6 +994,52 @@ int main(int argc, char **argv) {
             std::cout << digest.constData() << '\n';
             return 0;
         }
+        if (arguments.size() == 3 && arguments[1] == "--tree-settings") {
+            // --tree-settings <folder>: tree layer paint and settings through native, new Java and edited Java projects.
+            using namespace wp;
+            const QDir folder(arguments[2]);
+            require(folder.mkpath("."), "Could not create the tree settings folder");
+            Document document;
+            document.replace(flatJavaProject());
+            document.applyBrush(Brush{.tool = Tool::Layer, .shape = BrushShape::Square, .radius = 2, .strength = 60, .layer = Layer::Pine}, {30, 30});
+            document.applyBrush(Brush{.tool = Tool::Layer, .shape = BrushShape::Square, .radius = 1, .strength = 100, .layer = Layer::Jungle}, {90, 90});
+            require(document.world().at({30, 30}).forest[1] > 0 && document.world().at({90, 90}).forest[3] == 15, "The layer brush paints tree layers");
+            auto pine = defaultTreeLayerSettings(Layer::Pine);
+            pine.treeChance = 400;
+            pine.mushroomIncidence = 6;
+            document.setTreeLayerSettings(Layer::Pine, pine);
+            auto swamp = defaultTreeLayerSettings(Layer::Swamp);
+            swamp.minimumLevel = 3;
+            swamp.maxWaterDepth = 2;
+            document.setTreeLayerSettings(Layer::Swamp, swamp);
+            const auto edited = document.world();
+            document.history().undo();
+            require(!document.world().treeSettings[2], "Undo removes tree settings");
+            document.history().redo();
+            require(document.world().treeSettings == edited.treeSettings, "Redo restores tree settings");
+            const auto workspace = folder.filePath("trees.wpnative");
+            writeWorkspace(document.project(), workspace);
+            const auto native = readWorkspace(workspace).dimensions.value(Overworld);
+            require(native.treeSettings == edited.treeSettings && native.cells == edited.cells, "Native projects keep tree layers and settings");
+            const auto created = folder.filePath("trees-new.world");
+            writeJavaProject(document.project(), created, 1700000000000LL);
+            const auto imported = readLegacyWorld(created);
+            require(imported.world.treeSettings == edited.treeSettings, "New Java projects keep tree settings");
+            for (int i = 0; i < int(edited.cells.size()); ++i) {
+                require(imported.world.cells[i].forest == edited.cells[i].forest, "New Java projects keep tree layer paint");
+            }
+            auto changed = imported.world;
+            changed.treeSettings[1]->treeChance = 900;
+            changed.treeSettings[2].reset();
+            changed.treeSettings[3] = defaultTreeLayerSettings(Layer::Jungle);
+            changed.treeSettings[3]->layerStrengthCap = 5;
+            changed.at({10, 10}).forest = {0, 0, 7, 0};
+            const auto copy = folder.filePath("trees-edited.world");
+            writeLegacyCopy(imported.sourceBytes, changed, copy);
+            const auto reopened = readLegacyWorld(copy).world;
+            require(reopened.treeSettings == changed.treeSettings && reopened.cells == changed.cells, "Edited Java copies keep tree settings and paint");
+            return 0;
+        }
         if (arguments.size() == 6 && arguments[1] == "--apply-combined-layer") {
             using namespace wp;
             const auto imported = readLegacyWorld(arguments[2]);

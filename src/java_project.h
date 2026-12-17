@@ -100,6 +100,11 @@ struct JavaAnnotationEdit {
     const std::optional<AnnotationSettings> *settings;
 };
 
+struct JavaTreeSettingsEdit {
+    const java::Object *dimension;
+    const std::array<std::optional<TreeLayerSettings>, 4> *settings;
+};
+
 struct JavaCavePatchEdit {
     const java::Object *dimension;
     Layer layer;
@@ -128,6 +133,7 @@ void patchJavaProject(java::Stream &graph, const java::Object &root, std::vector
                       const std::vector<JavaTerrainLayerEdit> &terrainLayers,
                       const std::vector<JavaCustomLayerEdit> &customLayers, const std::vector<JavaCombinedLayerEdit> &combinedLayers,
                       const std::vector<JavaAnnotationEdit> &annotations,
-                      const std::vector<JavaCavePatchEdit> &cavePatches);
+                      const std::vector<JavaCavePatchEdit> &cavePatches,
+                      const std::vector<JavaTreeSettingsEdit> &treeSettings = {});
 
 } // namespace wp
