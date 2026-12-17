@@ -1423,7 +1423,9 @@ void writeLegacyCopy(QByteArrayView source, const Project &project, const QStrin
     QSaveFile file(path);
     if (!file.open(QIODevice::WriteOnly)) { throw std::runtime_error(file.errorString().toStdString()); }
     bool altered = !materialEdits.empty();
-    const bool optionsChanged = readWorldOptions(*root) != project.options;
+    const auto originalOptions = readWorldOptions(*root);
+    const bool optionsChanged = originalOptions != project.options;
+    const bool dataPacksChanged = originalOptions.dataPacks != project.options.dataPacks;
     altered |= optionsChanged;
     auto data = stream.bytes;
     auto *writable = data.data();
@@ -1860,7 +1862,8 @@ void writeLegacyCopy(QByteArrayView source, const Project &project, const QStrin
             cavePatches.push_back({structuralDimensions.value(key), layer, settings, changes});
         }
         patchJavaProject(graph, *structuralRoot, std::move(updates), tileMaps, newDimensions, materialEdits, terrainLayers, customLayers, combinedLayers,
-                         annotations, cavePatches, trees);
+                         annotations, cavePatches, trees,
+                         dataPacksChanged ? std::optional(project.options.dataPacks) : std::nullopt);
         data = java::write(graph);
     }
     const auto compressed = altered ? nbt::zip(data, true) : QByteArray{};

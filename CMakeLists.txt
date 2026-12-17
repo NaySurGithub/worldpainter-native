@@ -176,6 +176,8 @@ if(BUILD_TESTING)
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/level/${name}.world" ${version} "${CMAKE_CURRENT_BINARY_DIR}/export-options-${name}"
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/level/${name}.level.dat")
     endforeach()
+    add_test(NAME data_packs COMMAND worldpainter_checks --data-packs "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/data-packs.world"
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/datapacks" "${CMAKE_CURRENT_BINARY_DIR}/data-packs" "${CMAKE_CURRENT_BINARY_DIR}/data-packs")
     add_test(NAME world_options COMMAND worldpainter_checks --world-options "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/level/Level.world"
         "${CMAKE_CURRENT_BINARY_DIR}/world-options-edited.world" "${CMAKE_CURRENT_BINARY_DIR}/world-options-new.world")
     add_executable(export_parity tests/export_parity.cpp)

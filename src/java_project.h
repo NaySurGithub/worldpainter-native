@@ -135,6 +135,6 @@ void patchJavaProject(java::Stream &graph, const java::Object &root, std::vector
                       const std::vector<JavaCustomLayerEdit> &customLayers, const std::vector<JavaCombinedLayerEdit> &combinedLayers,
                       const std::vector<JavaAnnotationEdit> &annotations,
                       const std::vector<JavaCavePatchEdit> &cavePatches,
-                      const std::vector<JavaTreeSettingsEdit> &treeSettings = {});
+                      const std::vector<JavaTreeSettingsEdit> &treeSettings = {}, const std::optional<QStringList> &dataPacks = {});
 
 } // namespace wp

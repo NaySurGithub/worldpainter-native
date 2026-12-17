@@ -680,6 +680,19 @@ public final class ProjectReference {
             case "authored-underground-pockets" -> authorUndergroundPockets(args[1], args[2]);
             case "paint-combined-layers" -> paintCombinedLayers(args[1], args[2]);
             case "check-combined-layer-paint" -> checkCombinedLayerPaint(args[1], args[2]);
+            case "data-packs" -> {
+                // A project with data packs: relative File paths as given, one of them missing.
+                final var world = flatWorld("Data packs");
+                world.getDimension(Dimension.Anchor.NORMAL_DETAIL).setLayerSettings(Resources.INSTANCE, null);
+                final var packs = new ArrayList<File>();
+                for (int i = 2; i < args.length; i++) { packs.add(new File(args[i])); }
+                world.setDataPacks(packs);
+                write(args[1], world, null);
+            }
+            case "read-data-packs" -> {
+                final var packs = load(args[1]).getDataPacks();
+                System.out.println(packs == null ? "none" : packs.stream().map(File::getName).collect(java.util.stream.Collectors.joining(" ")));
+            }
             case "world-options" -> {
                 // Print a project's export options the way the native checks compare them.
                 final var world = load(args[1]);

@@ -951,6 +951,47 @@ int main(int argc, char **argv) {
             print(fresh);
             return 0;
         }
+        if (arguments.size() == 6 && arguments[1] == "--data-packs") {
+            // --data-packs <project.world> <pack directory> <output directory> <Java-readable copy prefix>: World2.dataPacks are
+            // read, copied into exported saves (missing ones skipped) and written to edited copies and new projects.
+            const auto imported = readLegacyWorld(arguments[2]);
+            require(imported.options.dataPacks == QStringList({"trail-pack.zip", "missing-pack.zip"}), "The Java project's data packs are read");
+            auto project = imported.project();
+            const auto pack = QDir(arguments[3]).absoluteFilePath("trail-pack.zip");
+            project.options.dataPacks = {pack, QDir(arguments[3]).absoluteFilePath("missing-pack.zip")};
+            auto options = exportSettingsFor(project.options);
+            options.layout = ExportSettings::Layout::WorldPainter;
+            options.clockMillis = 1700000000000LL;
+            const auto save = QDir(arguments[4]).filePath("save");
+            QDir(save).removeRecursively();
+            exportAnvil(project, save, options);
+            QFile copied(QDir(save).filePath("datapacks/trail-pack.zip")), source(pack);
+            require(copied.open(QIODevice::ReadOnly) && source.open(QIODevice::ReadOnly) && copied.readAll() == source.readAll(),
+                    "Export copies a data pack into datapacks/");
+            require(QDir(QDir(save).filePath("datapacks")).entryList(QDir::Files).size() == 1, "Export skips a missing data pack");
+            project.options.dataPacks = {"first.zip", "second.zip", "third.zip"};
+            const auto edited = arguments[5] + "-edited.world";
+            writeLegacyCopy(imported.sourceBytes, project, edited);
+            require(readLegacyWorld(edited).options.dataPacks == project.options.dataPacks, "An edited Java copy keeps its data packs");
+            project.options.dataPacks.clear();
+            const auto cleared = arguments[5] + "-cleared.world";
+            writeLegacyCopy(imported.sourceBytes, project, cleared);
+            require(readLegacyWorld(cleared).options.dataPacks.isEmpty(), "Clearing the data packs stores none");
+            Document document;
+            document.replace(flatJavaProject());
+            auto fresh = document.project().options;
+            fresh.dataPacks = {"fresh.zip"};
+            document.setOptions(fresh);
+            const auto created = arguments[5] + "-new.world";
+            writeJavaProject(document.project(), created, 1700000000000LL);
+            require(readLegacyWorld(created).options.dataPacks == QStringList{"fresh.zip"}, "A new Java project keeps its data packs");
+            QTemporaryDir directory;
+            const auto workspace = directory.filePath("packs.wpnative");
+            writeWorkspace(document.project(), workspace);
+            require(readWorkspace(workspace).options.dataPacks == QStringList{"fresh.zip"}, "A native workspace keeps its data packs");
+            std::cout << "data packs ok\n";
+            return 0;
+        }
         if (arguments.size() == 6 && arguments[1] == "--export-level") {
             // --export-level <project.world> <12111|117|115|112|region> <output> <Java level.dat>: the project's World2
             // export options (game type, difficulty, commands, structures, world border) give Java's level.dat.
