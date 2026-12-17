@@ -246,9 +246,9 @@ std::optional<TunnelLayer> editTunnelLayer(QWidget *parent, TunnelLayer layer, c
     biome->setCurrentIndex(std::max(0, biome->findData(layer.tunnelBiome.value_or(-1))));
     contentsForm->addRow("Cave biome", biome);
     layout->addWidget(contents);
-    if (layer.floorLayerCount || layer.roofLayerCount) {
+    if (!layer.floorLayers.isEmpty() || !layer.roofLayers.isEmpty()) {
         layout->addWidget(new QLabel(QStringLiteral("This layer also applies %1 floor and %2 roof layers from its Java definition.")
-                                     .arg(layer.floorLayerCount).arg(layer.roofLayerCount), content));
+                                     .arg(layer.floorLayers.size()).arg(layer.roofLayers.size()), content));
     }
     layout->addStretch();
 

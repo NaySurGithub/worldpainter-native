@@ -74,6 +74,12 @@ struct PlantExportArea {
 void exportPlants(const World &world, const PlantLayer &layer, ObjectWorld &target, const PlantExportArea &area, qint64 seed,
                   JavaRandom &plantsRandom, bool bottomless);
 
+// PlantLayerExporter.apply (IncidentalLayerExporter): one plant at x, y, z with the given intensity (0 to 100), as Custom
+// Cave/Tunnel floor layers use it. layerHash is Java's String.hashCode of the layer id; terrainHeight is the dimension the
+// exporter was created for.
+void applyIncidentalPlant(const PlantLayer &layer, qint32 layerHash, ObjectWorld &target, int x, int y, int z, int intensity, qint64 seed,
+                          JavaRandom &plantsRandom, const std::function<int(int x, int y)> &terrainHeight, bool bottomless);
+
 // The plant rules of WorldPainter's post processors (Java1_15PostProcessor for name based formats, Java1_2PostProcessor
 // for Minecraft 1.12): remove plants left on blocks that cannot support them, over the columns x1..x2, y1..y2.
 void removeUnsupportedPlants(ObjectWorld &world, int x1, int x2, int y1, int y2,

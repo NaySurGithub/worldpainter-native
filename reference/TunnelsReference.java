@@ -164,11 +164,24 @@ public final class TunnelsReference {
         cave.setRoofWallDepth(3);
         cave.setFloorNoise(new NoiseSettings(5L, 4, 2, 1.5f));
         cave.setRoofNoise(new NoiseSettings(7L, 3, 1, 1.0f));
-        cave.setFloorMaterial(gravel);
+        cave.setFloorMaterial(material("Tunnel soil", "11111111-2222-4333-8444-555555555505", Material.GRASS_BLOCK));
         cave.setWallMaterial(cobble);
         cave.setRoofMaterial(roof);
-        cave.setFloodLevel(23);
+        cave.setFloodLevel(18);
         if (!legacy) { cave.setTunnelBiome(175); }
+        final var fungi = new org.pepsoft.worldpainter.layers.plants.PlantLayer("Cave fungi", "Mushrooms and grass", Color.RED);
+        final var plantId = Layer.class.getDeclaredField("id");
+        plantId.setAccessible(true);
+        plantId.set(fungi, "Reference tunnel fungi");
+        fungi.setOnlyOnValidBlocks(false);
+        plant(fungi, 25, 5, 1, 1);
+        plant(fungi, 26, 5, 1, 1);
+        plant(fungi, 0, 3, 1, 1);
+        final var floorSettings = new TunnelLayer.LayerSettings(minHeight, maxHeight - 1);
+        floorSettings.setLayer(fungi);
+        floorSettings.setIntensity(40);
+        floorSettings.setVariation(new NoiseSettings(3L, 20, 1, 1.0f));
+        cave.setFloorLayers(new ArrayList<>(List.of(floorSettings)));
 
         final var lava = layer("Reference tunnel lava", "Lava tube", Color.RED);
         lava.setFloorMode(TunnelLayer.Mode.CONSTANT_DEPTH);
@@ -227,6 +240,19 @@ public final class TunnelsReference {
             out.writeObject(metadata);
             out.writeObject(world);
         }
+    }
+
+    private static void plant(org.pepsoft.worldpainter.layers.plants.PlantLayer layer, int index, int occurrence, int from, int to) throws Exception {
+        final var setting = new org.pepsoft.worldpainter.layers.plants.PlantLayer.PlantSettings();
+        final var occurrenceField = setting.getClass().getDeclaredField("occurrence");
+        occurrenceField.setAccessible(true);
+        occurrenceField.setShort(setting, (short) occurrence);
+        for (final var entry : Map.of("growthFrom", from, "growthTo", to).entrySet()) {
+            final var field = setting.getClass().getDeclaredField(entry.getKey());
+            field.setAccessible(true);
+            field.setInt(setting, entry.getValue());
+        }
+        layer.setSettings(index, setting);
     }
 
     private static void export(World2 world, File folder) throws Exception {

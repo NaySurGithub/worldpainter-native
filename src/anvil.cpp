@@ -3535,6 +3535,51 @@ void carveTunnelLayer(RenderCache &chunks, const World &world, const TunnelLayer
     });
 }
 
+// AbstractTunnelLayerExporter.addFeatures without a floor dimension: the floor layers (TunnelLayer.LayerSettings), applied
+// to the column above the floor through their IncidentalLayerExporter.
+void tunnelFloorLayers(RenderCache &chunks, const World &world, const TunnelLayer &layer, QRect area, int minZ, int maxZ, qint64 seed,
+                       ObjectWorld &target, JavaRandom &plantsRandom, bool bottomless) {
+    if (layer.floorLayers.isEmpty() && layer.roofLayers.isEmpty()) { return; }
+    if (!layer.roofLayers.isEmpty()) { throw std::runtime_error("Roof layers of Custom Cave/Tunnel layers are not supported by this exporter yet."); }
+    for (const auto &entry : layer.floorLayers) {
+        if (!entry.plants) { throw std::runtime_error("Only Plants layers are supported as Custom Cave/Tunnel floor layers by this exporter yet."); }
+    }
+    const TunnelHelper helper(world, layer, seed);
+    std::vector<std::optional<NoiseHeight>> noise;
+    for (int i = 0; i < int(layer.floorLayers.size()); ++i) {
+        const auto &variation = layer.floorLayers[i].variation;
+        noise.push_back(variation ? std::optional<NoiseHeight>(std::in_place, *variation, seed, qint64(i)) : std::nullopt);
+    }
+    // TunnelFloorDimension: inside the tunnel the terrain is the tunnel floor.
+    const auto floorHeight = [&](int x, int y) {
+        if (!world.contains({x, y})) { return std::numeric_limits<int>::min(); }
+        const float height = world.at({x, y}).height;
+        if (!helper.distances().set(x, y)) { return javaRound(height); }
+        const int terrainHeight = javaRound(height);
+        int floor = helper.floorLevel(x, y, terrainHeight, minZ, maxZ);
+        int roof = helper.roofLevel(x, y, terrainHeight, minZ, maxZ, floor);
+        if (roof <= floor) { return javaRound(height); }
+        floor += helper.bottomLedge(x, y);
+        roof -= helper.topLedge(x, y);
+        return roof > floor ? floor : javaRound(height);
+    };
+    std::vector<qint32> hashes;
+    for (const auto &entry : layer.floorLayers) { hashes.push_back(qint32(javaHash(entry.id))); }
+    visitTunnelColumns(chunks, world, layer, helper, area, minZ, maxZ, [&](RenderedChunk &, const TunnelColumn &column) {
+        const int z = column.floor + 1;
+        for (int i = 0; i < int(layer.floorLayers.size()); ++i) {
+            const auto &entry = layer.floorLayers[i];
+            if (z < entry.minLevel || z > entry.maxLevel) { continue; }
+            const int intensity = noise[i]
+                ? int(std::clamp<qint64>(qint64(std::floor(entry.intensity + noise[i]->value(column.x, column.y, z) - noise[i]->height() / 2 + 0.5)), 0, 100))
+                : entry.intensity;
+            if (intensity > 0) {
+                applyIncidentalPlant(*entry.plants, hashes[i], target, column.x, column.y, z, intensity, seed, plantsRandom, floorHeight, bottomless);
+            }
+        }
+    });
+}
+
 void scheduleFluidUpdates(RenderCache &chunks, const QRect &target, JavaRandom &random, const BlockCatalog &catalog) {
     // Catalogue blocks follow Java's Material rules: plants that hold water count as water, and a block is solid unless
     // it is very insubstantial. Any block named water or lava counts, whatever its level.
@@ -5536,6 +5581,16 @@ static void exportDimension(const World &world, const World *ceiling, const QDir
         if (tunnels) { carveTunnels(cache, world, pattern, core, minY, maxY, caves, decorateTunnels ? &cuts : nullptr, catalog); }
         if (decorateCaverns) { decorateCaveLayer(cache, world, pattern, area, Layer::Caverns, caverns, settings.edition, minY, maxY, dripstoneBlocks, lushBlocks, plantVariants); }
         if (decorateChasms) { decorateCaveLayer(cache, world, pattern, area, Layer::Chasms, chasms, settings.edition, minY, maxY, dripstoneBlocks, lushBlocks, plantVariants); }
+        if (std::any_of(tunnelLayers.cbegin(), tunnelLayers.cend(), [](const TunnelLayer *layer) {
+                return !layer->floorLayers.isEmpty() || !layer->roofLayers.isEmpty(); })) {
+            const int maxHeight = (key == Overworld || oldHeight ? lastBuildHeight(settings.edition) : 255) + 1;
+            CacheObjectWorld target(cache, catalog, minY, maxHeight, settings.edition != Edition::Java112 && settings.edition != Edition::McRegion);
+            const auto seed = world.surfaceSettings ? world.surfaceSettings->terrainSeed : world.seed;
+            for (const auto *layer : tunnelLayers) {
+                tunnelFloorLayers(cache, world, *layer, area, pattern.bottomless() ? minY : minY + 1, maxY, seed, target, plantsRandom,
+                                  pattern.bottomless());
+            }
+        }
         if (decorateTunnels) {
             const auto seed = quint64(world.surfaceSettings ? world.surfaceSettings->terrainSeed : world.seed);
             JavaRandom random(qint64((seed + quint64(core.x())) & quint64(65537 + core.y())));

@@ -364,8 +364,17 @@ struct TunnelLayer {
     Edge bottomEdge = Edge::Smooth;
     bool applyBiomesAboveGround = false, applyBiomesBelowGround = false;
     int biomeHeightAboveGround = 16;
-    // Layers applied on the floor and roof (TunnelLayer.LayerSettings), only kept in the Java definition.
-    int floorLayerCount = 0, roofLayerCount = 0;
+    // A layer applied on the floor or the roof (TunnelLayer.LayerSettings). Plants layers are supported; the others are
+    // only kept in the Java definition.
+    struct LayerSettings {
+        QString id;
+        int intensity = 50, minLevel = 0, maxLevel = 0;
+        bool invert = false;
+        std::optional<Noise> variation;
+        std::optional<PlantLayer> plants;
+        bool operator==(const LayerSettings &) const = default;
+    };
+    QVector<LayerSettings> floorLayers, roofLayers;
     // The layer as Java serializes it (one object stream), kept while the definition is unchanged.
     QByteArray java;
     QBitArray painted;

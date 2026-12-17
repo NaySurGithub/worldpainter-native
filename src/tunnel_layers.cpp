@@ -70,6 +70,78 @@ std::optional<int> readOptional(QDataStream &stream) {
     return present ? std::optional(int(value)) : std::nullopt;
 }
 
+void writePlants(QDataStream &stream, const PlantLayer &layer) {
+    for (const auto *text : {&layer.name, &layer.description, &layer.palette}) { writeBytes(stream, text->toUtf8()); }
+    const quint8 flags = quint8(layer.hidden) | (quint8(layer.exportLayer) << 1) | (quint8(layer.discrete) << 2) |
+        (quint8(layer.generateFarmland) << 3) | (quint8(layer.onlyOnValidBlocks) << 4) | (quint8(layer.palette.isNull()) << 5);
+    writeOptional(stream, layer.exportIndex);
+    writeOptional(stream, layer.paletteIndex);
+    stream << quint32(layer.color) << layer.opacity << qint32(layer.biome) << flags << quint32(layer.plants.size());
+    for (const auto &plant : layer.plants) {
+        stream << quint8(plant.has_value());
+        if (plant) { stream << qint32(plant->occurrence) << qint32(plant->growthFrom) << qint32(plant->growthTo); }
+    }
+    writeBytes(stream, layer.icon);
+    writeBytes(stream, layer.pattern);
+}
+
+PlantLayer readPlants(QDataStream &stream) {
+    PlantLayer layer;
+    layer.name = QString::fromUtf8(readBytes(stream));
+    layer.description = QString::fromUtf8(readBytes(stream));
+    layer.palette = QString::fromUtf8(readBytes(stream));
+    layer.exportIndex = readOptional(stream);
+    layer.paletteIndex = readOptional(stream);
+    quint32 color, count;
+    qint32 biome;
+    quint8 flags;
+    stream >> color >> layer.opacity >> biome >> flags >> count;
+    require(stream.status() == QDataStream::Ok && count <= 1024, "Invalid Plants layer in a Custom Cave/Tunnel layer.");
+    layer.color = color;
+    layer.biome = biome;
+    layer.hidden = flags & 1;
+    layer.exportLayer = flags & 2;
+    layer.discrete = flags & 4;
+    layer.generateFarmland = flags & 8;
+    layer.onlyOnValidBlocks = flags & 16;
+    if (flags & 32) { layer.palette = QString(); }
+    for (quint32 i = 0; i < count; ++i) {
+        quint8 present;
+        stream >> present;
+        if (!present) { layer.plants.push_back(std::nullopt); continue; }
+        qint32 occurrence, from, to;
+        stream >> occurrence >> from >> to;
+        layer.plants.push_back(PlantSetting{occurrence, from, to});
+    }
+    layer.icon = readBytes(stream);
+    layer.pattern = readBytes(stream);
+    return layer;
+}
+
+void writeSettings(QDataStream &stream, const TunnelLayer::LayerSettings &entry) {
+    writeBytes(stream, entry.id.toUtf8());
+    stream << qint32(entry.intensity) << qint32(entry.minLevel) << qint32(entry.maxLevel) << quint8(entry.invert);
+    writeNoise(stream, entry.variation);
+    stream << quint8(entry.plants.has_value());
+    if (entry.plants) { writePlants(stream, *entry.plants); }
+}
+
+TunnelLayer::LayerSettings readSettings(QDataStream &stream) {
+    TunnelLayer::LayerSettings entry;
+    entry.id = QString::fromUtf8(readBytes(stream));
+    qint32 intensity, minimum, maximum;
+    quint8 invert, plants;
+    stream >> intensity >> minimum >> maximum >> invert;
+    entry.intensity = intensity;
+    entry.minLevel = minimum;
+    entry.maxLevel = maximum;
+    entry.invert = invert;
+    entry.variation = readNoise(stream);
+    stream >> plants;
+    if (plants) { entry.plants = readPlants(stream); }
+    return entry;
+}
+
 } // namespace
 
 QByteArray encodeTunnelLayers(const QMap<QString, TunnelLayer> &layers) {
@@ -91,7 +163,11 @@ QByteArray encodeTunnelLayers(const QMap<QString, TunnelLayer> &layers) {
                << qint32(layer.roofLevel) << qint32(layer.floorLevel) << qint32(layer.floorWallDepth) << qint32(layer.roofWallDepth)
                << qint32(layer.roofMin) << qint32(layer.roofMax) << qint32(layer.floorMin) << qint32(layer.floorMax)
                << qint32(layer.floodLevel) << quint8(layer.fill) << qint32(layer.fillLightLevel) << quint8(layer.bottomEdge)
-               << qint32(layer.biomeHeightAboveGround) << qint32(layer.floorLayerCount) << qint32(layer.roofLayerCount);
+               << qint32(layer.biomeHeightAboveGround);
+        for (const auto *list : {&layer.floorLayers, &layer.roofLayers}) {
+            stream << quint32(list->size());
+            for (const auto &entry : *list) { writeSettings(stream, entry); }
+        }
         writeOptional(stream, layer.tunnelBiome);
         writeOptional(stream, layer.floorDimensionId);
         for (const auto *material : {&layer.floorMaterial, &layer.wallMaterial, &layer.roofMaterial, &layer.fillMaterial}) {
@@ -124,11 +200,11 @@ QMap<QString, TunnelLayer> decodeTunnelLayers(const QByteArray &bytes, qsizetype
         layer.exportIndex = readOptional(stream);
         layer.paletteIndex = readOptional(stream);
         quint32 color;
-        qint32 biome, roofLevel, floorLevel, floorWall, roofWall, roofMin, roofMax, floorMin, floorMax, flood, light, biomeHeight, floorLayers, roofLayers;
+        qint32 biome, roofLevel, floorLevel, floorWall, roofWall, roofMin, roofMax, floorMin, floorMax, flood, light, biomeHeight;
         quint16 flags;
         quint8 roofMode, floorMode, fill, edge;
         stream >> color >> layer.opacity >> biome >> flags >> roofMode >> floorMode >> roofLevel >> floorLevel >> floorWall >> roofWall
-               >> roofMin >> roofMax >> floorMin >> floorMax >> flood >> fill >> light >> edge >> biomeHeight >> floorLayers >> roofLayers;
+               >> roofMin >> roofMax >> floorMin >> floorMax >> flood >> fill >> light >> edge >> biomeHeight;
         require(stream.status() == QDataStream::Ok && roofMode <= 4 && floorMode <= 4 && fill <= 3 && edge <= 3, "Invalid Custom Cave/Tunnel layer settings.");
         if (flags & 8) { layer.palette = QString(); }
         layer.color = color;
@@ -158,8 +234,12 @@ QMap<QString, TunnelLayer> decodeTunnelLayers(const QByteArray &bytes, qsizetype
         layer.fillLightLevel = light;
         layer.bottomEdge = TunnelLayer::Edge(edge);
         layer.biomeHeightAboveGround = biomeHeight;
-        layer.floorLayerCount = floorLayers;
-        layer.roofLayerCount = roofLayers;
+        for (auto *list : {&layer.floorLayers, &layer.roofLayers}) {
+            quint32 entries;
+            stream >> entries;
+            require(stream.status() == QDataStream::Ok && entries <= 1024, "Invalid Custom Cave/Tunnel floor or roof layers.");
+            for (quint32 j = 0; j < entries; ++j) { list->push_back(readSettings(stream)); }
+        }
         layer.tunnelBiome = readOptional(stream);
         layer.floorDimensionId = readOptional(stream);
         for (auto *material : {&layer.floorMaterial, &layer.wallMaterial, &layer.roofMaterial, &layer.fillMaterial}) {

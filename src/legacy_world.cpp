@@ -361,15 +361,47 @@ std::optional<TunnelLayer> readTunnelLayer(const Object &layer) {
     }
     result.applyBiomesAboveGround = layer.number("applyBiomesAboveGround");
     result.applyBiomesBelowGround = layer.number("applyBiomesBelowGround");
-    const auto count = [](const Object *list) {
-        if (!list) { return 0; }
-        // ArrayList: the elements follow the size in the serialized block.
-        int total = 0;
-        for (const auto *child : list->children) { total += child != nullptr; }
-        return total;
+    const auto settings = [&](const Object &entry, const Object *key) -> std::optional<TunnelLayer::LayerSettings> {
+        TunnelLayer::LayerSettings result;
+        const auto *component = key ? key : entry.get("layer");
+        if (!component) { return std::nullopt; }
+        result.id = customLayerId(*component);
+        if (result.id.isEmpty()) { result.id = component->descriptor ? component->descriptor->text : QString(); }
+        result.intensity = int(entry.number("intensity", 50));
+        result.minLevel = int(entry.number("minLevel"));
+        result.maxLevel = int(entry.number("maxLevel"));
+        result.invert = entry.number("invert");
+        if (const auto *variation = entry.get("variation")) {
+            result.variation = TunnelLayer::Noise{int(variation->number("range")), int(variation->number("roughness")),
+                                                  std::bit_cast<float>(quint32(variation->number("scale", 0x3f800000))), variation->number("seed")};
+        }
+        if (isPlantLayer(*component)) {
+            result.plants = readPlantLayer(*component);
+            if (!result.plants) { return std::nullopt; }
+        }
+        return result;
     };
-    result.floorLayerCount = count(layer.get("orderedFloorLayers")) + count(layer.get("floorLayers")) / 2;
-    result.roofLayerCount = count(layer.get("orderedRoofLayers"));
+    const auto list = [&](const char *field, QVector<TunnelLayer::LayerSettings> &target) {
+        const auto *value = layer.get(field);
+        if (!value) { return true; }
+        const auto *items = value->get("elementData");
+        for (const auto *entry : (items ? items : value)->children) {
+            if (!entry) { continue; }
+            auto parsed = settings(*entry, nullptr);
+            if (!parsed) { return false; }
+            target.push_back(std::move(*parsed));
+        }
+        return true;
+    };
+    if (!list("orderedFloorLayers", result.floorLayers) || !list("orderedRoofLayers", result.roofLayers)) { return std::nullopt; }
+    if (const auto *legacy = layer.get("floorLayers"); legacy && wpVersion < 2) {
+        for (std::size_t i = 1; i < legacy->children.size(); i += 2) {
+            if (!legacy->children[i - 1] || !legacy->children[i]) { continue; }
+            auto parsed = settings(*legacy->children[i], legacy->children[i - 1]);
+            if (!parsed) { return std::nullopt; }
+            result.floorLayers.push_back(std::move(*parsed));
+        }
+    }
     if (!validTunnelLayer(result)) { return std::nullopt; }
     return result;
 }

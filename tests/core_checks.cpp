@@ -947,7 +947,7 @@ int main(int argc, char **argv) {
                 const auto &settings = layers.value(cave);
                 require(settings.floorMode == TunnelLayer::Mode::FixedHeight && settings.floorLevel == 20 &&
                         settings.roofMode == TunnelLayer::Mode::FixedHeightAboveFloor && settings.roofLevel == 10 &&
-                        settings.floodLevel == 23 && settings.tunnelBiome == 175 && settings.wallMaterial && settings.floorNoise,
+                        settings.floodLevel == 18 && settings.tunnelBiome == 175 && settings.wallMaterial && settings.floorNoise,
                         "The Custom Cave/Tunnel settings import from Java");
                 require(layers.value("Reference tunnel lava").fill == TunnelLayer::Fill::Light &&
                         layers.value("Reference tunnel inverted").fill == TunnelLayer::Fill::MixedMaterial, "The fill modes import from Java");
