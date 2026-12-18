@@ -381,13 +381,16 @@ qint32 Cell::rawHeight() const {
     return rawHeightOverride == NoRawOverride ? qint32((height - MinY) * 256) : rawHeightOverride;
 }
 
-void Cell::setRawHeight(qint32 raw) {
+void Cell::setRawHeight(qint32 raw, int lowest, int highest) {
     // WorldPainter erosion can write raw values past the tile's build height at an absent neighbor.
     // Keep that serialized value while bounding the elevation used by the renderer and export.
-    constexpr int maxRaw = (MaxY - MinY) * 256;
-    rawHeightOverride = raw < 0 || raw > maxRaw ? raw : NoRawOverride;
-    height = std::clamp(raw, 0, maxRaw) / 256.0f + MinY;
+    const qint32 minRaw = (lowest - MinY) * 256, maxRaw = (highest - MinY) * 256;
+    rawHeightOverride = raw < minRaw || raw > maxRaw ? raw : NoRawOverride;
+    height = std::clamp(raw, minRaw, maxRaw) / 256.0f + MinY;
 }
+
+int lowestY(const World &world) { return world.maxHeight ? world.heightMapBase : MinY; }
+int highestY(const World &world) { return world.maxHeight ? world.maxHeight - 1 : MaxY; }
 
 qsizetype World::index(QPoint point) const {
     return qsizetype(point.y() - bounds.top()) * bounds.width() + point.x() - bounds.left();
@@ -1711,13 +1714,13 @@ void Document::scaleWorld(int percent) {
 World heightTransformedWorld(const World &world, int percent, int translate) {
     auto next = world;
     const float factor = float(percent) / 100.0f;
-    const int lowest = world.heightMapBase, highest = world.heightMapBase < 0 ? MaxY : 255;
+    const int lowest = world.heightMapBase, highest = world.maxHeight ? world.maxHeight - 1 : world.heightMapBase < 0 ? MaxY : 255;
     for (auto &cell : next.cells) {
         if (!cell.present && !cell.hasHiddenHeightSample) { continue; }
         float height = cell.height * factor + float(translate);
         height = height < float(lowest) ? float(lowest) : height > float(highest) ? float(highest) : height;
         cell.rawHeightOverride = Cell::NoRawOverride;
-        cell.setRawHeight(qint32((height - float(MinY)) * 256.0f));
+        cell.setRawHeight(qint32((height - float(MinY)) * 256.0f), lowestY(next), highestY(next));
         const int water = int(std::floor(float(cell.water) * factor + float(translate) + 0.5f));
         cell.water = qint16(std::clamp(water, lowest, highest));
     }
@@ -1736,7 +1739,7 @@ void Document::changeHeight(int percent, int translate, bool adjustLayers) {
         auto next = heightTransformedWorld(worldFor(key), percent, translate);
         if (adjustLayers && next.surfaceSettings) {
             // ResourcesExporterSettings.setMinMaxHeight: maximum levels move with the terrain unless they are at the top.
-            const int highest = next.heightMapBase < 0 ? MaxY : 255, lowest = next.heightMapBase;
+            const int highest = next.maxHeight ? next.maxHeight - 1 : next.heightMapBase < 0 ? MaxY : 255, lowest = next.heightMapBase;
             for (auto &deposit : next.surfaceSettings->deposits) {
                 if (deposit.maxY != highest && deposit.maxY > 1) {
                     const int moved = int(std::floor(float(deposit.maxY) * (float(percent) / 100.0f) + float(translate) + 0.5f));
@@ -3252,7 +3255,8 @@ static void writeWorld(const World &world, QIODevice &file) {
     // without transforms, and 33 for transforms followed by the format 32 custom biomes layout.
     const bool needs31 = allBiomes || world.exportSettings.has_value();
     const bool transforms = !world.factoryTransforms.isEmpty();
-    const quint16 version = transforms && (needs31 || customBiomes) ? 33 : transforms ? 30 : customBiomes ? 32 : needs31 ? 31 : !world.tunnelLayers.isEmpty() ? 29 : forests ? 28 : !world.objectLayers.isEmpty() ? 27 : extended ? 26 : !world.plantLayers.isEmpty() ? 25 : !world.combinedLayers.isEmpty() ? 24 : lushPatches ? 23 : cavePatches ? 22 : annotations ? 21 : !world.undergroundPockets.isEmpty() ? 20 : !world.groundCover.isEmpty() ? 19
+    // Format 34 adds explicit build limits after the format 33 layout (a transform count that may be zero).
+    const quint16 version = world.maxHeight ? 34 : transforms && (needs31 || customBiomes) ? 33 : transforms ? 30 : customBiomes ? 32 : needs31 ? 31 : !world.tunnelLayers.isEmpty() ? 29 : forests ? 28 : !world.objectLayers.isEmpty() ? 27 : extended ? 26 : !world.plantLayers.isEmpty() ? 25 : !world.combinedLayers.isEmpty() ? 24 : lushPatches ? 23 : cavePatches ? 22 : annotations ? 21 : !world.undergroundPockets.isEmpty() ? 20 : !world.groundCover.isEmpty() ? 19
         : !world.customTerrain.isEmpty() || anchors ? 18 : world.tileFactory ? 17 : 16;
     stream << version << world.seed << qint16(world.seaLevel) << world.bounds << world.spawn << quint16(title.size());
     require(stream.writeRawData(title.constData(), title.size()) == title.size(), file.errorString());
@@ -3383,7 +3387,7 @@ static void writeWorld(const World &world, QIODevice &file) {
         stream << quint32(tunnels.size());
         require(stream.writeRawData(tunnels.constData(), tunnels.size()) == tunnels.size(), "Could not write the Custom Cave/Tunnel layers.");
     }
-    if (version == 30 || version == 33) {
+    if (version == 30 || version >= 33) {
         require(world.factoryTransforms.size() <= 4096, "The tile factory has too many transforms.");
         stream << quint32(world.factoryTransforms.size());
         for (const auto &transform : world.factoryTransforms) {
@@ -3403,6 +3407,7 @@ static void writeWorld(const World &world, QIODevice &file) {
                           (e.leafDistance ? 16 : 0) | (e.removeFloatingLeaves ? 32 : 0) | (e.persistentLeaves ? 64 : 0) |
                           (e.removePlants ? 128 : 0));
     }
+    if (version >= 34) { stream << qint32(world.maxHeight); }
     require(file.write(payload) == payload.size() && stream.status() == QDataStream::Ok, file.errorString());
 }
 
@@ -3415,7 +3420,7 @@ static World readWorld(QIODevice &file, qint64 length) {
     quint16 version, titleSize;
     qint16 sea;
     stream >> version >> world.seed >> sea >> world.bounds >> world.spawn >> titleSize;
-    require(stream.status() == QDataStream::Ok && version >= 1 && version <= 33, "Unsupported Native project format.");
+    require(stream.status() == QDataStream::Ok && version >= 1 && version <= 34, "Unsupported Native project format.");
     validateBounds(world.bounds);
     require(sea >= MinY && sea <= MaxY && titleSize <= 4096 && world.bounds.contains(world.spawn),
             "Invalid project metadata.");
@@ -3695,7 +3700,7 @@ static World readWorld(QIODevice &file, qint64 length) {
     // Format 32 also has two layouts: transforms then the format 31 block, or the format 31 block then custom biomes. The
     // second starts with two flag bytes of at most 1 and a custom biome count, followed by biome ids below 256, which
     // read as a transform count and scale fail the same test.
-    bool hasTransforms = version == 33;
+    bool hasTransforms = version >= 33;
     bool legacySettings = false;
     if (version == 30 || version == 32) {
         const auto head = file.peek(8);
@@ -3705,7 +3710,7 @@ static World readWorld(QIODevice &file, qint64 length) {
         hasTransforms = count >= 1 && count <= 4096 && std::isfinite(scale) && std::fabs(scale) >= 1e-6f;
         legacySettings = version == 30 && !hasTransforms;
     }
-    const bool customLayout = version == 33 || (version == 32 && !hasTransforms);
+    const bool customLayout = version >= 33 || (version == 32 && !hasTransforms);
     if (hasTransforms) {
         quint32 count;
         stream >> count;
@@ -3751,6 +3756,13 @@ static World readWorld(QIODevice &file, qint64 length) {
         world.exportSettings = DimensionExportSettings{FloatMode(water), FloatMode(lava), FloatMode(sand), FloatMode(gravel), FloatMode(cement),
             bool(flags & 1), bool(flags & 2), bool(flags & 4), bool(flags & 8), bool(flags & 16), bool(flags & 32), bool(flags & 64),
             bool(flags & 128)};
+    }
+    if (version >= 34) {
+        qint32 maxHeight = 0;
+        stream >> maxHeight;
+        require(stream.status() == QDataStream::Ok && maxHeight > world.heightMapBase && maxHeight <= 2032 && world.heightMapBase >= -2032,
+                "Invalid build limits.");
+        world.maxHeight = maxHeight;
     }
     int cellBytes = version == 1 ? FirstCellBytes : version == 2 ? SecondCellBytes : version < 5 ? ResourceCellBytes
         : version >= 28 ? ForestCellBytes : version >= 21 ? AnnotatedCellBytes : CellBytes;
@@ -3802,13 +3814,13 @@ static World readWorld(QIODevice &file, qint64 length) {
             cell.forest[0] = LegacyTreesLevel;
         }
         cell.layers &= quint8(~quint8(Layer::Trees));
-        require(std::isfinite(cell.height) && cell.height >= MinY && cell.height <= MaxY &&
-                cell.water >= MinY && cell.water <= MaxY && material < terrainLimit(version) &&
+        require(std::isfinite(cell.height) && cell.height >= lowestY(world) && cell.height <= highestY(world) &&
+                cell.water >= std::min(MinY, lowestY(world)) && cell.water <= highestY(world) && material < terrainLimit(version) &&
                 biome < biomeLimit(version) && present <= (version >= 31 ? 62 : version >= 15 ? 30 : version >= 13 ? 14 : version >= 9 ? 6 : version >= 4 ? 2 : 1) &&
                 (present & 3) <= 2 &&
                 cell.resourceLevel <= 15 && cell.chasmLevel <= 15 && cell.annotation <= 15,
                 "Project contains an invalid terrain column.");
-        if (cell.rawHeightOverride != Cell::NoRawOverride) { cell.setRawHeight(cell.rawHeightOverride); }
+        if (cell.rawHeightOverride != Cell::NoRawOverride) { cell.setRawHeight(cell.rawHeightOverride, lowestY(world), highestY(world)); }
         cell.terrain = Terrain(material);
         cell.biome = Biome(biome);
         cell.present = (present & 3) == 1;
@@ -3846,7 +3858,7 @@ Project readWorkspace(const QString &path) {
     stream.setVersion(StreamVersion);
     quint16 version, count;
     stream >> version >> count;
-    require(stream.status() == QDataStream::Ok && version >= 1 && version <= 4 && count > 0 && count <= 254,
+    require(stream.status() == QDataStream::Ok && version >= 1 && version <= 5 && count > 0 && count <= 254,
             "Unsupported WorldPainter workspace format.");
     for (int i = 0; i < count; ++i) {
         qint32 dimension, layer;
@@ -3913,7 +3925,8 @@ Project readWorkspace(const QString &path) {
             stream >> flatFlags >> o.customName >> o.customSettings >> o.customSettingsName;
             flat.features = flatFlags & 1;
             flat.lakes = flatFlags & 2;
-            require(stream.status() == QDataStream::Ok, "The workspace has invalid generator settings.");
+            if (version >= 5) { stream >> o.platform; }
+            require(stream.status() == QDataStream::Ok && o.platform.size() <= 256, "The workspace has invalid generator settings.");
         }
     }
     if (hasJava) {
@@ -3944,7 +3957,7 @@ void writeWorkspace(const Project &project, const QString &path) {
     QDataStream stream(&file);
     stream.setVersion(StreamVersion);
     stream.writeRawData(WorkspaceMagic, 8);
-    stream << quint16(options ? 4 : preserveJava ? 2 : 1) << quint16(project.dimensions.size());
+    stream << quint16(options ? (project.options.platform.isEmpty() ? 4 : 5) : preserveJava ? 2 : 1) << quint16(project.dimensions.size());
     for (auto it = project.dimensions.cbegin(); it != project.dimensions.cend(); ++it) {
         const auto key = it.key();
         stream << qint32(key.id) << quint8(key.role) << quint8(key.inverted) << qint32(key.layer);
@@ -3976,6 +3989,7 @@ void writeWorkspace(const Project &project, const QString &path) {
             for (const auto &[key, value] : values) { stream << key << value; }
         }
         stream << quint8(int(flat.features) | int(flat.lakes) << 1) << o.customName << o.customSettings << o.customSettingsName;
+        if (!o.platform.isEmpty()) { stream << o.platform; }
     }
     if (preserveJava) {
         stream << qint64(project.legacySource.size());

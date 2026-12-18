@@ -1192,6 +1192,7 @@ int main(int argc, char **argv) {
             WorldOptions edited{.gameType = WorldOptions::GameType::Hardcore, .difficulty = 3, .allowCheats = false, .mapFeatures = true,
                                 .starterChest = true, .border = {-300, 400, 1234, 3, 11, 25, 600, 9000, 1.25f},
                                 .generator = WorldOptions::Generator::LargeBiomes};
+            edited.platform = imported.options.platform;
             project.options = edited;
             writeLegacyCopy(imported.sourceBytes, project, arguments[3]);
             require(readLegacyWorld(arguments[3]).options == edited, "An edited Java copy keeps the export options");
@@ -1202,7 +1203,11 @@ int main(int argc, char **argv) {
                                .generator = WorldOptions::Generator::Amplified};
             document.setOptions(fresh);
             writeJavaProject(document.project(), arguments[4], 1700000000000LL);
-            require(readLegacyWorld(arguments[4]).options == fresh, "A new Java project keeps the export options");
+            // New Java projects target the bundled schema's platform.
+            auto reread = readLegacyWorld(arguments[4]).options;
+            require(!reread.platform.isEmpty(), "A new Java project records its platform");
+            reread.platform.clear();
+            require(reread == fresh, "A new Java project keeps the export options");
             QTemporaryDir directory;
             const auto workspace = directory.filePath("options.wpnative");
             writeWorkspace(document.project(), workspace);

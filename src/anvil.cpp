@@ -81,6 +81,14 @@ constexpr int HighestSection = MaxY / ChunkSize;
 using Edition = ExportSettings::Edition;
 bool usesOldBuildHeight(Edition edition) { return edition >= Edition::Java117; }
 int lastBuildHeight(Edition edition) { return edition == Edition::McRegion ? 127 : usesOldBuildHeight(edition) ? 255 : MaxY; }
+// The elevations exported for a dimension, inclusive: its explicit build limits (Dimension.minHeight and maxHeight after
+// Change height), otherwise the standard limits of the Minecraft version.
+struct ExportRange { int minY; int maxY; };
+ExportRange exportRange(const World &world, Edition edition, DimensionKey key) {
+    if (world.maxHeight) { return {world.heightMapBase, world.maxHeight - 1}; }
+    const bool old = usesOldBuildHeight(edition);
+    return {key == Overworld && !old ? MinY : 0, old ? lastBuildHeight(edition) : key == Overworld ? MaxY : 255};
+}
 bool usesWorldPainterCodec(const ExportSettings &settings) {
     return settings.layout == ExportSettings::Layout::WorldPainter || settings.edition >= Edition::Java1205;
 }
@@ -4430,11 +4438,12 @@ struct SurfaceObjectContext {
 RenderedChunk renderChunk(const World &world, int chunkX, int chunkZ, const ExportSettings &settings, DimensionKey key,
                           const SurfacePattern &pattern, const SurfaceObjectContext *surfaceObjects = nullptr,
                           bool fillOnly = false, RenderedChunk *prefilled = nullptr) {
-    const bool oldHeight = usesOldBuildHeight(settings.edition);
-    const int minimumY = key == Overworld && !oldHeight ? MinY : 0;
-    RenderedChunk chunk{.firstSection = minimumY / ChunkSize};
+    const bool oldHeight = usesOldBuildHeight(settings.edition) || world.maxHeight;
+    const auto range = exportRange(world, settings.edition, key);
+    const int minimumY = range.minY;
+    RenderedChunk chunk{.firstSection = int(std::floor(minimumY / double(ChunkSize)))};
     const int firstSection = chunk.firstSection;
-    const int lastSection = oldHeight ? lastBuildHeight(settings.edition) / ChunkSize : key == Overworld ? HighestSection : 15;
+    const int lastSection = int(std::floor(range.maxY / double(ChunkSize)));
     const int maximumY = (lastSection + 1) * ChunkSize - 1;
     const bool referenceFormat = usesWorldPainterCodec(settings);
     const QPoint origin(chunkX * ChunkSize, chunkZ * ChunkSize);
@@ -4797,9 +4806,9 @@ void renderFloating(RenderedChunk &chunk, int chunkX, int chunkZ, const World &o
 
 RenderedChunk renderEdge(const World &world, int chunkX, int chunkZ, const ExportSettings &settings, DimensionKey key,
                          const SurfacePattern &pattern, const BorderTerrain &terrain, bool wall) {
-    const bool oldHeight = usesOldBuildHeight(settings.edition);
-    const int minimum = key == Overworld && !oldHeight ? MinY : 0;
-    const int maximum = oldHeight ? lastBuildHeight(settings.edition) : key == Overworld ? MaxY : 255;
+    const auto range = exportRange(world, settings.edition, key);
+    const int minimum = range.minY;
+    const int maximum = range.maxY;
     const Border border = world.edges.border;
     const bool solid = wall || border == Border::Barrier;
     const bool fluid = !wall && (border == Border::Water || border == Border::Lava);
@@ -5185,8 +5194,9 @@ struct FlatBorder {
 };
 
 FlatBorder endlessBorder(const World &world, DimensionKey key, Edition edition) {
-    const int minimum = key == Overworld && !usesOldBuildHeight(edition) ? MinY : 0;
-    const int maximum = usesOldBuildHeight(edition) ? lastBuildHeight(edition) : key == Overworld ? MaxY : 255;
+    const auto range = exportRange(world, edition, key);
+    const int minimum = range.minY;
+    const int maximum = range.maxY;
     const auto border = world.edges.border;
     const auto roof = world.edges.roof;
     const bool floor = !world.surfaceSettings || !world.surfaceSettings->bottomless;
@@ -6226,7 +6236,7 @@ static void exportDimension(const World &world, const World *ceiling, const QMap
                     "WorldPainter does not export Resources, Underground Pockets, Combined, tunnel and cave layers on a floating dimension.");
             const qint64 floorSeed = floor->surfaceSettings ? floor->surfaceSettings->terrainSeed : floor->seed;
             floatingIslands.push_back(FloatingIslands{layer, floor, std::make_unique<TunnelHelper>(world, *layer, outerSeed, floor,
-                                                          key == Overworld && !usesOldBuildHeight(settings.edition) ? MinY : 0),
+                                                          exportRange(world, settings.edition, key).minY),
                                                       std::make_unique<SurfacePattern>(*floor, settings, key, catalog),
                                                       std::make_unique<SurfaceObjects>(floorSeed, nameBasedFormat), floorSeed});
             floatingIslands.back().pattern->shareStoneRandom(&stoneMixRandom);
@@ -6595,8 +6605,8 @@ static void exportDimension(const World &world, const World *ceiling, const QMap
     std::set<std::pair<int, int>> written;
     std::set<std::pair<int, int>> exportedRegions;
     JavaPointMap<std::vector<ObjectPlacementFixup>> pendingFixups;
-    const int fixupMinHeight = key == Overworld && !usesOldBuildHeight(settings.edition) ? MinY : 0;
-    const int fixupMaxHeight = (key == Overworld || usesOldBuildHeight(settings.edition) ? lastBuildHeight(settings.edition) : 255) + 1;
+    const int fixupMinHeight = exportRange(world, settings.edition, key).minY;
+    const int fixupMaxHeight = exportRange(world, settings.edition, key).maxY + 1;
     // MC118AnvilChunk entities go into region files of their own, next to the region directory.
     const QString entityDirectory = QFileInfo(regionDirectory).path() == u"." ? QStringLiteral("entities")
                                                                            : QFileInfo(regionDirectory).path() + QStringLiteral("/entities");
@@ -6981,9 +6991,9 @@ static void exportDimension(const World &world, const World *ceiling, const QMap
             for (int z = minZ - 1; z <= maxZ + 1; ++z) { render(x, z); }
         }
         prefilled.clear();
-        const bool oldHeight = usesOldBuildHeight(settings.edition);
-        const int minY = key == Overworld && !oldHeight ? MinY : 0;
-        const int maxY = key == Overworld || oldHeight ? lastBuildHeight(settings.edition) : 255;
+        const auto range = exportRange(world, settings.edition, key);
+        const int minY = range.minY;
+        const int maxY = range.maxY;
         const QRect core(rx * 512, rz * 512, 512, 512);
         const auto area = core.adjusted(-16, -16, 16, 16);
         const auto carveRegion = [&](RenderCache &target, const World &w, const SurfacePattern &p, const std::vector<const TunnelLayer *> &layers,
@@ -7007,7 +7017,7 @@ static void exportDimension(const World &world, const World *ceiling, const QMap
             if (decChasms) { decorateCaveLayer(target, w, p, area, Layer::Chasms, chasmsSettings, settings.edition, minY, maxY, dripstoneBlocks, lushBlocks, plantVariants); }
             if (std::any_of(tunnelFeatures.cbegin(), tunnelFeatures.cend(), [](const auto &entry) {
                     return entry.second || (!entry.first->floating && (!entry.first->floorLayers.isEmpty() || !entry.first->roofLayers.isEmpty())); })) {
-                const int maxHeight = (key == Overworld || oldHeight ? lastBuildHeight(settings.edition) : 255) + 1;
+                const int maxHeight = maxY + 1;
                 CacheObjectWorld objects(target, catalog, minY, maxHeight, settings.edition != Edition::Java112 && settings.edition != Edition::McRegion);
                 const auto seed = w.surfaceSettings ? w.surfaceSettings->terrainSeed : w.seed;
                 for (const auto &[layer, floorWorld] : tunnelFeatures) {
@@ -7052,7 +7062,7 @@ static void exportDimension(const World &world, const World *ceiling, const QMap
         };
         phase("caves");
         if (hasVoid) {
-            const int maxHeight = (key == Overworld || oldHeight ? lastBuildHeight(settings.edition) : 255) + 1;
+            const int maxHeight = maxY + 1;
             CacheObjectWorld target(cache, catalog, minY, maxHeight, settings.edition != Edition::Java112 && settings.edition != Edition::McRegion);
             carveVoidEdges(target, world, area, world.surfaceSettings ? world.surfaceSettings->terrainSeed : world.seed, false);
         }
@@ -7060,7 +7070,7 @@ static void exportDimension(const World &world, const World *ceiling, const QMap
                     featureTunnels, regionFixups);
         phase("layers");
         if (!featureLayers.empty()) {
-            const int maxHeight = (key == Overworld || oldHeight ? lastBuildHeight(settings.edition) : 255) + 1;
+            const int maxHeight = maxY + 1;
             CacheObjectWorld target(cache, catalog, minY, maxHeight, settings.edition != Edition::Java112 && settings.edition != Edition::McRegion);
             const PlantExportArea tiles{rx * 4, rx * 4 + 3, rz * 4, rz * 4 + 3};
             const auto seed = world.surfaceSettings ? world.surfaceSettings->terrainSeed : world.seed;
@@ -7076,7 +7086,7 @@ static void exportDimension(const World &world, const World *ceiling, const QMap
         }
         phase("frost+annotations");
         if (frostLayer) {
-            const int maxHeight = (key == Overworld || oldHeight ? lastBuildHeight(settings.edition) : 255) + 1;
+            const int maxHeight = maxY + 1;
             CacheObjectWorld target(cache, catalog, minY, maxHeight, settings.edition != Edition::Java112 && settings.edition != Edition::McRegion);
             for (auto &[position, chunk] : cache) {
                 if (chunk.blocks.empty()) { continue; }
@@ -7085,7 +7095,7 @@ static void exportDimension(const World &world, const World *ceiling, const QMap
             }
         }
         if (roofCaves || !ceilingFeatures.empty()) {
-            const int maxHeight = (key == Overworld || oldHeight ? lastBuildHeight(settings.edition) : 255) + 1;
+            const int maxHeight = maxY + 1;
             CacheObjectWorld target(cache, catalog, minY, maxHeight, settings.edition != Edition::Java112 && settings.edition != Edition::McRegion);
             const int roofTop = std::clamp(ceiling->ceilingHeight.value_or(maxHeight), minY + 1, maxHeight) - 1;
             const int delta = maxHeight - 1 - roofTop;
@@ -7131,7 +7141,7 @@ static void exportDimension(const World &world, const World *ceiling, const QMap
         phase("postprocess");
         if (!settings.firstPassesOnly) {
             for (auto &[position, chunk] : cache) { if (!chunk.blocks.empty()) { finishGrass(chunk, catalog); } }
-            const int maxHeight = (key == Overworld || oldHeight ? lastBuildHeight(settings.edition) : 255) + 1;
+            const int maxHeight = maxY + 1;
             CacheObjectWorld target(cache, catalog, minY, maxHeight, settings.edition != Edition::Java112 && settings.edition != Edition::McRegion);
             if (std::any_of(featureLayers.cbegin(), featureLayers.cend(), [](const FeatureLayer &layer) { return !layer.plants; }) ||
                 std::any_of(floorFeatures.cbegin(), floorFeatures.cend(), [](const auto &entry) {

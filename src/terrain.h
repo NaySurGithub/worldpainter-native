@@ -164,7 +164,8 @@ struct Cell {
     // Intensities of the tree layers, in TreeLayers order.
     std::array<quint8, 4> forest{};
     qint32 rawHeight() const;
-    void setRawHeight(qint32 raw);
+    // The elevation is bounded by the given build limits (inclusive); values outside them are kept as a raw override.
+    void setRawHeight(qint32 raw, int lowest = MinY, int highest = MaxY);
     bool operator==(const Cell &) const = default;
 };
 
@@ -679,6 +680,11 @@ struct DimensionExportSettings {
     bool operator==(const DimensionExportSettings &) const = default;
 };
 
+struct World;
+// The lowest and highest elevations of a dimension, inclusive: its explicit build limits, or the native default range.
+int lowestY(const World &world);
+int highestY(const World &world);
+
 struct World {
     QString name;
     qint64 seed = 0;
@@ -687,7 +693,11 @@ struct World {
     QPoint spawn;
     QVector<Cell> cells;
     std::optional<SurfaceSettings> surfaceSettings;
+    // Dimension.minHeight (inclusive).
     int heightMapBase = MinY;
+    // Dimension.maxHeight (exclusive) when the build limits were chosen explicitly (Change height, or a Java project with
+    // limits other than a platform's standard ones). 0: the limits follow the Minecraft version chosen at export.
+    int maxHeight = 0;
     std::optional<CaveLayerSettings> cavernSettings;
     std::optional<CaveLayerSettings> chasmSettings;
     std::optional<CaveLayerSettings> caveSettings;
@@ -795,6 +805,8 @@ struct WorldOptions {
     QString customSettingsName;
     // World2.dataPacks: files copied into the save's datapacks folder on export.
     QStringList dataPacks;
+    // World2.platform: the WorldPainter platform id the world targets (empty: not recorded).
+    QString platform;
     bool operator==(const WorldOptions &) const = default;
 };
 

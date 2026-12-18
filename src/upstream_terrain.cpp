@@ -118,7 +118,7 @@ void fillUpstreamTileFactory(World &world, QRect retained) {
                     }
                     // Java stores tile heights from the dimension's lowest level: 0 for a Nether or End imported from a save.
                     const int base = world.heightMapBase;
-                    const float limited = std::clamp(float(exact), float(base), float(base < 0 ? MaxY : 255));
+                    const float limited = std::clamp(float(exact), float(base), float(world.maxHeight ? world.maxHeight - 1 : base < 0 ? MaxY : 255));
                     const int raw = int((limited - base) * 256);
                     Cell cell;
                     cell.height = raw / 256.0f + base;

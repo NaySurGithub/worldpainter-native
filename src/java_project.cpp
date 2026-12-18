@@ -867,6 +867,11 @@ public:
             throw std::runtime_error("A Java project needs an Overworld with spawn on an existing terrain column.");
         }
         auto &root = clone(*world_);
+        if (surface->maxHeight) {
+            // World2.minHeight and maxheight follow the surface dimension's build limits.
+            root.scalars["minHeight"] = surface->heightMapBase;
+            root.scalars["maxheight"] = surface->maxHeight;
+        }
         const auto &title = string(surface->name);
         root.fields["name"] = &title;
         root.fields["spawnPoint"] = &point(surface->spawn);
@@ -1847,8 +1852,9 @@ private:
             world.cells.size() != qsizetype(world.bounds.width()) * world.bounds.height()) {
             throw std::runtime_error("The Java project contains an unsupported dimension or invalid terrain bounds.");
         }
-        const int minimum = key.id == Overworld.id ? MinY : 0;
-        const int maximum = key.id == Overworld.id ? MaxY + 1 : 256;
+        // Explicit build limits (Change height), otherwise the platform's standard ones.
+        const int minimum = world.maxHeight ? world.heightMapBase : key.id == Overworld.id ? MinY : 0;
+        const int maximum = world.maxHeight ? world.maxHeight : key.id == Overworld.id ? MaxY + 1 : 256;
         const auto settings = world.surfaceSettings.value_or(SurfaceSettings{.terrainSeed = world.seed});
         auto &dimension = clone(*dimension_);
         dimension.fields["world"] = &root;

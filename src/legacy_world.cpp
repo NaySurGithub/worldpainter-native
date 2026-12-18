@@ -935,6 +935,13 @@ static LegacyImport decode(const Surface &surface) {
         world.ceilingHeight = int(surface.dimension->number("ceilingHeight", surface.dimension->number("maxHeight", MaxY + 1)));
     }
     world.heightMapBase = surface.dimension->number("minHeight", surface.tiles.front().tile->number("minHeight"));
+    {
+        // Explicit build limits only when they are not a platform's standard ones (WorldPainter's Change height).
+        const int minimum = world.heightMapBase;
+        const int maximum = int(surface.dimension->number("maxHeight", surface.tiles.front().tile->number("maxHeight", 256)));
+        const bool standard = (minimum == MinY && maximum == MaxY + 1) || (minimum == 0 && (maximum == 256 || maximum == 128));
+        if (!standard && maximum > minimum && maximum <= 2032 && minimum >= -2032) { world.maxHeight = maximum; }
+    }
     if (const auto *border = surface.dimension->get("border")) {
         static constexpr const char *names[]{"", "VOID", "WATER", "LAVA", "BARRIER", "ENDLESS_VOID", "ENDLESS_WATER",
                                              "ENDLESS_LAVA", "ENDLESS_BARRIER"};
@@ -1296,6 +1303,9 @@ WorldOptions readWorldOptions(const Object &root) {
     options.allowCheats = root.number("allowCheats");
     options.mapFeatures = root.number("mapFeatures", 1);
     options.starterChest = root.number("createGoodiesChest", 1);
+    if (const auto *platform = root.get("platform")) {
+        if (const auto *id = platform->get("id")) { options.platform = id->text; }
+    }
     if (const auto *packs = root.get("dataPacks")) {
         const auto *items = packs->get("elements") ? packs->get("elements") : packs;
         for (const auto *file : items->children) {
@@ -1501,8 +1511,12 @@ void writeLegacyCopy(QByteArrayView source, const Project &project, const QStrin
     if (!file.open(QIODevice::WriteOnly)) { throw std::runtime_error(file.errorString().toStdString()); }
     bool altered = !materialEdits.empty();
     const auto originalOptions = readWorldOptions(*root);
-    const bool optionsChanged = originalOptions != project.options;
+    auto requestedOptions = project.options;
+    if (requestedOptions.platform.isEmpty()) { requestedOptions.platform = originalOptions.platform; }
+    const bool optionsChanged = originalOptions != requestedOptions;
     const bool dataPacksChanged = originalOptions.dataPacks != project.options.dataPacks;
+    require(originalOptions.platform == requestedOptions.platform,
+            "A changed Minecraft target cannot be written to this Java project yet. Save as a new Java WorldPainter project instead.");
     altered |= optionsChanged;
     auto data = stream.bytes;
     auto *writable = data.data();
@@ -1609,6 +1623,8 @@ void writeLegacyCopy(QByteArrayView source, const Project &project, const QStrin
         checkCaveSettings(Layer::Caverns, world.cavernSettings, initial.cavernSettings);
         checkCaveSettings(Layer::Chasms, world.chasmSettings, initial.chasmSettings);
         checkCaveSettings(Layer::Caves, world.caveSettings, initial.caveSettings);
+        require(world.heightMapBase == initial.heightMapBase && world.maxHeight == initial.maxHeight,
+                "Changed build limits cannot be written to this Java project yet. Save as a new Java WorldPainter project instead.");
         require(world.seed == initial.seed && world.seaLevel == initial.seaLevel &&
                 world.name == initial.name && unchangedSettings == initial.surfaceSettings &&
                 world.heightMapBase == initial.heightMapBase &&
