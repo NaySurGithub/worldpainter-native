@@ -149,7 +149,7 @@ public final class ExportReference {
             case "controlled12", "controlledLegacyLights12" -> DefaultPlugin.JAVA_ANVIL;
             case "controlled15", "controlledLegacyLights15", "controlledTerrains15" -> DefaultPlugin.JAVA_ANVIL_1_15;
             case "controlledBiomes17" -> DefaultPlugin.JAVA_ANVIL_1_17;
-            case "controlledPopulate12" -> DefaultPlugin.JAVA_ANVIL;
+            case "controlledPopulate12", "controlledNetherEnd12" -> DefaultPlugin.JAVA_ANVIL;
             case "controlledPopulateRegion" -> DefaultPlugin.JAVA_MCREGION;
             case "controlledBiomes12" -> DefaultPlugin.JAVA_ANVIL;
             case "controlledTerrains17", "controlledLevel17", "controlledLevelHardcore17" -> DefaultPlugin.JAVA_ANVIL_1_17;
@@ -675,6 +675,27 @@ public final class ExportReference {
             surface.setLayerSettings(Caves.INSTANCE, settings);
             for (int x = 26; x < 42; x++) {
                 for (int z = 29; z < 44; z++) { tile.setLayerValue(Caves.INSTANCE, x, z, 15); }
+            }
+        }
+        if (args[0].startsWith("controlledNetherEnd")) {
+            // A Nether and an End on uneven terrain, each with a few chunks left out, so an import also creates factory terrain.
+            for (final var anchor : new Dimension.Anchor[]{Dimension.Anchor.NETHER_DETAIL, Dimension.Anchor.END_DETAIL}) {
+                final boolean nether = anchor == Dimension.Anchor.NETHER_DETAIL;
+                final var dimFactory = TileFactoryFactory.createFlatTileFactory(123L, nether ? Terrain.NETHERRACK : Terrain.END_STONE,
+                        0, 256, nether ? 45 : 40, nether ? 31 : 0, nether, false);
+                final var dim = new Dimension(world, nether ? "Nether" : "End", 123L, dimFactory, anchor);
+                final var dimTile = dimFactory.createTile(0, 0);
+                for (int z = 0; z < 128; z++) {
+                    for (int x = 0; x < 128; x++) {
+                        dimTile.setHeight(x, z, (nether ? 40 : 35) + ((x * 7 + z * 3) % 23) * 0.5f);
+                        if ((x / 16 + z / 16) % 5 == 0) { dimTile.setTerrain(x, z, nether ? Terrain.SOUL_SAND : Terrain.OBSIDIAN); }
+                    }
+                }
+                for (int chunk = 0; chunk < 64; chunk += 9) {
+                    dimTile.setBitLayerValue(org.pepsoft.worldpainter.layers.NotPresent.INSTANCE, (chunk % 8) * 16, (chunk / 8) * 16, true);
+                }
+                dim.addTile(dimTile);
+                world.addDimension(dim);
             }
         }
         if (args[0].equals("dimensions")) {

@@ -945,8 +945,10 @@ public final class ProjectReference {
                 write(args[2], world, null);
             }
             case "compare-tiles" -> {
-                final var a = load(args[1]).getDimension(Dimension.Anchor.NORMAL_DETAIL);
-                final var b = load(args[2]).getDimension(Dimension.Anchor.NORMAL_DETAIL);
+                final var anchor = args.length > 3 && args[3].equals("nether") ? Dimension.Anchor.NETHER_DETAIL
+                        : args.length > 3 && args[3].equals("end") ? Dimension.Anchor.END_DETAIL : Dimension.Anchor.NORMAL_DETAIL;
+                final var a = load(args[1]).getDimension(anchor);
+                final var b = load(args[2]).getDimension(anchor);
                 int differences = 0;
                 if (a.getTileCount() != b.getTileCount()) { System.out.println("tile count " + a.getTileCount() + "/" + b.getTileCount()); differences++; }
                 for (final var tile : a.getTiles()) {

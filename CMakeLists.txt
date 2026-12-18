@@ -236,6 +236,9 @@ if(BUILD_TESTING)
     add_test(NAME populate_round_trips COMMAND worldpainter_checks --populate-round-trips
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/populate-112.world" "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/populate-region.world"
         "${CMAKE_CURRENT_BINARY_DIR}/populate-round-trips")
+    add_test(NAME import_nether_end_1_12 COMMAND worldpainter_checks --import-map
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/nether-end-save-112" NONE+dims "${CMAKE_CURRENT_BINARY_DIR}/nether-end-import.world"
+        cdb75ad451b3b288f3f3fa63b2d81abf1b4da98645eca7c8faeb652d6e1a0c56)
     add_test(NAME biomes_saves COMMAND worldpainter_checks --biome-saves
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/biomes-12111.world" "${CMAKE_CURRENT_BINARY_DIR}/biomes-saves")
     add_test(NAME trees_export_1_21_11 COMMAND worldpainter_checks --export-region

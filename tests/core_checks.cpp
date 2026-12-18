@@ -1092,18 +1092,26 @@ int main(int argc, char **argv) {
         if ((arguments.size() == 5 || arguments.size() == 6) && arguments[1] == "--import-map") {
             // --import-map <save> <NONE|MAN_MADE|MAN_MADE_ABOVE_GROUND|ALL> <project.world> [SHA-256 of the tile data]
             using ReadOnly = MinecraftImportOptions::ReadOnly;
-            const auto mode = arguments[3] == "NONE" ? ReadOnly::None : arguments[3] == "MAN_MADE" ? ReadOnly::ManMade
-                            : arguments[3] == "ALL" ? ReadOnly::All : ReadOnly::ManMadeAboveGround;
-            const auto imported = importMinecraftMap(arguments[2], {.readOnly = mode, .nether = false, .end = false});
+            const auto modeName = arguments[3].section('+', 0, 0);
+            const auto mode = modeName == "NONE" ? ReadOnly::None : modeName == "MAN_MADE" ? ReadOnly::ManMade
+                            : modeName == "ALL" ? ReadOnly::All : ReadOnly::ManMadeAboveGround;
+            // A mode suffix +dims also imports the Nether and End, like the Java import dialog's checkboxes.
+            const bool dims = arguments[3].endsWith("+dims");
+            const auto imported = importMinecraftMap(arguments[2], {.readOnly = mode, .nether = dims, .end = dims});
             for (const auto &warning : imported.warnings) { std::cout << "warning: " << warning.toStdString() << '\n'; }
             writeJavaProject(imported.project, arguments[4], 1700000000000LL);
-            const auto &world = imported.project.dimensions.value(Overworld);
             QCryptographicHash hash(QCryptographicHash::Sha256);
+            for (const auto key : {Overworld, Nether, End}) {
+            if (key != Overworld && !dims) { continue; }
+            require(imported.project.dimensions.contains(key), "The import has every requested dimension");
+            const auto &world = imported.project.dimensions.value(key);
+            if (key != Overworld) { hash.addData(QByteArrayView(reinterpret_cast<const char *>(&world.heightMapBase), sizeof world.heightMapBase)); }
             for (const auto &cell : world.cells) {
                 hash.addData(QByteArrayView(reinterpret_cast<const char *>(&cell.height), sizeof cell.height));
                 const std::array<qint32, 8> fields{cell.water, int(cell.terrain), int(cell.biome), cell.layers, cell.present,
                                                     cell.biomeExplicit, cell.readOnly, cell.storedAbsent};
                 hash.addData(QByteArrayView(reinterpret_cast<const char *>(fields.data()), sizeof fields));
+            }
             }
             const auto digest = hash.result().toHex();
             std::cout << digest.constData() << '\n';

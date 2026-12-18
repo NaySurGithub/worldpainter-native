@@ -7555,6 +7555,11 @@ static std::optional<World> importJavaDimension(const QDir &root, const LevelMet
     if (key == Nether) { factory = {.baseHeight = 188, .waterLevel = 192, .beaches = false, .floodWithLava = true, .topTerrain = Terrain::Netherrack}; }
     if (key == End) { factory = {.baseHeight = 32, .waterLevel = 0, .beaches = false, .topTerrain = Terrain::EndStone}; }
     auto world = generateUpstreamTerrain(data.get("LevelName").text.trimmed(), tileRect, seed, factory);
+    if (key != Overworld) {
+        // JavaMapImporter builds the Nether and End from 0 up to at most 256.
+        world.heightMapBase = 0;
+        fillUpstreamTileFactory(world);
+    }
     world.seed = seed;
     world.surfaceSettings->coverSteepTerrain = false;
     world.surfaceSettings->subsurface = key == Nether ? Terrain::Netherrack : key == End ? Terrain::EndStone : Terrain::Stone;
