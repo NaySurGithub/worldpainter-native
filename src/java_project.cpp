@@ -285,6 +285,8 @@ public:
         for (const auto &object : layer.objects) {
             if (object.kind == CustomObject::Kind::Bo2 && !object.source.isEmpty()) {
                 objects.push_back(&bo2Object(*objectPrototype, object));
+            } else if (object.kind == CustomObject::Kind::Bo3 && !object.source.isEmpty() && object.java.isEmpty()) {
+                objects.push_back(&bo3Object(*objectPrototype, object));
             } else if (!object.java.isEmpty()) {
                 // An object read from Java keeps its serialized form, class graph included; edited attributes and names
                 // replace the stored ones.
@@ -431,6 +433,93 @@ public:
         value.fields["dimensions"] = &point3i(pointPrototype, highX - lowX + 1, highY - lowY + 1, highZ - lowZ + 1);
         value.scalars["version"] = 3;
         value.fields["attributes"] = objectAttributes(prototype, object.attributes);
+        return value;
+    }
+
+    // Bo3Object.load: "key: value" properties, Block(x,z,y,material) lines; blocks keyed by Point3i(x, y, z).
+    Object &bo3Object(const Object &bo2Prototype, const CustomObject &object) {
+        const auto &prototype = type("bo3Object");
+        const auto &blocksPrototype = field(prototype, "blocks");
+        const auto &specPrototype = [&]() -> const Object & {
+            for (std::size_t i = 1; i < blocksPrototype.children.size(); i += 2) {
+                if (blocksPrototype.children[i]) { return *blocksPrototype.children[i]; }
+            }
+            throw std::runtime_error("The Java project schema has no bo3 block.");
+        }();
+        const auto &pointPrototype = field(prototype, "origin");
+        Entries properties, blocks;
+        QHash<QString, std::size_t> propertyIndex;
+        QHash<qint64, std::size_t> blockIndex;
+        int lowX = INT_MAX, highX = INT_MIN, lowY = INT_MAX, highY = INT_MIN, lowZ = INT_MAX, highZ = INT_MIN;
+        const auto unsupported = [&](const char *what) {
+            throw std::runtime_error(QStringLiteral("%1 can't be written to a Java project yet: its bo3 file uses %2.")
+                                         .arg(object.name, QLatin1String(what)).toStdString());
+        };
+        for (auto line : QString::fromLatin1(object.source).split('\n')) {
+            line = line.trimmed();
+            if (line.isEmpty() || line.startsWith('#')) { continue; }
+            // Like Bo3Object.load, which tests for "Block" first: BlockCheck lines become blocks too.
+            if (line.startsWith("Block")) {
+                const int open = int(line.indexOf('(')), close = int(line.lastIndexOf(')'));
+                if (open < 0 || close < 0) { throw std::runtime_error("Invalid bo3 block line."); }
+                const auto args = line.mid(open + 1, close - open - 1).split(',');
+                if (args.size() < 4) { throw std::runtime_error("Invalid bo3 block line."); }
+                if (args.size() > 4) { unsupported("block entity files"); }
+                const int x = args[0].toInt(), z = args[1].toInt(), y = args[2].toInt();
+                lowX = std::min(lowX, x); highX = std::max(highX, x);
+                lowY = std::min(lowY, y); highY = std::max(highY, y);
+                lowZ = std::min(lowZ, z); highZ = std::max(highZ, z);
+                auto &coords = point3i(pointPrototype, x, y, z);
+                auto &block = clone(specPrototype);
+                block.fields["coords"] = &coords;
+                block.scalars["blockId"] = -1;
+                block.scalars["data"] = -1;
+                block.fields["branch"] = nullptr;
+                block.fields["material"] = nullptr;
+                block.fields["tileEntity"] = nullptr;
+                block.fields["randomBlocks"] = nullptr;
+                const qint64 key = (qint64(x) * 1000003 + y) * 1000003 + z;
+                if (const auto found = blockIndex.constFind(key); found != blockIndex.cend()) {
+                    blocks[*found].second = &block;
+                } else {
+                    blockIndex.insert(key, blocks.size());
+                    blocks.emplace_back(&coords, &block);
+                }
+            } else if (line.startsWith("RandomBlock")) {
+                unsupported("RandomBlock lines");
+            } else if (line.startsWith("LightCheck") || line.startsWith("Branch") || line.startsWith("WeightedBranch")) {
+                continue;
+            } else if (const int p = int(line.indexOf(':')); p >= 0) {
+                const auto name = line.left(p).trimmed();
+                const auto &entryValue = string(line.mid(p + 1).trimmed());
+                if (const auto found = propertyIndex.constFind(name); found != propertyIndex.cend()) {
+                    properties[*found].second = &entryValue;
+                } else {
+                    propertyIndex.insert(name, properties.size());
+                    properties.emplace_back(&string(name), &entryValue);
+                }
+            }
+        }
+        if (blocks.empty()) { throw std::runtime_error("No blocks found in a bo3 object."); }
+        // The materials as the native loader resolved them (Material.get of the file's id and data).
+        if (object.size != ObjectVector{highX - lowX + 1, highY - lowY + 1, highZ - lowZ + 1}) {
+            throw std::runtime_error("The bo3 file no longer matches the loaded object.");
+        }
+        for (auto &[key, spec] : blocks) {
+            const auto &coords = *key;
+            const int x = int(coords.number("x")) - lowX, y = int(coords.number("y")) - lowY, z = int(coords.number("z")) - lowZ;
+            const auto index = object.blockAt(x, y, z);
+            if (index < 0) { throw std::runtime_error("The bo3 file no longer matches the loaded object."); }
+            const_cast<Object *>(spec)->fields["material"] = &gameMaterial(object.palette[object.firstChoice(index)]);
+        }
+        auto &value = clone(prototype);
+        value.fields["name"] = &string(object.name);
+        value.fields["properties"] = &hashMap(field(prototype, "properties"), std::move(properties));
+        value.fields["blocks"] = &hashMap(blocksPrototype, std::move(blocks));
+        value.fields["origin"] = &point3i(pointPrototype, -lowX, -lowY, -lowZ);
+        value.fields["dimensions"] = &point3i(pointPrototype, highX - lowX + 1, highY - lowY + 1, highZ - lowZ + 1);
+        value.scalars["version"] = 2;
+        value.fields["attributes"] = objectAttributes(bo2Prototype, object.attributes);
         return value;
     }
 

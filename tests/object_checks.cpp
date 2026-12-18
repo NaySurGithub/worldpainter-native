@@ -330,6 +330,35 @@ int main(int argc, char **argv) {
             std::cout << checked << " objects match\n";
             return 0;
         }
+        if (arguments.size() >= 5 && arguments[1] == "--native-file-preset") {
+            // --native-file-preset <objects folder> <output.layer> <file>...: a layer of natively loaded object files,
+            // written as a Java preset and read back.
+            const QDir folder(arguments[2]);
+            CustomObjectLayer layer{.name = "Native files", .description = "Made in C++", .color = 0xff663333};
+            for (int i = 4; i < arguments.size(); ++i) { layer.objects.append(loadCustomObject(folder.filePath(arguments[i]))); }
+            writeJavaObjectLayerPreset(layer, arguments[3]);
+            auto [id, preset] = readJavaLayerPreset(arguments[3]);
+            const auto *objects = std::get_if<CustomObjectLayer>(&preset);
+            require(objects && objects->objects.size() == layer.objects.size(), "The preset reads back as a Custom Objects layer");
+            for (int i = 0; i < layer.objects.size(); ++i) {
+                const auto &read = objects->objects[i], &written = layer.objects[i];
+                require(read.name == written.name && read.size == written.size && read.attributes == written.attributes &&
+                        read.blockEntities.size() == written.blockEntities.size() && read.entities.size() == written.entities.size(),
+                        "The preset keeps each object's shape, attributes and entities");
+                for (int x = 0; x < read.size.x; ++x) {
+                    for (int y = 0; y < read.size.y; ++y) {
+                        for (int z = 0; z < read.size.z; ++z) {
+                            const auto a = read.blockAt(x, y, z), b = written.blockAt(x, y, z);
+                            // Java resolves a deserialized material to its canonical legacy form, so compare block states.
+                            require((a < 0) == (b < 0) && (a < 0 || (read.palette[read.firstChoice(a)].id == written.palette[written.firstChoice(b)].id &&
+                                    read.palette[read.firstChoice(a)].properties == written.palette[written.firstChoice(b)].properties)),
+                                    "The preset keeps each object's blocks");
+                        }
+                    }
+                }
+            }
+            return 0;
+        }
         if (arguments.size() == 4 && arguments[1] == "--native-preset") {
             // --native-preset <objects folder> <output.layer>: a layer made in the native editor from bo2 files.
             const QDir folder(arguments[2]);

@@ -126,6 +126,8 @@ if(BUILD_TESTING)
     add_test(NAME objects_native_edit COMMAND object_checks --edit
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/objects-1.21.11.world" "${CMAKE_CURRENT_BINARY_DIR}/objects-edit")
     set_tests_properties(objects_native_edit PROPERTIES PASS_REGULAR_EXPRESSION fb944f7e4945edf4fe36bd8e5c9038d34319b59dbb31ed5d749d26f2eaaabd48)
+    add_test(NAME objects_preset_native_bo3 COMMAND object_checks --native-file-preset
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/objects" "${CMAKE_CURRENT_BINARY_DIR}/objects-native-bo3.layer" shrine.bo3)
     add_test(NAME objects_preset_native COMMAND object_checks --native-preset
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/objects" "${CMAKE_CURRENT_BINARY_DIR}/objects-native.layer")
     add_test(NAME objects_preset_forest COMMAND object_checks --preset

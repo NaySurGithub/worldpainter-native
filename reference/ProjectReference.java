@@ -610,6 +610,9 @@ public final class ProjectReference {
                     new org.pepsoft.worldpainter.layers.bo2.Bo2ObjectTube("Schema objects", new java.util.ArrayList<>(List.of(bo2))),
                     "Schema objects", java.awt.Color.GREEN);
             types.put("bo2Layer", bo2Layer);
+            // A bo3 object without block entities or random blocks: the Bo3Object and Bo3BlockSpec classes.
+            types.put("bo3Object", org.pepsoft.worldpainter.layers.bo2.Bo3Object.load(
+                    Path.of(System.getProperty("wp.objects", "tests/fixtures/objects")).resolve("shrine.bo3").toFile()));
         } catch (java.io.IOException e) {
             throw new java.io.UncheckedIOException(e);
         }
@@ -903,6 +906,54 @@ public final class ProjectReference {
                     } } }
                     System.out.println("  " + object.getName() + " " + size + " blocks " + blocks + " attributes " + new java.util.TreeMap<>(object.getAttributes()));
                 }
+            }
+            case "compare-object-preset" -> {
+                // Compares every object of a native Custom Objects preset with Java's own load of the file it names:
+                // dimensions, offset, every block's material and the attributes other than the file.
+                final org.pepsoft.worldpainter.layers.Bo2Layer layer;
+                try (var in = new java.io.ObjectInputStream(new java.util.zip.GZIPInputStream(Files.newInputStream(Path.of(args[1]))))) {
+                    layer = (org.pepsoft.worldpainter.layers.Bo2Layer) in.readObject();
+                }
+                int checked = 0;
+                for (final var object : layer.getObjectProvider().getAllObjects()) {
+                    final var file = Path.of(args[2]).resolve(object.getAttribute(org.pepsoft.worldpainter.objects.WPObject.ATTRIBUTE_FILE).getName()).toFile();
+                    final var name = file.getName().toLowerCase();
+                    final org.pepsoft.worldpainter.objects.WPObject loaded = name.endsWith(".bo3") ? org.pepsoft.worldpainter.layers.bo2.Bo3Object.load(file)
+                            : name.endsWith(".schematic") ? org.pepsoft.worldpainter.layers.bo2.Schematic.load(file)
+                            : name.endsWith(".schem") ? org.pepsoft.worldpainter.layers.bo2.Schem.load(file)
+                            : name.endsWith(".nbt") ? org.pepsoft.worldpainter.layers.bo2.Structure.load(file)
+                            : org.pepsoft.worldpainter.layers.bo2.Bo2Object.load(file);
+                    // Java's own save and reload of the object: deserialized materials resolve to their canonical form.
+                    final var buffer = new java.io.ByteArrayOutputStream();
+                    try (var out = new java.io.ObjectOutputStream(buffer)) { out.writeObject(loaded); }
+                    final org.pepsoft.worldpainter.objects.WPObject expected;
+                    try (var in = new java.io.ObjectInputStream(new java.io.ByteArrayInputStream(buffer.toByteArray()))) {
+                        expected = (org.pepsoft.worldpainter.objects.WPObject) in.readObject();
+                    }
+                    if (!object.getDimensions().equals(expected.getDimensions()) || !object.getOffset().equals(expected.getOffset())
+                            || !object.getName().equals(expected.getName()) || object.getClass() != expected.getClass()) {
+                        throw new IllegalStateException(object.getName() + " differs: " + object.getDimensions() + "/" + expected.getDimensions() + " " + object.getOffset() + "/" + expected.getOffset() + " " + object.getName() + "/" + expected.getName() + " " + object.getClass() + "/" + expected.getClass());
+                    }
+                    final var size = object.getDimensions();
+                    for (int x = 0; x < size.x; x++) { for (int y = 0; y < size.y; y++) { for (int z = 0; z < size.z; z++) {
+                        if (object.getMask(x, y, z) != expected.getMask(x, y, z)
+                                || (object.getMask(x, y, z) && !object.getMaterial(x, y, z).equals(expected.getMaterial(x, y, z)))) {
+                            throw new IllegalStateException(object.getName() + " differs at " + x + "," + y + "," + z + ": " + (object.getMask(x, y, z) ? object.getMaterial(x, y, z).blockType + ":" + object.getMaterial(x, y, z).data + " " + object.getMaterial(x, y, z).identity : null) + " / " + (expected.getMask(x, y, z) ? expected.getMaterial(x, y, z).blockType + ":" + expected.getMaterial(x, y, z).data + " " + expected.getMaterial(x, y, z).identity : null));
+                        }
+                    } } }
+                    final var a = new java.util.TreeMap<>(object.getAttributes() == null ? Map.of() : object.getAttributes());
+                    a.remove(org.pepsoft.worldpainter.objects.WPObject.ATTRIBUTE_FILE.key);
+                    final var b = new java.util.TreeMap<>(expected.getAttributes() == null ? Map.of() : expected.getAttributes());
+                    b.remove(org.pepsoft.worldpainter.objects.WPObject.ATTRIBUTE_FILE.key);
+                    if (!a.equals(b)) { throw new IllegalStateException(object.getName() + " attributes " + a + " != " + b); }
+                    final var entities = object.getEntities() == null ? 0 : object.getEntities().size();
+                    final var expectedEntities = expected.getEntities() == null ? 0 : expected.getEntities().size();
+                    final var tiles = object.getTileEntities() == null ? 0 : object.getTileEntities().size();
+                    final var expectedTiles = expected.getTileEntities() == null ? 0 : expected.getTileEntities().size();
+                    if (entities != expectedEntities || tiles != expectedTiles) { throw new IllegalStateException(object.getName() + " entity counts differ"); }
+                    checked++;
+                }
+                System.out.println("identical objects: " + checked);
             }
             case "check-export-settings" -> {
                 // Prints the JavaExportSettings Java reads from a project, or null.
