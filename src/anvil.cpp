@@ -7504,6 +7504,13 @@ public:
 
     int x() const { return x_; }
     int z() const { return z_; }
+    std::optional<Section118> &checkedSection(int index) {
+        if (index < 0 || index >= int(sections_.size())) {
+            throw std::runtime_error(QStringLiteral("chunk %1,%2 section index %3 of %4").arg(x_).arg(z_).arg(index).arg(sections_.size()).toStdString());
+        }
+        return sections_[std::size_t(index)];
+    }
+    const std::optional<Section118> &checkedSection(int index) const { return const_cast<Chunk118 *>(this)->checkedSection(index); }
     bool holds(int y) const { const int index = (y >> 4) + under_; return index >= 0 && index < int(sections_.size()); }
     int minHeight() const { return -(under_ << 4); }
     int maxHeight() const { return maxHeight_; }
@@ -7512,14 +7519,14 @@ public:
     Tag::List &entities() { return entities_; }
 
     Block block(int x, int y, int z) const {
-        const auto &section = sections_.at((y >> 4) + under_);
+        const auto &section = checkedSection((y >> 4) + under_);
         if (!section) { return Block::Air; }
         if (section->single) { return *section->single; }
         return section->blocks[std::size_t(x | (z << 4) | ((y & 15) << 8))];
     }
     void setBlock(int x, int y, int z, Block block) {
         const int level = y >> 4;
-        auto &section = sections_.at(level + under_);
+        auto &section = checkedSection(level + under_);
         if (!section) {
             if (block == Block::Air) { return; }
             section.emplace();
@@ -7534,13 +7541,13 @@ public:
     }
     int skyLight(int x, int y, int z) const {
         const int level = y >> 4;
-        const auto &section = sections_.at(level + under_);
+        const auto &section = checkedSection(level + under_);
         if (!section || section->sky.isEmpty()) { return level > highestSky_ ? 15 : 0; }
         return nibble(section->sky, x, y, z);
     }
     void setSkyLight(int x, int y, int z, int value) {
         const int level = y >> 4;
-        auto &section = sections_.at(level + under_);
+        auto &section = checkedSection(level + under_);
         const int implied = level > highestSky_ ? 15 : 0;
         if (!section) {
             if (value == implied) { return; }
@@ -7558,13 +7565,13 @@ public:
         setNibble(section->sky, x, y, z, value);
     }
     int blockLight(int x, int y, int z) const {
-        const auto &section = sections_.at((y >> 4) + under_);
+        const auto &section = checkedSection((y >> 4) + under_);
         if (!section || section->light.isEmpty()) { return 0; }
         return nibble(section->light, x, y, z);
     }
     void setBlockLight(int x, int y, int z, int value) {
         const int level = y >> 4;
-        auto &section = sections_.at(level + under_);
+        auto &section = checkedSection(level + under_);
         if (!section) {
             if (value == 0) { return; }
             section.emplace();
@@ -8781,6 +8788,7 @@ MergeResult mergeAnvil(const Project &project, const QString &source, const QStr
     rawSettings.scheduleFluids = false;
     const auto rawPath = output.filePath("raw"), fullPath = output.filePath("full");
     exportAnvil(only, rawPath, rawSettings, [&](int percent) { return report(progress, percent / 4), true; });
+
     exportAnvil(only, fullPath, settings, [&](int percent) { return report(progress, 25 + percent / 4), true; });
 
     BlockCatalog catalog;
@@ -8791,7 +8799,12 @@ MergeResult mergeAnvil(const Project &project, const QString &source, const QStr
     MergeResult result;
     const QRegularExpression names(R"(^r\.(-?\d+)\.(-?\d+)\.mca$)");
     for (const auto key : keys) {
-        const auto &world = project.dimensions.constFind(key).value();
+        // JavaWorldMerger merges the detail dimension flattened over its Master dimension, when there is one.
+        const auto &detailWorld = project.dimensions.constFind(key).value();
+        const auto master = project.dimensions.constFind(DimensionKey{.id = key.id, .role = DimensionKey::Role::Master});
+        std::optional<World> flattened;
+        if (master != project.dimensions.cend()) { flattened = flattenMasterTerrain(detailWorld, master.value()); }
+        const auto &world = flattened ? *flattened : detailWorld;
         ChunkMerger dimensionMerger(options, materials, world);
         const auto relative = regionPath(key, metadata.separated);
         const auto dimensionRelative = QFileInfo(relative).path();

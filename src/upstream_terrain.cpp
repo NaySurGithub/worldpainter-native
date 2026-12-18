@@ -240,6 +240,8 @@ public:
         constexpr float scale = 16;
         const float x = point.x() / scale, z = point.y() / scale;
         const auto *base = cellAt({int(x), int(z)});
+        // Truncating toward zero misses the master tile just west or north of zero, which ScaledDimension covers.
+        if (!base) { base = cellAt({int(std::floor(x)), int(std::floor(z))}); }
         if (!base) { return Cell{.present = false}; }
         auto cell = *base;
         const auto height = [&](QPoint column) {
