@@ -79,11 +79,32 @@ QLabel *label(const QString &text, const char *role = nullptr) {
     return result;
 }
 
-QFrame *line() {
-    auto *frame = new QFrame;
-    frame->setObjectName("Divider");
-    frame->setFixedHeight(1);
-    return frame;
+// A crisp line icon drawn at twice the resolution, for the header's undo and redo buttons.
+QIcon arrowIcon(bool redo) {
+    QPixmap icon(40, 40);
+    icon.fill(Qt::transparent);
+    QPainter painter(&icon);
+    painter.setRenderHint(QPainter::Antialiasing);
+    painter.scale(2, 2);
+    if (redo) { painter.translate(20, 0); painter.scale(-1, 1); }
+    painter.setPen(QPen(QColor("#eef0ea"), 1.7, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+    QPainterPath curve(QPointF(5, 8));
+    curve.lineTo(12, 8);
+    curve.cubicTo(17, 8, 17, 16, 12, 16);
+    curve.lineTo(8, 16);
+    painter.drawPath(curve);
+    painter.drawPolyline(QPolygonF({{8.5, 4.5}, {5, 8}, {8.5, 11.5}}));
+    icon.setDevicePixelRatio(2);
+    QIcon result(icon);
+    QPixmap faded(icon.size());
+    faded.setDevicePixelRatio(2);
+    faded.fill(Qt::transparent);
+    QPainter fade(&faded);
+    fade.setOpacity(0.35);
+    fade.drawPixmap(0, 0, icon);
+    fade.end();
+    result.addPixmap(faded, QIcon::Disabled);
+    return result;
 }
 
 QIcon toolIcon(Tool tool) {
@@ -318,30 +339,40 @@ QWidget *Editor::buildHeader() {
         if (index >= 0 && index < dimensionKeys_.size()) { document_.setActiveDimension(dimensionKeys_[index]); }
     });
     layout->addStretch();
-    auto *undo = new QPushButton("↶");
-    undo->setFixedWidth(35);
+    auto *undo = new QPushButton;
+    undo->setObjectName("IconButton");
+    undo->setIcon(arrowIcon(false));
+    undo->setIconSize(QSize(20, 20));
+    undo->setFixedSize(40, 36);
     undo->setToolTip("Undo");
     undo->setEnabled(false);
     connect(undo, &QPushButton::clicked, &document_.history(), &QUndoStack::undo);
     connect(&document_.history(), &QUndoStack::canUndoChanged, undo, &QPushButton::setEnabled);
     layout->addWidget(undo);
-    auto *redo = new QPushButton("↷");
-    redo->setFixedWidth(35);
+    auto *redo = new QPushButton;
+    redo->setObjectName("IconButton");
+    redo->setIcon(arrowIcon(true));
+    redo->setIconSize(QSize(20, 20));
+    redo->setFixedSize(40, 36);
     redo->setToolTip("Redo");
     redo->setEnabled(false);
     connect(redo, &QPushButton::clicked, &document_.history(), &QUndoStack::redo);
     connect(&document_.history(), &QUndoStack::canRedoChanged, redo, &QPushButton::setEnabled);
     layout->addWidget(redo);
+    layout->addSpacing(4);
     auto *relief = new QPushButton("3D");
+    relief->setFixedHeight(36);
     relief->setToolTip("Open the 3D terrain preview");
     connect(relief, &QPushButton::clicked, this, &Editor::openRelief);
     layout->addWidget(relief);
     auto *mcp = new QPushButton("MCP");
+    mcp->setFixedHeight(36);
     mcp->setToolTip("Connect a Model Context Protocol server");
     connect(mcp, &QPushButton::clicked, this, &Editor::openMcp);
     layout->addWidget(mcp);
     auto *exportButton = new QPushButton("Export to Minecraft  ↗");
     exportButton->setObjectName("Primary");
+    exportButton->setFixedHeight(36);
     connect(exportButton, &QPushButton::clicked, this, &Editor::exportMinecraft);
     layout->addWidget(exportButton);
     return bar;
@@ -350,19 +381,20 @@ QWidget *Editor::buildHeader() {
 QWidget *Editor::buildTools() {
     auto *panel = new QFrame;
     panel->setObjectName("Tools");
-    panel->setFixedWidth(176);
     auto *layout = new QVBoxLayout(panel);
-    layout->setContentsMargins(12, 17, 12, 12);
-    layout->setSpacing(3);
+    layout->setContentsMargins(12, 16, 12, 16);
+    layout->setSpacing(2);
     tools_ = new QButtonGroup(panel);
     tools_->setExclusive(true);
     const auto add = [&](Tool tool, const QString &key) {
         auto *button = new QToolButton;
         button->setText(QString::fromLatin1(name(tool)));
         button->setIcon(toolIcon(tool));
-        button->setIconSize(QSize(19, 19));
+        button->setObjectName("ToolRow");
+        button->setIconSize(QSize(20, 20));
         button->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
         button->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+        button->setFixedHeight(34);
         button->setCheckable(true);
         button->setToolTip(key.isEmpty() ? button->text() : QStringLiteral("%1 (%2)").arg(button->text(), key));
         tools_->addButton(button, int(tool));
@@ -373,7 +405,7 @@ QWidget *Editor::buildTools() {
             connect(shortcut, &QShortcut::activated, this, [this, tool] { selectTool(tool); });
         }
     };
-    layout->addWidget(label("SCULPT", "Eyebrow"));
+    layout->addWidget(label("SCULPT", "SidebarHeading"));
     add(Tool::Raise, "1");
     add(Tool::Lower, "2");
     add(Tool::Smooth, "3");
@@ -382,16 +414,16 @@ QWidget *Editor::buildTools() {
     add(Tool::Erode, "6");
     add(Tool::Pyramid, "P");
     add(Tool::RotatedPyramid, "Shift+P");
-    layout->addSpacing(9);
-    layout->addWidget(label("PAINT", "Eyebrow"));
+    layout->addSpacing(12);
+    layout->addWidget(label("PAINT", "SidebarHeading"));
     add(Tool::Paint, "B");
     add(Tool::Biome, "");
     add(Tool::Layer, "L");
     add(Tool::Flood, "W");
     add(Tool::River, "R");
     add(Tool::Drain, "D");
-    layout->addSpacing(9);
-    layout->addWidget(label("MAP", "Eyebrow"));
+    layout->addSpacing(12);
+    layout->addWidget(label("MAP", "SidebarHeading"));
     add(Tool::Select, "M");
     add(Tool::Pick, "I");
     add(Tool::Spawn, "");
@@ -400,7 +432,7 @@ QWidget *Editor::buildTools() {
     connect(tools_, &QButtonGroup::idClicked, this, [this](int id) { selectTool(Tool(id)); });
     auto *scroll = new QScrollArea;
     scroll->setObjectName("ToolScroll");
-    scroll->setFixedWidth(176);
+    scroll->setFixedWidth(200);
     scroll->setFrameShape(QFrame::NoFrame);
     scroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
     scroll->setWidgetResizable(true);
@@ -409,19 +441,33 @@ QWidget *Editor::buildTools() {
 }
 
 QWidget *Editor::buildInspector() {
-    auto *panel = new QFrame;
+    // The panel scrolls when the window is short, so every control always keeps its natural height.
+    auto *panel = new QWidget;
     panel->setObjectName("Inspector");
-    panel->setFixedWidth(263);
-    auto *layout = new QVBoxLayout(panel);
-    layout->setContentsMargins(17, 19, 17, 16);
-    layout->setSpacing(10);
-    layout->addWidget(label("BRUSH", "Eyebrow"));
+    auto *outer = new QVBoxLayout(panel);
+    outer->setContentsMargins(16, 16, 16, 16);
+    outer->setSpacing(12);
+    QVBoxLayout *layout = outer;
+    const auto card = [&](const QString &title) {
+        auto *frame = new QFrame;
+        frame->setObjectName("Card");
+        auto *inner = new QVBoxLayout(frame);
+        inner->setContentsMargins(12, 12, 12, 12);
+        inner->setSpacing(8);
+        if (!title.isEmpty()) { inner->addWidget(label(title, "Eyebrow")); }
+        outer->addWidget(frame);
+        layout = inner;
+    };
+    auto *heading = new QVBoxLayout;
+    heading->setSpacing(4);
+    heading->addWidget(label("BRUSH", "Eyebrow"));
     toolLabel_ = label({}, "SectionTitle");
-    layout->addWidget(toolLabel_);
+    heading->addWidget(toolLabel_);
     toolHint_ = label({}, "Muted");
     toolHint_->setWordWrap(true);
-    toolHint_->setMinimumHeight(35);
-    layout->addWidget(toolHint_);
+    heading->addWidget(toolHint_);
+    outer->addLayout(heading);
+    card({});
 
     auto *shape = new QComboBox;
     for (int i = 0; i < int(BrushShape::Count); ++i) { shape->addItem(QString::fromLatin1(name(BrushShape(i)))); }
@@ -429,9 +475,11 @@ QWidget *Editor::buildInspector() {
         canvas_->brush().shape = BrushShape(index);
         canvas_->update();
     });
+    shape->setObjectName("BrushShape");
     layout->addWidget(shape);
     auto slider = [&](const QString &title, int initial, int minimum, int maximum, int Brush::*field, const QString &unit) {
         auto *row = new QHBoxLayout;
+        row->setContentsMargins(0, 4, 0, 0);
         row->addWidget(label(title));
         row->addStretch();
         auto *readout = label(QString::number(initial) + unit, "Value");
@@ -451,9 +499,7 @@ QWidget *Editor::buildInspector() {
     slider("Radius", 24, 0, 256, &Brush::radius, " blocks");
     slider("Strength", 55, 1, 100, &Brush::strength, "%");
     slider("Rotation", 0, -180, 180, &Brush::rotation, "°");
-    layout->addSpacing(4);
-    layout->addWidget(line());
-    layout->addWidget(label("TOOL OPTIONS", "Eyebrow"));
+    card("TOOL OPTIONS");
     paintPages_ = new QStackedWidget;
     materials_ = new QComboBox;
     connect(materials_, &QComboBox::activated, this, [this](int) { selectTool(Tool::Paint); });
@@ -508,36 +554,32 @@ QWidget *Editor::buildInspector() {
         if (i >= 0) { canvas_->brush().annotation = annotationColors_->itemData(i).toInt(); }
     });
     layerLayout->addWidget(annotationColors_);
-    auto *groundCover = new QPushButton("Ground Cover…", layerPanel);
-    connect(groundCover, &QPushButton::clicked, this, &Editor::manageGroundCover);
-    layerLayout->addWidget(groundCover);
-    auto *plants = new QPushButton("Plants…", layerPanel);
-    plants->setObjectName("PlantsButton");
-    connect(plants, &QPushButton::clicked, this, &Editor::managePlants);
-    layerLayout->addWidget(plants);
-    auto *tunnels = new QPushButton("Caves and Tunnels…", layerPanel);
-    tunnels->setObjectName("TunnelLayersButton");
-    connect(tunnels, &QPushButton::clicked, this, &Editor::manageTunnelLayers);
-    layerLayout->addWidget(tunnels);
-    auto *objects = new QPushButton("Custom Objects…", layerPanel);
-    objects->setObjectName("CustomObjectsButton");
-    connect(objects, &QPushButton::clicked, this, &Editor::manageObjectLayers);
-    layerLayout->addWidget(objects);
-    auto *pockets = new QPushButton("Underground Pockets…", layerPanel);
-    connect(pockets, &QPushButton::clicked, this, &Editor::manageUndergroundPockets);
-    layerLayout->addWidget(pockets);
-    auto *trees = new QPushButton("Tree layers…", layerPanel);
-    trees->setObjectName("TreeLayersButton");
-    connect(trees, &QPushButton::clicked, this, &Editor::manageTreeLayers);
-    layerLayout->addWidget(trees);
+    // The Biome Studio leads; the individual layer editors sit in a compact two-column grid below it.
     auto *studio = new QPushButton("Biome Studio…", layerPanel);
     studio->setObjectName("BiomeStudioButton");
     studio->setToolTip("Make your own biome from blocks, plants, trees and builds");
     connect(studio, &QPushButton::clicked, this, &Editor::openBiomeStudio);
-    auto *combined = new QPushButton("Combined Layers…", layerPanel);
-    connect(combined, &QPushButton::clicked, this, &Editor::manageCombinedLayers);
     layerLayout->addWidget(studio);
-    layerLayout->addWidget(combined);
+    auto *editors = new QGridLayout;
+    editors->setSpacing(8);
+    int slot = 0;
+    const auto editorButton = [&](const QString &text, const QString &name, const QString &tip, void (Editor::*open)()) {
+        auto *button = new QPushButton(text, layerPanel);
+        if (!name.isEmpty()) { button->setObjectName(name); }
+        button->setToolTip(tip);
+        button->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+        connect(button, &QPushButton::clicked, this, open);
+        editors->addWidget(button, slot / 2, slot % 2);
+        ++slot;
+    };
+    editorButton("Ground Cover", {}, "Create and edit Ground Cover layers", &Editor::manageGroundCover);
+    editorButton("Plants", "PlantsButton", "Create and edit Plants layers", &Editor::managePlants);
+    editorButton("Trees", "TreeLayersButton", "Settings for the four forest layers", &Editor::manageTreeLayers);
+    editorButton("Objects", "CustomObjectsButton", "Create and edit Custom Objects layers", &Editor::manageObjectLayers);
+    editorButton("Caves", "TunnelLayersButton", "Create and edit Custom Caves and Tunnels", &Editor::manageTunnelLayers);
+    editorButton("Pockets", {}, "Create and edit Underground Pockets", &Editor::manageUndergroundPockets);
+    editorButton("Combined", {}, "Create and edit Combined Layers", &Editor::manageCombinedLayers);
+    layerLayout->addLayout(editors);
     paintPages_->addWidget(layerPanel);
     auto *fluid = new QComboBox;
     fluid->addItems({"Water", "Lava"});
@@ -557,17 +599,18 @@ QWidget *Editor::buildInspector() {
     });
     layout->addWidget(paintMode_);
 
-    layout->addSpacing(4);
-    layout->addWidget(line());
-    layout->addWidget(label("FILTER", "Eyebrow"));
+    card("FILTER");
     auto *elevations = new QHBoxLayout;
     auto *low = integer(MinY, MaxY, MinY, panel);
     auto *high = integer(MinY, MaxY, MaxY, panel);
     low->setToolTip("Minimum elevation");
     high->setToolTip("Maximum elevation");
-    elevations->addWidget(low);
+    elevations->setSpacing(8);
+    low->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+    high->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+    elevations->addWidget(low, 1);
     elevations->addWidget(label("to", "Muted"));
-    elevations->addWidget(high);
+    elevations->addWidget(high, 1);
     layout->addLayout(elevations);
     connect(low, &QSpinBox::valueChanged, this, [this, high](int value) {
         canvas_->brush().minHeight = value;
@@ -590,9 +633,7 @@ QWidget *Editor::buildInspector() {
     connect(filters, &QPushButton::clicked, this, &Editor::manageBrushFilters);
     layout->addWidget(filters);
 
-    layout->addSpacing(4);
-    layout->addWidget(line());
-    layout->addWidget(label("DISPLAY", "Eyebrow"));
+    card("DISPLAY");
     auto *display = new QComboBox;
     display->addItems({"Shaded relief", "Elevation", "Biomes"});
     connect(display, &QComboBox::currentIndexChanged, this, [this](int index) { canvas_->setView(Canvas::View(index)); });
@@ -615,8 +656,30 @@ QWidget *Editor::buildInspector() {
     connect(distance, &QSpinBox::valueChanged, canvas_, &Canvas::setViewDistanceChunks);
     layout->addWidget(distance);
     checkbox("Walking distance", false, &Canvas::setWalkingDistance);
-    layout->addStretch();
-    return panel;
+    outer->addStretch();
+    // Long names must not widen the panel past its column; combo boxes elide them instead.
+    for (auto *combo : panel->findChildren<QComboBox *>()) {
+        combo->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+        combo->setMinimumContentsLength(8);
+        combo->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+    }
+    // The tool options take the height of the page shown, not of the tallest page.
+    const auto fitPage = [this](int index) {
+        for (int i = 0; i < paintPages_->count(); ++i) {
+            paintPages_->widget(i)->setSizePolicy(QSizePolicy::Preferred, i == index ? QSizePolicy::Preferred : QSizePolicy::Ignored);
+        }
+        paintPages_->adjustSize();
+    };
+    connect(paintPages_, &QStackedWidget::currentChanged, this, fitPage);
+    fitPage(paintPages_->currentIndex());
+    auto *scroll = new QScrollArea;
+    scroll->setObjectName("InspectorScroll");
+    scroll->setFixedWidth(304);
+    scroll->setFrameShape(QFrame::NoFrame);
+    scroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    scroll->setWidgetResizable(true);
+    scroll->setWidget(panel);
+    return scroll;
 }
 
 QWidget *Editor::buildFooter() {

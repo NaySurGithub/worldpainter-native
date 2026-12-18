@@ -9,6 +9,8 @@ Paint terrain, then export a playable Minecraft world. No Java runtime is needed
 - **A cleaner editor.** A dark Qt 6 interface with a live 3D preview, pressure brushes and one-step undo.
 - **AI-ready with MCP.** Connect to any MCP server, or let Claude and other MCP hosts paint and export worlds.
 
+![The editor](docs/images/editor.png)
+
 ## Quick start
 
 macOS with Homebrew:

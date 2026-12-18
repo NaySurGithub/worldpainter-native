@@ -239,6 +239,7 @@ QTableWidget *BiomeStudioDialog::blockTable(const QString &name) {
     table->setObjectName(name);
     table->setHorizontalHeaderLabels({"Block", "Share", ""});
     table->verticalHeader()->hide();
+    table->verticalHeader()->setDefaultSectionSize(40);
     table->horizontalHeader()->setSectionResizeMode(0, QHeaderView::Stretch);
     table->horizontalHeader()->setSectionResizeMode(2, QHeaderView::ResizeToContents);
     table->setSelectionMode(QAbstractItemView::NoSelection);
@@ -445,6 +446,7 @@ void BiomeStudioDialog::buildUi() {
     plants_->setObjectName("StudioPlants");
     plants_->setHorizontalHeaderLabels({"Plant", "Share", ""});
     plants_->verticalHeader()->hide();
+    plants_->verticalHeader()->setDefaultSectionSize(40);
     plants_->horizontalHeader()->setSectionResizeMode(0, QHeaderView::Stretch);
     plants_->horizontalHeader()->setSectionResizeMode(2, QHeaderView::ResizeToContents);
     plants_->setMinimumHeight(140);
