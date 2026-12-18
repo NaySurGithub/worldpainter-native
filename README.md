@@ -40,6 +40,20 @@ Run the tests with `ctest --test-dir build --output-on-failure`.
 | 📥 **Import** | Existing Minecraft saves and height maps |
 | 🔀 **Merge** | Your edits into an existing save, from Beta to 1.21, with every option of WorldPainter's Merge dialog |
 | 🧪 **Biome Studio** | Make your own biomes in one window: ground blocks, cover, plants, trees and your builds, with a live preview |
+| 🏛️ **Place objects** | Stamp a schematic, schem, nbt, bo2 or bo3 build by hand: a ghost follows the pointer, R turns it, M mirrors it, the wheel raises it |
+
+## Beyond the original
+
+These are not in Java WorldPainter:
+
+- **Place builds by hand.** **Edit → Place object…** (O). Each click is one undoable edit; placed builds export block for block where you put them, even across region borders. They live in `.wpnative` projects (a Java `.world` copy cannot hold them, and the app says so before saving one).
+- **One block picker everywhere.** Every place you choose a block opens the same searchable list of all Minecraft blocks with their colours. Type a few letters, press Enter.
+- **History panel.** **View → History panel** (Ctrl+Shift+H) lists every edit; click one to go back or forward to it.
+- **Crash recovery.** Unsaved work is copied aside every 90 seconds; after a crash the app offers to recover it.
+- **Welcome screen** with your recent projects, and **?** for a list of every keyboard shortcut.
+- **Whole maps from a sentence over MCP.** `generate_terrain` turns "a small snowy mountain range with pine forests and beaches, seed 7" into terrain painted with Biome Studio biomes by height, slope and water; `paint_biome_rules` does the same on an existing map.
+
+![The welcome screen](docs/images/welcome.png)
 
 ## Biome Studio
 
@@ -72,7 +86,7 @@ Let an MCP host such as Claude edit a project:
 }
 ```
 
-The host can then inspect the map, paint with brushes, use undo and redo, save the project, and export to Minecraft. To connect to other MCP servers from inside the editor, click **MCP** in the header.
+The host can then inspect the map, paint with brushes, use undo and redo, save the project, and export to Minecraft. It can also generate a whole map from a description (`generate_terrain`, `paint_biome_rules`) and place builds (`object_place`, `object_list`, `object_remove`). To connect to other MCP servers from inside the editor, click **MCP** in the header.
 
 ## Performance
 
