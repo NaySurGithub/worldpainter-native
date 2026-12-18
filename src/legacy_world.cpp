@@ -76,30 +76,12 @@ Terrain convertTerrain(int ordinal, bool &converted) {
 }
 
 Biome convertBiome(int value, bool &converted) {
-    switch (value) {
-        case 0: return Biome::Ocean;
-        case 1: case 255: return Biome::Plains;
-        case 2: return Biome::Desert;
-        case 4: return Biome::Forest;
-        case 5: return Biome::Taiga;
-        case 6: return Biome::Swamp;
-        case 7: return Biome::River;
-        case 8: return Biome::NetherWastes;
-        case 9: return Biome::TheEnd;
-        case 10: return Biome::FrozenOcean;
-        case 11: return Biome::FrozenRiver;
-        case 12: return Biome::SnowyPlains;
-        case 21: return Biome::Jungle;
-        case 24: return Biome::DeepOcean;
-        case 30: return Biome::SnowyTaiga;
-        case 37: return Biome::Badlands;
-        case 127: return Biome::TheVoid;
-        case 174: return Biome::DripstoneCaves;
-        case 175: return Biome::LushCaves;
-        case 14: case 15: return Biome::MushroomFields;
-        case 16: return Biome::Beach;
-        default: converted = true; return Biome::Plains;
-    }
+    if (value == 255) { return Biome::Plains; }
+    const auto known = std::find(std::begin(JavaBiomeIds), std::end(JavaBiomeIds), value);
+    if (known != std::end(JavaBiomeIds)) { return Biome(known - std::begin(JavaBiomeIds)); }
+    // Custom biomes (Dimension.customBiomes) have no native counterpart.
+    converted = true;
+    return Biome::Plains;
 }
 
 } // namespace

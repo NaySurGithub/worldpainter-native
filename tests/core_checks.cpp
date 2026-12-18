@@ -1110,6 +1110,33 @@ int main(int argc, char **argv) {
             if (arguments.size() == 6) { require(digest == arguments[5].toLatin1(), "The imported tiles differ from the checked import"); }
             return 0;
         }
+        if (arguments.size() == 4 && arguments[1] == "--biome-saves") {
+            // Every WorldPainter biome survives native workspaces (format 31) and edited Java copies, and paints like any other.
+            using namespace wp;
+            const auto imported = readLegacyWorld(arguments[2]);
+            QDir().mkpath(arguments[3]);
+            QSet<int> seen;
+            for (const auto &cell : imported.world.cells) { if (cell.biomeExplicit) { seen.insert(int(cell.biome)); } }
+            require(seen.size() >= 75, "The fixture paints most WorldPainter biomes");
+            Document document;
+            document.replace(imported.project());
+            Brush brush{.tool = Tool::Biome, .shape = BrushShape::Square, .radius = 2, .strength = 100, .biome = Biome(Biome::Count) };
+            brush.biome = Biome(int(Biome::Count) - 1);
+            document.applyBrush(brush, {40, 40});
+            require(document.world().at({40, 40}).biome == brush.biome && document.world().at({40, 40}).biomeExplicit, "The brush paints a new biome");
+            const auto workspace = QDir(arguments[3]).filePath("biomes.wpnative");
+            writeWorkspace(document.project(), workspace);
+            const auto reread = readWorkspace(workspace).dimensions.constFind(Overworld).value();
+            require(reread.cells == document.world().cells, "The native workspace keeps every biome");
+            const auto copy = QDir(arguments[3]).filePath("biomes-copy.world");
+            writeLegacyCopy(imported.sourceBytes, document.project(), copy);
+            const auto copied = readLegacyWorld(copy).world;
+            for (qsizetype i = 0; i < copied.cells.size(); ++i) {
+                require(copied.cells[i].biome == document.world().cells[i].biome &&
+                        copied.cells[i].biomeExplicit == document.world().cells[i].biomeExplicit, "The Java copy keeps every biome");
+            }
+            return 0;
+        }
         if ((arguments.size() == 5 || arguments.size() == 6) && arguments[1] == "--export-region") {
             // --export-region <project.world> <12111|117|115|112> <output> [Java region or SHA-256 digest]
             // An edition ending in L also calculates light, like a Java export that keeps the lighting step, and one ending

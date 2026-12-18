@@ -55,8 +55,21 @@ inline Terrain builtinTerrain(int index) {
 }
 enum class Biome : quint8 {
     Plains, Forest, Desert, Ocean, SnowyPlains, Taiga, Badlands, Jungle, Swamp, NetherWastes, TheEnd,
-    River, FrozenOcean, FrozenRiver, DeepOcean, SnowyTaiga, TheVoid, DripstoneCaves, LushCaves, Beach, MushroomFields, Count
+    River, FrozenOcean, FrozenRiver, DeepOcean, SnowyTaiga, TheVoid, DripstoneCaves, LushCaves, Beach, MushroomFields,
+    // Every other WorldPainter biome follows, in Java id order (see BiomeTable); format 30 and earlier stored only the 21 above.
+    LegacyCount = 21, Count = 91
 };
+struct BiomeInfo {
+    quint8 javaId;
+    const char *modernId;
+    const char *label;
+    quint32 colour;
+};
+inline constexpr BiomeInfo BiomeTable[]{
+#include "data/biomes.inc"
+};
+static_assert(std::size(BiomeTable) == std::size_t(Biome::Count));
+inline const BiomeInfo &biomeInfo(Biome biome) { return BiomeTable[int(biome)]; }
 // Trees is the bit of an old native layer that projects before format 28 stored; it now loads as Deciduous.
 enum class Layer : quint16 {
     Trees = 1, Snow = 2, Frost = 4, Sand = 8, Void = 16, Lava = 32, Resources = 64, Caverns = 128, Chasms = 256, Caves = 512,

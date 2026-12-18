@@ -120,9 +120,11 @@ constexpr const char *blocks[]{"air", "grass_block", "sand", "stone", "dirt", "g
     "glow_lichen", "glow_lichen", "glow_lichen", "glow_lichen", "glow_lichen", "glow_lichen",
     "granite", "diorite", "andesite", "tuff", "deepslate", "deepslate"};
 static_assert(std::size(blocks) == int(Block::Count));
-constexpr const char *biomes[]{"plains", "forest", "desert", "ocean", "snowy_plains", "taiga", "badlands", "jungle",
-    "swamp", "nether_wastes", "the_end", "river", "frozen_ocean", "frozen_river", "deep_ocean", "snowy_taiga", "the_void",
-    "dripstone_caves", "lush_caves", "beach", "mushroom_fields"};
+const auto biomes = [] {
+    std::array<const char *, std::size_t(Biome::Count)> names{};
+    for (std::size_t i = 0; i < names.size(); ++i) { names[i] = BiomeTable[i].modernId; }
+    return names;
+}();
 
 using Border = DimensionEdges::Border;
 using Boundary = DimensionEdges::Boundary;
@@ -1054,9 +1056,22 @@ void setNibble(QByteArray &values, int index, quint8 value) {
 
 Tag byteArray(QByteArray values) { return Tag{.type = Type::Bytes, .bytes = std::move(values)}; }
 
-int legacyBiome(Biome biome) {
-    static constexpr int values[]{1, 4, 2, 0, 12, 5, 37, 21, 6, 8, 9, 7, 10, 11, 24, 30, 127, 174, 175, 16, 14};
-    return values[int(biome)];
+int legacyBiome(Biome biome) { return BiomeTable[int(biome)].javaId; }
+
+// Several Java biome ids share one modern name (e.g. the old hills variants); named palettes hold each name once.
+Biome namedBiome(Biome biome) {
+    static const auto canonical = [] {
+        std::array<Biome, std::size_t(Biome::Count)> result{};
+        for (int i = 0; i < int(Biome::Count); ++i) {
+            int first = i;
+            for (int j = 0; j < i; ++j) {
+                if (QByteArrayView(BiomeTable[j].modernId) == QByteArrayView(BiomeTable[i].modernId)) { first = j; break; }
+            }
+            result[i] = Biome(first);
+        }
+        return result;
+    }();
+    return canonical[int(biome)];
 }
 
 Biome resolvedBiome(const World &world, const Cell &cell, int ground, DimensionKey key) {
@@ -4913,6 +4928,7 @@ QByteArray chunkData(RenderedChunk &chunk, int chunkX, int chunkZ, qint64 now, c
                 if (caves[i] != Biome::Count) { sectionBiomes[i] = caves[i]; }
             }
         }
+        for (auto &biome : sectionBiomes) { biome = namedBiome(biome); }
         const bool hasBiomes = std::any_of(sectionBiomes.begin(), sectionBiomes.end(), [](Biome biome) { return biome != Biome::Plains; });
         // A section that a fixup adds to a chunk read back from disk has no biomes (MC118AnvilChunk.Section(level)).
         const bool addedSection = referenceFormat && chunk.reread &&

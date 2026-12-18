@@ -24,7 +24,11 @@ inline constexpr const char *JavaTerrainNames[]{
     "BROWN_STAINED_CLAY", "GREEN_STAINED_CLAY", "RED_STAINED_CLAY", "BLACK_STAINED_CLAY", "MESA", "RED_DESERT",
     "RED_SANDSTONE", "GRANITE", "DIORITE", "ANDESITE", "GRASS_PATH", "MAGMA", "TUFF", "BASALT", "BLACKSTONE",
     "SOUL_SOIL", "WARPED_NYLIUM", "CRIMSON_NYLIUM", "CALCITE", "BARE_BEACHES", "MOSS", "PALE_MOSS"};
-inline constexpr quint8 JavaBiomeIds[]{1, 4, 2, 0, 12, 5, 37, 21, 6, 8, 9, 7, 10, 11, 24, 30, 127, 174, 175, 16, 14};
+inline constexpr auto JavaBiomeIds = [] {
+    std::array<quint8, std::size_t(Biome::Count)> ids{};
+    for (std::size_t i = 0; i < ids.size(); ++i) { ids[i] = BiomeTable[i].javaId; }
+    return ids;
+}();
 static_assert(std::size(JavaTerrainIds) == BuiltinTerrainCount);
 static_assert(std::size(JavaTerrainNames) == BuiltinTerrainCount);
 static_assert(std::size(JavaBiomeIds) == int(Biome::Count));

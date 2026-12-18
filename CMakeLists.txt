@@ -215,6 +215,17 @@ if(BUILD_TESTING)
     add_test(NAME combined_layer_preset COMMAND worldpainter_checks --combined-layer-preset
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/combined-layers.world" "Reference combined outer"
         "${CMAKE_CURRENT_BINARY_DIR}/combined-outer.layer" "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/combined-layer-outer.layer")
+    add_test(NAME biomes_export_1_21_11 COMMAND worldpainter_checks --export-region
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/biomes-12111.world" 12111 "${CMAKE_CURRENT_BINARY_DIR}/biomes-12111"
+        f6c08cf88aeb31315e446e7e1433fdc1880c6735efa316a18a38beb8988d1583)
+    add_test(NAME biomes_export_1_17 COMMAND worldpainter_checks --export-region
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/biomes-117.world" 117 "${CMAKE_CURRENT_BINARY_DIR}/biomes-117"
+        a98f38c8d80bc7d063fb5a0cf2a89ea2265224a8c380306aae7c00f69c4b1a76)
+    add_test(NAME biomes_export_1_12 COMMAND worldpainter_checks --export-region
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/biomes-112.world" 112 "${CMAKE_CURRENT_BINARY_DIR}/biomes-112"
+        b0a6935303eb3a2eabc7cfc02225b42c65fb4af6dcad685937945102abf4294a)
+    add_test(NAME biomes_saves COMMAND worldpainter_checks --biome-saves
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/biomes-12111.world" "${CMAKE_CURRENT_BINARY_DIR}/biomes-saves")
     add_test(NAME trees_export_1_21_11 COMMAND worldpainter_checks --export-region
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/trees-1.21.11.world" 12111 "${CMAKE_CURRENT_BINARY_DIR}/trees-1.21.11"
         378d4caa8bba0cfda66da88b83682c3c37ba65f1812633de173af6246cf55fe4)

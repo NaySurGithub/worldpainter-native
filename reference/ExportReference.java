@@ -148,6 +148,8 @@ public final class ExportReference {
             case "controlledRegion", "controlledLegacyLightsRegion" -> DefaultPlugin.JAVA_MCREGION;
             case "controlled12", "controlledLegacyLights12" -> DefaultPlugin.JAVA_ANVIL;
             case "controlled15", "controlledLegacyLights15", "controlledTerrains15" -> DefaultPlugin.JAVA_ANVIL_1_15;
+            case "controlledBiomes17" -> DefaultPlugin.JAVA_ANVIL_1_17;
+            case "controlledBiomes12" -> DefaultPlugin.JAVA_ANVIL;
             case "controlledTerrains17", "controlledLevel17", "controlledLevelHardcore17" -> DefaultPlugin.JAVA_ANVIL_1_17;
             case "controlledLevel12", "controlledLevelHardcore12", "controlledLevelLarge12", "controlledLevelAmplified12",
                  "controlledLevelFlat12", "controlledLevelCustom12" -> DefaultPlugin.JAVA_ANVIL;
@@ -1059,6 +1061,22 @@ public final class ExportReference {
             plantRandom.setAccessible(true);
             ((java.util.Random) plantRandom.get(null)).setSeed(surface.getSeed());
         }
+        if (args[0].startsWith("controlledBiomes")) {
+            // Every biome the platform's biome scheme knows, painted in 6x6 squares so 3D quarts mix at the square edges.
+            surface.setLayerSettings(Resources.INSTANCE, null);
+            world.setCreateGoodiesChest(false);
+            final var scheme = org.pepsoft.worldpainter.util.BiomeUtils.getBiomeScheme(platform);
+            final var ids = new java.util.ArrayList<Integer>();
+            for (int id = 0; id < Math.min(256, scheme.getBiomeCount()); id++) { if (scheme.isBiomePresent(id)) { ids.add(id); } }
+            for (int z = 0; z < 128; z++) {
+                for (int x = 0; x < 128; x++) {
+                    tile.setTerrain(x, z, Terrain.GRASS);
+                    tile.setHeight(x, z, 60 + (x + z) % 3);
+                    final int cell = (z / 6) * 22 + x / 6;
+                    tile.setLayerValue(org.pepsoft.worldpainter.layers.Biome.INSTANCE, x, z, cell % 7 == 6 ? 255 : ids.get(cell % ids.size()));
+                }
+            }
+        }
         if (args[0].startsWith("controlledTrees")) {
             // The built-in tree layers on land, on slopes and near water: Deciduous (with Frost on part of it), Pine with
             // its own settings, Swamp with lily pads on shallow water and Jungle with big trees, cocoa and vines.
@@ -1201,7 +1219,7 @@ public final class ExportReference {
         if (cavern || chasm || tunnels || lightCave) { skip.remove(WorldExportSettings.Step.CAVES); }
         if (lighting) { skip.remove(WorldExportSettings.Step.LIGHTING); }
         if (lightCave || args[0].startsWith("controlledPlants") || args[0].startsWith("controlledSurface") || args[0].startsWith("controlledTrees") ||
-                args[0].startsWith("controlledTerrains") || args[0].startsWith("controlledExportSettings")) {
+                args[0].startsWith("controlledTerrains") || args[0].startsWith("controlledExportSettings") || args[0].startsWith("controlledBiomes")) {
             for (final Class<?> chunkClass : java.util.List.<Class<?>>of(MC118AnvilChunk.class, org.pepsoft.minecraft.MC115AnvilChunk.class)) {
                 final var fluidRandom = chunkClass.getDeclaredField("RANDOM");
                 fluidRandom.setAccessible(true);
