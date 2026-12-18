@@ -533,6 +533,12 @@ if(BUILD_TESTING)
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/merge-wide.world" "${CMAKE_CURRENT_BINARY_DIR}/merge-two-regions-lit" default-lit c561b356fb0e3472b9983e9c0608141d9e0c3e146eb4a76dd949d69ce0a1331d)
     # The bench map retargeted to Minecraft 1.2 - 1.12 (BuildLimitsReference.java resize ... org.pepsoft.anvil): objects
     # crossing a region border are fixed up with Java1_2PostProcessor, like WPObjectFixup on that platform.
+    # The bench map retargeted to Beta (BuildLimitsReference.java resize ... 0 128 100 0 1 org.pepsoft.mcregion), merged across
+    # two McRegion regions; compares every chunk's NBT with LastUpdate zeroed against Java's merge.
+    add_test(NAME merge_two_regions_beta COMMAND worldpainter_checks --merge "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/merge-wide-edited-beta.world"
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/merge-wide-beta.world" "${CMAKE_CURRENT_BINARY_DIR}/merge-two-regions-beta" blocks b8a57f9fa77b8b4e693fe14fe7f4fec20733deb98b28fb3fb4aa81b467ac4fe8)
+    add_test(NAME merge_two_regions_beta_lit COMMAND worldpainter_checks --merge "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/merge-wide-edited-beta.world"
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/merge-wide-beta.world" "${CMAKE_CURRENT_BINARY_DIR}/merge-two-regions-beta-lit" blocks-lit 420b7e181a5ff3802914bbc149b8e2490ae13dac9831da4e6f81e13d4791ad09)
     add_test(NAME merge_two_regions_112 COMMAND worldpainter_checks --merge "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/merge-wide-edited-112.world"
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/merge-wide-112.world" "${CMAKE_CURRENT_BINARY_DIR}/merge-two-regions-112" default cd92e51e146845c6d0f10feb4006e1077483f1b0bf4b8692d4b5a456ea3cbc7c)
     add_test(NAME merge_two_regions_112_lit COMMAND worldpainter_checks --merge "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/merge-wide-edited-112.world"

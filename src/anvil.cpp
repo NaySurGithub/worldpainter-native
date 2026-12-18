@@ -476,7 +476,8 @@ Block terrainBlock(Terrain terrain) {
     static constexpr Block surfaces[]{Block::Grass, Block::Sand, Block::Stone, Block::Dirt, Block::Gravel,
         Block::SnowBlock, Block::Terracotta, Block::Deepslate, Block::Mud, Block::Sand, Block::CoarseDirt,
         Block::Stone, Block::Netherrack, Block::EndStone, Block::Sandstone};
-    return isCustomTerrain(terrain) ? Block::Stone : surfaces[int(terrain)];
+    // Custom and later built-in terrains get their blocks from topMaterial; only the original surfaces have a table entry.
+    return int(terrain) < int(std::size(surfaces)) ? surfaces[int(terrain)] : Block::Stone;
 }
 
 Block columnBlock(const Cell &cell, int ground, int y, int minimumY, bool bottomless) {
@@ -1202,6 +1203,7 @@ QByteArray legacyChunkData(int x, int z, Edition edition, qint64 now, const std:
         QByteArray skyLight(data.size(), '\0'), blockLight(data.size(), '\0');
         for (int i = 0; i < ChunkColumns; ++i) { heightBytes[i] = char(heights[i]); }
         const auto copyLight = [&](QByteArray &to, const QByteArray &from, int toIndex, int fromIndex) {
+            if (from.isEmpty()) { return; }
             const auto nibble = quint8(from[fromIndex / 2]) >> ((fromIndex & 1) * 4);
             setNibble(to, toIndex, nibble & 15);
         };
@@ -6891,7 +6893,8 @@ static void exportDimension(const World &world, const World *ceiling, const QMap
                                 return std::any_of(array.cbegin(), array.cend(), [](char value) { return value != 0; });
                             };
                             const bool numeric = settings.edition == Edition::Java112;
-                            if (hasBlocks || (light && (lit(light->block) ||
+                            // McRegion stores the whole 128 block column, so Java reads every section back with its light.
+                            if (settings.edition == Edition::McRegion || hasBlocks || (light && (lit(light->block) ||
                                 (numeric ? light->sky.count(char(0xff)) != light->sky.size() : lit(light->sky))))) {
                                 center.diskSections.push_back(center.firstSection + at);
                             }
@@ -10624,7 +10627,7 @@ MergeResult mergeAnvil(const Project &project, const QString &source, const QStr
             if (settings.includeLighting || settings.calculateLeafDistances) {
                 properties.emplace(DiskChunkAccess{&target}, materials.catalog(), minHeight, maxHeight,
                                    settings.includeLighting && settings.dimension.skyLight, settings.includeLighting && settings.dimension.blockLight,
-                                   settings.calculateLeafDistances, format == MergeFormat::Anvil112 ? 3 : 1, settings.dimension.removeFloatingLeaves);
+                                   settings.calculateLeafDistances, (format == MergeFormat::Anvil112 || format == MergeFormat::McRegion) ? 3 : 1, settings.dimension.removeFloatingLeaves);
             }
             JavaRandom fixupFrostRandom(now);
             for (const auto &[regionPoint, fixups] : batches) {
@@ -10759,7 +10762,7 @@ MergeResult mergeAnvil(const Project &project, const QString &source, const QStr
                     BlockPropertiesCalculator<MergeChunkAccess>(MergeChunkAccess{&region}, materials.catalog(), minHeight, maxHeight,
                                                                 settings.includeLighting && settings.dimension.skyLight,
                                                                 settings.includeLighting && settings.dimension.blockLight,
-                                                                settings.calculateLeafDistances, format == MergeFormat::Anvil112 ? 3 : 1,
+                                                                settings.calculateLeafDistances, (format == MergeFormat::Anvil112 || format == MergeFormat::McRegion) ? 3 : 1,
                                                                 settings.dimension.removeFloatingLeaves)
                         .runRegion(rx, rz);
                 }
