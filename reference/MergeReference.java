@@ -40,6 +40,12 @@ public class MergeReference {
     public static void main(String[] args) throws Exception {
         Configuration.setInstance(new Configuration());
         WPPluginManager.initialise(UUID.fromString("315a64a1-1458-4b13-8a01-f4d95eae057c"), WPContext.INSTANCE);
+        if (args[0].equals("inject-block-entities")) {
+            // inject-block-entities <save> <x> <y> <z>: add a chest block entity at x, y, z (not a chest) and a second
+            // sign entity on top of an existing position, to exercise MCNamedBlocksChunk.normalise.
+            injectBlockEntities(new File(args[1]), Integer.parseInt(args[2]), Integer.parseInt(args[3]), Integer.parseInt(args[4]));
+            return;
+        }
         final World2 world = load(args[1]);
         final var fluidRandom = MC118AnvilChunk.class.getDeclaredField("RANDOM");
         fluidRandom.setAccessible(true);
@@ -129,6 +135,29 @@ public class MergeReference {
                 normalizeClock(save.toPath());
             }
             default -> throw new IllegalArgumentException(args[0]);
+        }
+    }
+
+    private static void injectBlockEntities(File save, int x, int y, int z) throws Exception {
+        final var regionFile = new File(save, "region/r." + (x >> 9) + "." + (z >> 9) + ".mca");
+        try (var region = new org.pepsoft.minecraft.RegionFile(regionFile)) {
+            final int chunkX = (x >> 4) & 31, chunkZ = (z >> 4) & 31;
+            final org.jnbt.CompoundTag root;
+            try (var in = new org.jnbt.NBTInputStream(region.getChunkDataInputStream(chunkX, chunkZ))) { root = (org.jnbt.CompoundTag) in.readTag(); }
+            final var entities = new java.util.ArrayList<org.jnbt.CompoundTag>();
+            final var list = (org.jnbt.ListTag<org.jnbt.CompoundTag>) root.getTag("block_entities");
+            if (list != null) { entities.addAll(list.getValue()); }
+            for (int i = 0; i < 2; i++) {
+                final var tags = new java.util.HashMap<String, org.jnbt.Tag>();
+                tags.put("id", new org.jnbt.StringTag("id", i == 0 ? "minecraft:chest" : "minecraft:sign"));
+                tags.put("x", new org.jnbt.IntTag("x", x));
+                tags.put("y", new org.jnbt.IntTag("y", y + i * 0));
+                tags.put("z", new org.jnbt.IntTag("z", z));
+                tags.put("keepPacked", new org.jnbt.ByteTag("keepPacked", (byte) 0));
+                entities.add(new org.jnbt.CompoundTag("", tags));
+            }
+            root.setTag("block_entities", new org.jnbt.ListTag<>("block_entities", org.jnbt.CompoundTag.class, entities));
+            try (var out = new org.jnbt.NBTOutputStream(region.getChunkDataOutputStream(chunkX, chunkZ))) { out.writeTag(root); }
         }
     }
 

@@ -450,6 +450,21 @@ static QStringList propertyNames(const QByteArray &descriptors) {
     return names;
 }
 
+const QHash<QString, QSet<QString>> &tileEntityBlocks() {
+    // Material.TILE_ENTITY_MAP: the block names each tile entity id belongs to (mc-materials.csv tileEntityId).
+    static const auto map = [] {
+        QHash<QString, QSet<QString>> result;
+        const auto lines = readData("mc-materials.csv").split('\n');
+        for (qsizetype i = 1; i < lines.size(); ++i) {
+            const auto fields = csvFields(lines[i]);
+            if (fields.size() < 18 || fields[10].isEmpty()) { continue; }
+            result[QString::fromUtf8(fields[10])].insert(QString::fromUtf8(fields[0]));
+        }
+        return result;
+    }();
+    return map;
+}
+
 TerrainMaterialInfo terrainMaterialInfo(const TerrainMaterial &material) {
     static const auto materials = [] {
         QMap<QString, QList<MaterialRow>> result;

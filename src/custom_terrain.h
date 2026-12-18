@@ -1,4 +1,6 @@
 #pragma once
+#include <QHash>
+#include <QSet>
 
 #include "terrain.h"
 
@@ -39,6 +41,7 @@ struct TerrainMaterialInfo {
     bool known = false;
 };
 
+const QHash<QString, QSet<QString>> &tileEntityBlocks();
 TerrainMaterialInfo terrainMaterialInfo(const TerrainMaterial &material);
 
 } // namespace wp

@@ -537,6 +537,10 @@ if(BUILD_TESTING)
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/merge-wide-112.world" "${CMAKE_CURRENT_BINARY_DIR}/merge-two-regions-112" default cd92e51e146845c6d0f10feb4006e1077483f1b0bf4b8692d4b5a456ea3cbc7c)
     add_test(NAME merge_two_regions_112_lit COMMAND worldpainter_checks --merge "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/merge-wide-edited-112.world"
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/merge-wide-112.world" "${CMAKE_CURRENT_BINARY_DIR}/merge-two-regions-112-lit" default-lit e185591d3b0f3205cd271e81bac3ca594a660a2c6eb6ea90ca8b60aa6c2a23c3)
+    # MCNamedBlocksChunk.normalise: the existing save has a chest and a sign block entity on a stone block (injected with
+    # MergeReference.java inject-block-entities); the merge drops both, like Java.
+    add_test(NAME merge_block_entities COMMAND worldpainter_checks --merge "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/merge-edited.world"
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/merge-existing-block-entities" "${CMAKE_CURRENT_BINARY_DIR}/merge-block-entities" default 4decf610d37ada29a430a81d64cc788df8fa13b2a39e36b6d95e58ac8bbeae8d)
     add_test(NAME merge_underground COMMAND worldpainter_checks --merge "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/merge-edited.world"
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/merge-existing" "${CMAKE_CURRENT_BINARY_DIR}/merge-underground" underground 46e179233244fe8a7625460cf25627d93843f686c999d329e57b3e1851b767df)
     add_test(NAME factory_resize_maps COMMAND worldpainter_checks --edit-java-tiles

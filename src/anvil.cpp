@@ -8199,6 +8199,9 @@ struct QuartBiome {
     std::optional<QString> name;
 };
 
+class MergeChunk;
+void normaliseBlockEntities(MergeChunk &chunk, class MergeMaterials &materials);
+
 class MergeChunk {
 public:
     enum class Biomes { None, Flat, Numeric3D, Named3D };
@@ -9365,6 +9368,36 @@ private:
 };
 
 // The chunk class JavaWorldMerger's platform uses for the existing map (AnvilPlatformProvider.createChunk).
+// MCNamedBlocksChunk.normalise, run before a chunk is written: block entities whose block is not one of their tile
+// entity's blocks are removed, and so are further block entities at an occupied position. Unknown ids are kept.
+void normaliseBlockEntities(MergeChunk &chunk, MergeMaterials &materials) {
+    auto &entities = chunk.blockEntities();
+    const auto &known = tileEntityBlocks();
+    Tag::List kept;
+    for (auto &entity : entities) {
+        const auto *id = entity.fields.contains("id") ? &entity.get("id") : nullptr;
+        if (!id || !entity.fields.contains("x") || !entity.fields.contains("y") || !entity.fields.contains("z")) { kept.push_back(std::move(entity)); continue; }
+        auto name = id->text;
+        if (!name.contains(':')) { name = QStringLiteral("minecraft:") + name; }
+        const auto blocks = known.constFind(name);
+        if (blocks != known.cend()) {
+            const int x = int(entity.get("x").number), y = int(entity.get("y").number), z = int(entity.get("z").number);
+            const bool inside = y >= chunk.minHeight() && y < chunk.maxHeight();
+            const auto block = inside ? chunk.block(wrap(x, ChunkSize), y, wrap(z, ChunkSize)) : Block::Air;
+            const auto &material = materials.describe(block).block.material;
+            if (!blocks->contains(block == Block::Air ? QStringLiteral("minecraft:air") : material.id)) { continue; }
+        }
+        kept.push_back(std::move(entity));
+    }
+    std::set<std::tuple<qint64, qint64, qint64>> occupied;
+    entities.clear();
+    for (auto &entity : kept) {
+        if (entity.fields.contains("x") && entity.fields.contains("y") && entity.fields.contains("z") &&
+            !occupied.insert({entity.get("x").number, entity.get("z").number, entity.get("y").number}).second) { continue; }
+        entities.push_back(std::move(entity));
+    }
+}
+
 enum class MergeFormat { Anvil118, Anvil115, Anvil112, McRegion };
 
 std::unique_ptr<MergeChunk> makeMergeChunk(MergeFormat format, const Tag &tag, const Tag *entities, int minHeight, int maxHeight,
@@ -10304,6 +10337,7 @@ private:
     void save(QPoint point) {
         const auto found = cache_.find({point.x(), point.y()});
         if (found == cache_.end() || !found->second) { return; }
+        normaliseBlockEntities(*found->second, materials_);
         auto [tag, entities] = found->second->write(materials_);
         const auto bytes = write(tag);
         const auto writeTo = [&](const QString &path, const QByteArray &data) {
@@ -10738,6 +10772,7 @@ MergeResult mergeAnvil(const Project &project, const QString &source, const QStr
                     const int cx = rx * 32 + (xMajor ? i : j), cz = rz * 32 + (xMajor ? j : i);
                     const auto found = region.chunks.find({cx, cz});
                     if (found == region.chunks.end()) { continue; }
+                    normaliseBlockEntities(*found->second, materials);
                     auto [tag, entities] = found->second->write(materials);
                     regionFile.add(cx, cz, zip(write(tag)));
                     if (entities) {
