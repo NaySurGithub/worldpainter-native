@@ -8033,6 +8033,8 @@ constexpr int SectionVolume = 4096;
 struct Section118 {
     int level = 0;
     bool fresh = true;
+    // MC115AnvilChunk packs indices across longs for 1.15 and for sections it creates.
+    bool straddle = true;
     Tag tag = compound({});
     std::optional<Block> single = Block::Air;
     std::vector<Block> blocks;
@@ -8068,8 +8070,49 @@ std::vector<int> unpackAll(const QVector<qint64> &words, int count, int bits) {
     return result;
 }
 
+// The chunk formats JavaWorldMerger merges into: MC118AnvilChunk (named 3D biomes), MC115AnvilChunk (numeric 3D
+// biomes), MC12AnvilChunk (2D biomes) and MCRegionChunk (no biomes).
+struct QuartBiome {
+    int id = -1;
+    std::optional<QString> name;
+};
+
+class MergeChunk {
+public:
+    enum class Biomes { None, Flat, Numeric3D, Named3D };
+    virtual ~MergeChunk() = default;
+    virtual int x() const = 0;
+    virtual int z() const = 0;
+    virtual bool holds(int y) const = 0;
+    virtual int minHeight() const = 0;
+    virtual int maxHeight() const = 0;
+    virtual bool fresh() const = 0;
+    virtual Tag::List &blockEntities() = 0;
+    virtual Tag::List &entities() = 0;
+    virtual Block block(int x, int y, int z) const = 0;
+    virtual void setBlock(int x, int y, int z, Block block) = 0;
+    virtual int skyLight(int x, int y, int z) const = 0;
+    virtual void setSkyLight(int x, int y, int z, int value) = 0;
+    virtual int blockLight(int x, int y, int z) const = 0;
+    virtual void setBlockLight(int x, int y, int z, int value) = 0;
+    virtual int highestNonAir(int x, int z) const = 0;
+    virtual int highestNonAir() const = 0;
+    virtual void addFluidTick(int x, int y, int z, const MergeMaterial &material, JavaRandom &random) = 0;
+    // The region compound and, for formats that keep entities apart, the entities compound.
+    virtual std::pair<Tag, std::optional<Tag>> write(MergeMaterials &materials) = 0;
+    // What the format supports (isBiomesSupported, is3DBiomesSupported, isNamedBiomesSupported) and whether this
+    // chunk has that data (isBiomesAvailable and friends).
+    virtual Biomes biomeSupport() const = 0;
+    virtual bool biomesAvailable() const = 0;
+    virtual int flatBiome(int x, int z) const { Q_UNUSED(x) Q_UNUSED(z) return 0; }
+    virtual void setFlatBiome(int x, int z, int biome) { Q_UNUSED(x) Q_UNUSED(z) Q_UNUSED(biome) }
+    virtual QuartBiome quartBiome(int x, int y, int z) const { Q_UNUSED(x) Q_UNUSED(y) Q_UNUSED(z) return {}; }
+    virtual void setQuartBiome(int x, int y, int z, const QuartBiome &biome) { Q_UNUSED(x) Q_UNUSED(y) Q_UNUSED(z) Q_UNUSED(biome) }
+    virtual void setTerrainPopulated(bool populated) { Q_UNUSED(populated) }
+};
+
 // MC118AnvilChunk, holding a chunk read from the existing map or created by WorldPainter's chunk factory (fresh).
-class Chunk118 {
+class Chunk118 final : public MergeChunk {
 public:
     Chunk118(const Tag &root, const Tag *entities, int minHeight, int maxHeight, MergeMaterials &materials, bool fresh)
         : fresh_(fresh), maxHeight_(maxHeight), under_((-minHeight) >> 4), sections_((maxHeight >> 4) + ((-minHeight) >> 4)) {
@@ -8115,8 +8158,8 @@ public:
         lightOn_ = root.fields.contains("isLightOn") && root.get("isLightOn").number != 0;
     }
 
-    int x() const { return x_; }
-    int z() const { return z_; }
+    int x() const override { return x_; }
+    int z() const override { return z_; }
     std::optional<Section118> &checkedSection(int index) {
         if (index < 0 || index >= int(sections_.size())) {
             throw std::runtime_error(QStringLiteral("chunk %1,%2 section index %3 of %4").arg(x_).arg(z_).arg(index).arg(sections_.size()).toStdString());
@@ -8124,20 +8167,20 @@ public:
         return sections_[std::size_t(index)];
     }
     const std::optional<Section118> &checkedSection(int index) const { return const_cast<Chunk118 *>(this)->checkedSection(index); }
-    bool holds(int y) const { const int index = (y >> 4) + under_; return index >= 0 && index < int(sections_.size()); }
-    int minHeight() const { return -(under_ << 4); }
-    int maxHeight() const { return maxHeight_; }
-    bool fresh() const { return fresh_; }
-    Tag::List &blockEntities() { return blockEntities_; }
-    Tag::List &entities() { return entities_; }
+    bool holds(int y) const override { const int index = (y >> 4) + under_; return index >= 0 && index < int(sections_.size()); }
+    int minHeight() const override { return -(under_ << 4); }
+    int maxHeight() const override { return maxHeight_; }
+    bool fresh() const override { return fresh_; }
+    Tag::List &blockEntities() override { return blockEntities_; }
+    Tag::List &entities() override { return entities_; }
 
-    Block block(int x, int y, int z) const {
+    Block block(int x, int y, int z) const override {
         const auto &section = checkedSection((y >> 4) + under_);
         if (!section) { return Block::Air; }
         if (section->single) { return *section->single; }
         return section->blocks[std::size_t(x | (z << 4) | ((y & 15) << 8))];
     }
-    void setBlock(int x, int y, int z, Block block) {
+    void setBlock(int x, int y, int z, Block block) override {
         const int level = y >> 4;
         auto &section = checkedSection(level + under_);
         if (!section) {
@@ -8152,13 +8195,13 @@ public:
         }
         section->blocks[std::size_t(x | (z << 4) | ((y & 15) << 8))] = block;
     }
-    int skyLight(int x, int y, int z) const {
+    int skyLight(int x, int y, int z) const override {
         const int level = y >> 4;
         const auto &section = checkedSection(level + under_);
         if (!section || section->sky.isEmpty()) { return level > highestSky_ ? 15 : 0; }
         return nibble(section->sky, x, y, z);
     }
-    void setSkyLight(int x, int y, int z, int value) {
+    void setSkyLight(int x, int y, int z, int value) override {
         const int level = y >> 4;
         auto &section = checkedSection(level + under_);
         const int implied = level > highestSky_ ? 15 : 0;
@@ -8177,12 +8220,12 @@ public:
         }
         setNibble(section->sky, x, y, z, value);
     }
-    int blockLight(int x, int y, int z) const {
+    int blockLight(int x, int y, int z) const override {
         const auto &section = checkedSection((y >> 4) + under_);
         if (!section || section->light.isEmpty()) { return 0; }
         return nibble(section->light, x, y, z);
     }
-    void setBlockLight(int x, int y, int z, int value) {
+    void setBlockLight(int x, int y, int z, int value) override {
         const int level = y >> 4;
         auto &section = checkedSection(level + under_);
         if (!section) {
@@ -8196,6 +8239,10 @@ public:
         }
         setNibble(section->light, x, y, z, value);
     }
+    Biomes biomeSupport() const override { return Biomes::Named3D; }
+    bool biomesAvailable() const override { return true; }
+    QuartBiome quartBiome(int x, int y, int z) const override { return QuartBiome{.name = namedBiome(x, y, z)}; }
+    void setQuartBiome(int x, int y, int z, const QuartBiome &biome) override { setNamedBiome(x, y, z, biome.name); }
     std::optional<QString> namedBiome(int x, int y, int z) const {
         const auto index = (y >> 2) + under_;
         if (index < 0 || index >= int(sections_.size())) { throw ChunkSkipped("biome out of range"); }
@@ -8227,7 +8274,7 @@ public:
             section->biomes[std::size_t(x | (z << 2) | ((y & 3) << 4))] = *biome;
         }
     }
-    int highestNonAir(int x, int z) const {
+    int highestNonAir(int x, int z) const override {
         for (int index = int(sections_.size()) - 1; index >= 0; --index) {
             const auto &section = sections_[std::size_t(index)];
             if (!section) { continue; }
@@ -8241,7 +8288,7 @@ public:
         }
         return std::numeric_limits<int>::min();
     }
-    int highestNonAir() const {
+    int highestNonAir() const override {
         for (int index = int(sections_.size()) - 1; index >= 0; --index) {
             const auto &section = sections_[std::size_t(index)];
             if (!section) { continue; }
@@ -8258,7 +8305,7 @@ public:
         return std::numeric_limits<int>::min();
     }
     // MC118AnvilChunk.addFluidTick.
-    void addFluidTick(int x, int y, int z, const MergeMaterial &material, JavaRandom &random) {
+    void addFluidTick(int x, int y, int z, const MergeMaterial &material, JavaRandom &random) override {
         x = (x_ << 4) | x;
         z = (z_ << 4) | z;
         const auto &state = material.block.material;
@@ -8282,7 +8329,7 @@ public:
     }
 
     // MC118AnvilChunk.toMultipleNBT: the region compound and, when there is one, the entities compound.
-    std::pair<Tag, std::optional<Tag>> write(MergeMaterials &materials) {
+    std::pair<Tag, std::optional<Tag>> write(MergeMaterials &materials) override {
         Tag::List sections;
         for (auto &section : sections_) {
             if (section && (!section->isEmpty() || section->hasBiomes())) { sections.push_back(writeSection(*section, materials)); }
@@ -8484,13 +8531,352 @@ private:
     bool lightOn_ = false;
 };
 
+// MC115AnvilChunk (Minecraft 1.15 to 1.17): sections with a palette under "Level", numeric 3D biomes, entities in the
+// chunk. A chunk read from the existing map keeps its compound and is written back with the keys WorldPainter sets.
+class Chunk115 final : public MergeChunk {
+public:
+    Chunk115(const Tag &root, int maxHeight, MergeMaterials &materials, bool fresh)
+        : fresh_(fresh), maxHeight_(maxHeight), sections_(std::size_t(maxHeight >> 4)) {
+        level_ = root.get("Level");
+        levelKeys_ = fresh ? JavaKeys{} : JavaKeys::reread(fileOrder(level_));
+        dataVersion_ = int(root.get("DataVersion").number);
+        if (level_.fields.contains("Sections")) {
+            for (const auto &section : level_.get("Sections").children) { readSection(section, materials); }
+        }
+        if (level_.fields.contains("Biomes")) {
+            const auto &tag = level_.get("Biomes");
+            if (tag.type == Type::Ints) {
+                biomes_.assign(tag.ints.cbegin(), tag.ints.cend());
+            } else if (tag.type == Type::Bytes) {
+                for (const char value : tag.bytes) { biomes_.push_back(quint8(value)); }
+            }
+            for (auto &biome : biomes_) { if (biome < 0) { biome &= 0xff; } }
+            if (biomes_.size() == 256) { migrateFlatBiomes(); }
+        }
+        if (level_.fields.contains("Entities")) {
+            for (const auto &entity : level_.get("Entities").children) { entities_.push_back(fresh ? entity : rereadTag(entity)); }
+        }
+        if (level_.fields.contains("TileEntities")) {
+            for (const auto &entity : level_.get("TileEntities").children) { blockEntities_.push_back(fresh ? entity : rereadTag(entity)); }
+        }
+        if (level_.fields.contains("LiquidTicks")) {
+            for (const auto &tick : level_.get("LiquidTicks").children) { liquidTicks_.push_back(fresh ? tick : rereadTag(tick)); }
+        }
+        lastUpdate_ = level_.get("LastUpdate").number;
+        x_ = int(level_.get("xPos").number);
+        z_ = int(level_.get("zPos").number);
+        status_ = level_.get("Status").text;
+        lightOn_ = level_.fields.contains("isLightOn") && level_.get("isLightOn").number != 0;
+        inhabited_ = level_.get("InhabitedTime").number;
+    }
+
+    int x() const override { return x_; }
+    int z() const override { return z_; }
+    bool holds(int y) const override { return y >= 0 && y < maxHeight_; }
+    int minHeight() const override { return 0; }
+    int maxHeight() const override { return maxHeight_; }
+    bool fresh() const override { return fresh_; }
+    Tag::List &blockEntities() override { return blockEntities_; }
+    Tag::List &entities() override { return entities_; }
+
+    Block block(int x, int y, int z) const override {
+        if (y < 0 || y >= maxHeight_) { return Block::Air; }
+        const auto &section = sections_[std::size_t(y >> 4)];
+        if (!section) { return Block::Air; }
+        if (section->single) { return *section->single; }
+        return section->blocks[std::size_t(x | (z << 4) | ((y & 15) << 8))];
+    }
+    void setBlock(int x, int y, int z, Block block) override {
+        if (y < 0 || y >= maxHeight_) { return; }
+        auto &section = sections_[std::size_t(y >> 4)];
+        if (!section) {
+            if (block == Block::Air) { return; }
+            section.emplace();
+            section->level = y >> 4;
+        }
+        if (section->single) {
+            if (block == *section->single) { return; }
+            section->blocks.assign(SectionVolume, *section->single);
+            section->single.reset();
+        }
+        section->blocks[std::size_t(x | (z << 4) | ((y & 15) << 8))] = block;
+    }
+    int skyLight(int x, int y, int z) const override {
+        const int level = y >> 4;
+        if (y < 0 || y >= maxHeight_) { return level > highestSky_ ? 15 : 0; }
+        const auto &section = sections_[std::size_t(level)];
+        if (!section || section->sky.isEmpty()) { return level > highestSky_ ? 15 : 0; }
+        return nibble(section->sky, x, y, z);
+    }
+    void setSkyLight(int x, int y, int z, int value) override {
+        if (y < 0 || y >= maxHeight_) { return; }
+        const int level = y >> 4;
+        auto &section = sections_[std::size_t(level)];
+        const int implied = level > highestSky_ ? 15 : 0;
+        if (!section) {
+            if (value == implied) { return; }
+            section.emplace();
+            section->level = level;
+        }
+        if (section->sky.isEmpty()) {
+            if (value == implied) { return; }
+            section->sky = QByteArray(2048, '\0');
+            if (level > highestSky_) {
+                section->sky.fill(char(0xff));
+                highestSky_ = level;
+            }
+        }
+        setNibble(section->sky, x, y, z, value);
+    }
+    int blockLight(int x, int y, int z) const override {
+        if (y < 0 || y >= maxHeight_) { return 0; }
+        const auto &section = sections_[std::size_t(y >> 4)];
+        if (!section || section->light.isEmpty()) { return 0; }
+        return nibble(section->light, x, y, z);
+    }
+    void setBlockLight(int x, int y, int z, int value) override {
+        if (y < 0 || y >= maxHeight_) { return; }
+        const int level = y >> 4;
+        auto &section = sections_[std::size_t(level)];
+        if (!section) {
+            if (value == 0) { return; }
+            section.emplace();
+            section->level = level;
+        }
+        if (section->light.isEmpty()) {
+            if (value == 0) { return; }
+            section->light = QByteArray(2048, '\0');
+        }
+        setNibble(section->light, x, y, z, value);
+    }
+    int highestNonAir(int x, int z) const override {
+        for (int index = int(sections_.size()) - 1; index >= 0; --index) {
+            const auto &section = sections_[std::size_t(index)];
+            if (!section) { continue; }
+            for (int y = 15; y >= 0; --y) {
+                if (blockIn(*section, x | (z << 4) | (y << 8)) != Block::Air) { return (index << 4) | y; }
+            }
+        }
+        return std::numeric_limits<int>::min();
+    }
+    int highestNonAir() const override {
+        for (int index = int(sections_.size()) - 1; index >= 0; --index) {
+            const auto &section = sections_[std::size_t(index)];
+            if (!section) { continue; }
+            for (int y = 15; y >= 0; --y) {
+                for (int column = 0; column < 256; ++column) {
+                    if (blockIn(*section, column | (y << 8)) != Block::Air) { return (index << 4) | y; }
+                }
+            }
+        }
+        return std::numeric_limits<int>::min();
+    }
+    // MC115AnvilChunk.addLiquidTick.
+    void addFluidTick(int x, int y, int z, const MergeMaterial &material, JavaRandom &random) override {
+        x = (x_ << 4) | x;
+        z = (z_ << 4) | z;
+        const auto &state = material.block.material;
+        QString identity;
+        if (material.block.containsWater) { identity = QStringLiteral("minecraft:water"); }
+        else if (state.id == u"minecraft:water") { identity = QStringLiteral("minecraft:flowing_water"); }
+        else if (state.id == u"minecraft:lava") {
+            identity = state.properties.value("level", "0") == u"0" ? QStringLiteral("minecraft:lava") : QStringLiteral("minecraft:flowing_lava");
+        } else { identity = state.id; }
+        for (auto tick = liquidTicks_.begin(); tick != liquidTicks_.end(); ++tick) {
+            if (tick->get("x").number == x && tick->get("y").number == y && tick->get("z").number == z) {
+                if (tick->get("i").text == identity) { return; }
+                liquidTicks_.erase(tick);
+                break;
+            }
+        }
+        auto tick = compound({{"x", integer(x)}, {"y", integer(y)}, {"z", integer(z)}, {"i", string(identity)}, {"p", integer(0)},
+                              {"t", integer(random.nextInt(30) + 1)}});
+        tick.keyOrder = JavaKeys::copied({"x", "y", "z", "i", "p", "t"}).keys;
+        liquidTicks_.push_back(std::move(tick));
+    }
+
+    Biomes biomeSupport() const override { return Biomes::Numeric3D; }
+    bool biomesAvailable() const override { return !biomes_.empty(); }
+    QuartBiome quartBiome(int x, int y, int z) const override {
+        const int index = x + z * 4 + y * 16;
+        return QuartBiome{.id = index >= 0 && index < int(biomes_.size()) ? biomes_[std::size_t(index)] : 1};
+    }
+    void setQuartBiome(int x, int y, int z, const QuartBiome &biome) override {
+        if (biomes_.empty()) { biomes_.assign(std::size_t(16 * (maxHeight_ / 4)), 0); }
+        biomes_.at(std::size_t(x + z * 4 + y * 16)) = biome.id;
+    }
+    void setTerrainPopulated(bool populated) override {
+        if (!populated) { throw std::runtime_error("Terrain population is not supported for Minecraft 1.15 - 1.17."); }
+        status_ = QStringLiteral("full");
+    }
+
+    // MC115AnvilChunk.toNBT.
+    std::pair<Tag, std::optional<Tag>> write(MergeMaterials &materials) override {
+        Tag::List sections;
+        for (auto &section : sections_) {
+            if (section && !section->isEmpty()) { sections.push_back(writeSection(*section, materials)); }
+        }
+        const auto set = [&](const QString &name, Tag value) {
+            level_.fields[name] = std::move(value);
+            levelKeys_.put(name);
+        };
+        set("Sections", list(Type::Compound, std::move(sections)));
+        if (!biomes_.empty()) { set("Biomes", intArray(QVector<qint32>(biomes_.cbegin(), biomes_.cend()))); }
+        set("Entities", list(Type::Compound, entities_));
+        set("TileEntities", list(Type::Compound, blockEntities_));
+        set("LastUpdate", longInt(lastUpdate_));
+        set("xPos", integer(x_));
+        set("zPos", integer(z_));
+        set("Status", string(status_));
+        set("isLightOn", byte(lightOn_ ? 1 : 0));
+        set("InhabitedTime", longInt(inhabited_));
+        set("LiquidTicks", list(Type::Compound, liquidTicks_));
+        level_.keyOrder = levelKeys_.keys;
+        auto root = compound({{"Level", level_}, {"DataVersion", integer(dataVersion_)}});
+        JavaKeys rootKeys;
+        rootKeys.put("Level");
+        rootKeys.put("DataVersion");
+        root.keyOrder = rootKeys.keys;
+        return {root, std::nullopt};
+    }
+
+private:
+    static Block blockIn(const Section118 &section, int index) { return section.single ? *section.single : section.blocks[std::size_t(index)]; }
+    static int nibble(const QByteArray &array, int x, int y, int z) {
+        const int offset = x | ((z | ((y & 15) << 4)) << 4);
+        const auto value = quint8(array[offset / 2]);
+        return offset % 2 == 0 ? value & 0x0f : value >> 4;
+    }
+    static void setNibble(QByteArray &array, int x, int y, int z, int value) {
+        const int offset = x | ((z | ((y & 15) << 4)) << 4);
+        auto current = quint8(array[offset / 2]);
+        current = offset % 2 == 0 ? quint8((current & 0xf0) | (value & 0x0f)) : quint8((current & 0x0f) | ((value & 0x0f) << 4));
+        array[offset / 2] = char(current);
+    }
+
+    // MC115AnvilChunk.migrate2DBiomesTo3D: the most prevalent biome of each 4x4 column, lowest id on ties.
+    void migrateFlatBiomes() {
+        std::vector<int> result(1024);
+        for (int x = 0; x < 4; ++x) {
+            for (int z = 0; z < 4; ++z) {
+                std::array<int, 256> buckets{};
+                for (int dx = 0; dx < 4; ++dx) {
+                    for (int dz = 0; dz < 4; ++dz) { ++buckets[std::size_t(biomes_[std::size_t((x << 2) + dx + ((z << 2) + dz) * 16)] & 0xff)]; }
+                }
+                int best = 0, count = 0;
+                for (int i = 0; i < 256; ++i) {
+                    if (buckets[std::size_t(i)] > count) {
+                        best = i;
+                        count = buckets[std::size_t(i)];
+                    }
+                }
+                for (int y = 0; y < 64; ++y) { result[std::size_t((y << 4) | (z << 2) | x)] = best; }
+            }
+        }
+        biomes_ = std::move(result);
+    }
+
+    void readSection(const Tag &tag, MergeMaterials &materials) {
+        // Sections without block states are dropped, like MC115AnvilChunk's IncompleteSectionException.
+        if (!tag.fields.contains("BlockStates") || !tag.fields.contains("Palette")) { return; }
+        Section118 section;
+        section.fresh = fresh_;
+        section.tag = tag;
+        section.level = int(tag.get("Y").number);
+        section.straddle = fresh_ || dataVersion_ <= DataVersion115;
+        std::vector<Block> palette;
+        for (const auto &entry : tag.get("Palette").children) {
+            TerrainMaterial material{.id = entry.get("Name").text};
+            if (entry.fields.contains("Properties")) {
+                const auto &properties = entry.get("Properties");
+                for (const auto &name : JavaKeys::reread(fileOrder(properties)).keys) {
+                    if (properties.get(name).type != Type::String) { continue; }
+                    material.properties.insert(name, properties.get(name).text);
+                    material.propertyOrder.push_back(name);
+                }
+            }
+            const bool plainAir = material.id == u"minecraft:air" && !entry.fields.contains("Properties");
+            palette.push_back(plainAir ? Block::Air : materials.block(resolveMaterial(std::move(material))));
+        }
+        const auto &words = tag.get("BlockStates").longs;
+        section.single.reset();
+        section.blocks.resize(SectionVolume);
+        for (int i = 0; i < SectionVolume; ++i) {
+            const int index = oldPaletteIndex(words, int(palette.size()), i, !section.straddle);
+            require(index >= 0 && index < int(palette.size()), "Minecraft chunk palette index is out of range.");
+            section.blocks[std::size_t(i)] = palette[std::size_t(index)];
+        }
+        if (tag.fields.contains("SkyLight")) { section.sky = tag.get("SkyLight").bytes; }
+        if (tag.fields.contains("BlockLight")) { section.light = tag.get("BlockLight").bytes; }
+        if (section.level < 0 || section.level >= int(sections_.size())) { return; }
+        if (!section.sky.isEmpty() && section.level > highestSky_) { highestSky_ = section.level; }
+        sections_[std::size_t(section.level)] = std::move(section);
+    }
+
+    static TerrainMaterial resolveMaterial(TerrainMaterial material) {
+        material.properties.remove("");
+        auto order = material.propertyOrder;
+        auto resolved = resolveTerrainMaterial(material.id, material.properties);
+        resolved.propertyOrder = std::move(order);
+        return resolved;
+    }
+
+    // MC115AnvilChunk.Section.toNBT: PackedArrayCube.pack(AIR) with four-bit minimum indices.
+    Tag writeSection(Section118 &section, MergeMaterials &materials) {
+        auto keys = section.fresh ? JavaKeys{} : JavaKeys::reread(fileOrder(section.tag));
+        auto &tag = section.tag;
+        const auto set = [&](const QString &name, Tag value) {
+            tag.fields[name] = std::move(value);
+            keys.put(name);
+        };
+        set("Y", byte(qint8(section.level)));
+        auto &catalog = materials.catalog();
+        std::array<Block, SectionVolume> values;
+        if (section.single) { values.fill(*section.single); }
+        else { std::copy(section.blocks.cbegin(), section.blocks.cend(), values.begin()); }
+        const auto states = palette<Block, int(Block::Count)>(values, 4, Type::Compound, true,
+            [&](Block block) { return catalog.state(block, true); }, section.straddle);
+        set("Palette", states.get("palette"));
+        set("BlockStates", states.get("data"));
+        if (!section.sky.isEmpty()) { set("SkyLight", byteArray(section.sky)); }
+        if (!section.light.isEmpty()) { set("BlockLight", byteArray(section.light)); }
+        tag.keyOrder = keys.keys;
+        return tag;
+    }
+
+    bool fresh_;
+    int maxHeight_;
+    std::vector<std::optional<Section118>> sections_;
+    int highestSky_ = std::numeric_limits<int>::min();
+    Tag level_;
+    JavaKeys levelKeys_;
+    std::vector<int> biomes_;
+    Tag::List entities_, blockEntities_, liquidTicks_;
+    int x_ = 0, z_ = 0, dataVersion_ = DataVersion115;
+    qint64 lastUpdate_ = 0, inhabited_ = 0;
+    QString status_;
+    bool lightOn_ = false;
+};
+
+// The chunk class JavaWorldMerger's platform uses for the existing map (AnvilPlatformProvider.createChunk).
+enum class MergeFormat { Anvil118, Anvil115, Anvil112, McRegion };
+
+std::unique_ptr<MergeChunk> makeMergeChunk(MergeFormat format, const Tag &tag, const Tag *entities, int minHeight, int maxHeight,
+                                           MergeMaterials &materials, bool fresh) {
+    switch (format) {
+        case MergeFormat::Anvil118: return std::make_unique<Chunk118>(tag, entities, minHeight, maxHeight, materials, fresh);
+        case MergeFormat::Anvil115: return std::make_unique<Chunk115>(tag, maxHeight, materials, fresh);
+        default: throw std::runtime_error("This Minecraft chunk format cannot be merged yet.");
+    }
+}
+
 // A WorldRegion during a merge: the region's chunks (merged or new) and the new chunks of the ring around it.
 class MergeRegion : public ObjectWorld {
 public:
     MergeRegion(MergeMaterials &materials, int minHeight, int maxHeight) : materials_(materials), minHeight_(minHeight), maxHeight_(maxHeight) {}
-    std::map<std::pair<int, int>, Chunk118 *> chunks;
+    std::map<std::pair<int, int>, MergeChunk *> chunks;
 
-    Chunk118 *chunkAt(int x, int y) {
+    MergeChunk *chunkAt(int x, int y) {
         const auto found = chunks.find({floorDiv(x, ChunkSize), floorDiv(y, ChunkSize)});
         return found == chunks.end() ? nullptr : found->second;
     }
@@ -8522,7 +8908,7 @@ private:
 
 // Chunk access for BlockPropertiesCalculator over a merged region (MC118AnvilChunk in a WorldRegion).
 struct MergeChunkAccess {
-    using Chunk = Chunk118;
+    using Chunk = MergeChunk;
     MergeRegion *region;
     Chunk *loadChunk(int x, int z) {
         const auto found = region->chunks.find({x, z});
@@ -8733,8 +9119,9 @@ void javaPostProcess(MergeRegion &world, MergeMaterials &materials, QRect area, 
 // The block-level rules of JavaWorldMerger.
 class ChunkMerger {
 public:
-    ChunkMerger(const MergeOptions &options, MergeMaterials &materials, const World &world)
-        : options_(options), materials_(materials), world_(world) {
+    ChunkMerger(const MergeOptions &options, MergeMaterials &materials, const World &world, bool populateSupported = false,
+                bool platform3DBiomes = true)
+        : options_(options), materials_(materials), world_(world), populateSupported_(populateSupported), platform3DBiomes_(platform3DBiomes) {
         stone_ = materials.named("minecraft:stone");
         deepslateY_ = materials.named("minecraft:deepslate", {{"axis", "y"}});
         netherrack_ = materials.named("minecraft:netherrack");
@@ -8749,7 +9136,7 @@ public:
     }
 
     // JavaWorldMerger.processExistingChunk.
-    void processExisting(Chunk118 &chunk) {
+    void processExisting(MergeChunk &chunk) {
         const auto &o = options_;
         if (!(o.clearTrees || o.fillCaves || o.clearResources || o.clearVegetation || o.clearManMadeAboveGround || o.clearManMadeBelowGround)) { return; }
         const int minHeight = chunk.minHeight();
@@ -8802,15 +9189,25 @@ public:
     }
 
     // JavaWorldMerger.mergeChunk.
-    void merge(Chunk118 &existing, Chunk118 &fresh) {
+    void merge(MergeChunk &existing, MergeChunk &fresh) {
         const auto &o = options_;
         const int minHeight = existing.minHeight(), oldMaxY = existing.highestNonAir(), newMaxY = fresh.highestNonAir(),
                   maxHeight = existing.maxHeight();
         const int chunkX = existing.x() << 4, chunkZ = existing.z() << 4;
-        const bool mergeBiomesUnderground = o.mergeBiomesUnderground;
-        const bool copyBiomes = o.mergeBiomesAboveGround || mergeBiomesUnderground;
+        using Biomes = MergeChunk::Biomes;
+        const auto support = existing.biomeSupport();
+        const bool available = fresh.biomeSupport() == support && fresh.biomesAvailable();
+        const bool copy2DBiomes = support == Biomes::Flat && available;
+        const bool copy3DBiomes = (support == Biomes::Numeric3D || support == Biomes::Named3D) && available;
+        // Platforms without 3D biomes (whose chunks may still store them) merge the whole biome column when they merge any of it.
+        const bool mergeBiomesUnderground = o.mergeBiomesUnderground || (!platform3DBiomes_ && o.mergeBiomesAboveGround);
+        const bool copyBiomes = (o.mergeBiomesAboveGround || mergeBiomesUnderground) && copy3DBiomes;
+        if (populateSupported_ && world_.contains(QPoint(chunkX, chunkZ)) && world_.at(QPoint(chunkX, chunkZ)).populate) {
+            existing.setTerrainPopulated(false);
+        }
         for (int x = 0; x < 16; ++x) {
             for (int z = 0; z < 16; ++z) {
+                if (o.mergeBiomesAboveGround && copy2DBiomes) { existing.setFlatBiome(x, z, fresh.flatBiome(x, z)); }
                 const bool biomeCopyColumn = copyBiomes && x % 4 == 1 && z % 4 == 1;
                 const QPoint point(chunkX | x, chunkZ | z);
                 const Cell *cell = world_.contains(point) ? &world_.at(point) : nullptr;
@@ -8819,7 +9216,7 @@ public:
                         existing.setBlock(x, y, z, Block::Air);
                         existing.setBlockLight(x, y, z, 0);
                         existing.setSkyLight(x, y, z, 15);
-                        if (biomeCopyColumn) { existing.setNamedBiome(x >> 2, y >> 2, z >> 2, fresh.namedBiome(x >> 2, y >> 2, z >> 2)); }
+                        if (biomeCopyColumn) { existing.setQuartBiome(x >> 2, y >> 2, z >> 2, fresh.quartBiome(x >> 2, y >> 2, z >> 2)); }
                     }
                     continue;
                 }
@@ -8877,7 +9274,7 @@ public:
                     const int biomesNewHeight = (newHeight - depth) >> 2;
                     for (int y = minHeight >> 2; y <= biomesMaxY; ++y) {
                         if (y >= biomesNewHeight ? o.mergeBiomesAboveGround : mergeBiomesUnderground) {
-                            existing.setNamedBiome(x >> 2, y, z >> 2, fresh.namedBiome(x >> 2, y, z >> 2));
+                            existing.setQuartBiome(x >> 2, y, z >> 2, fresh.quartBiome(x >> 2, y, z >> 2));
                         }
                     }
                 }
@@ -8901,7 +9298,7 @@ private:
                (id != u"minecraft:redstone_ore" || material.block.material.properties.value("lit") == u"false");
     }
 
-    void clearBlock(Chunk118 &chunk, int x, int z, int height, const MergeMaterial &existing) {
+    void clearBlock(MergeChunk &chunk, int x, int z, int height, const MergeMaterial &existing) {
         const int minZ = chunk.minHeight(), maxZ = chunk.maxHeight() - 1;
         if (existing.block.info.watery || existing.waterlogged) {
             chunk.setBlock(x, height, z, water_);
@@ -8924,7 +9321,7 @@ private:
     }
 
     // findMostPrevalentSolidSurroundingMaterial, with its horizontal bounds check on the height and vertical coordinates.
-    Block mostPrevalentSolid(Chunk118 &chunk, int x, int y, int z) {
+    Block mostPrevalentSolid(MergeChunk &chunk, int x, int y, int z) {
         std::vector<std::pair<Block, int>> counts;
         int best = 0;
         Block result = Block::Air;
@@ -8954,7 +9351,7 @@ private:
     }
 
     // AbstractWorldExporter.moveEntityTileData.
-    void moveTileEntity(Chunk118 &to, Chunk118 &from, int x, int y, int z, int dy) {
+    void moveTileEntity(MergeChunk &to, MergeChunk &from, int x, int y, int z, int dy) {
         if (&to == &from && dy == 0) { return; }
         const int fromX = from.x() << 4, fromZ = from.z() << 4;
         const auto at = [&](const Tag &entity, int height) {
@@ -8975,7 +9372,7 @@ private:
         if (moved) { to.blockEntities().push_back(std::move(*moved)); }
     }
 
-    template <typename Move> void moveEntities(Chunk118 &chunk, int blockX, int blockZ, Move move) {
+    template <typename Move> void moveEntities(MergeChunk &chunk, int blockX, int blockZ, Move move) {
         for (auto &entity : chunk.entities()) {
             if (!entity.fields.contains("Pos")) { continue; }
             auto &position = entity.fields["Pos"].children;
@@ -8986,7 +9383,7 @@ private:
         }
     }
 
-    void mergeSurface(Chunk118 &existing, Chunk118 &fresh, int x, int y, int z, int dy, int minHeight, bool preserveCaves) {
+    void mergeSurface(MergeChunk &existing, MergeChunk &fresh, int x, int y, int z, int dy, int minHeight, bool preserveCaves) {
         const bool inRange = y - dy >= minHeight;
         const Block existingBlock = inRange ? existing.block(x, y - dy, z) : Block::Air;
         const auto *existingMaterial = inRange ? &materials_.describe(existingBlock) : nullptr;
@@ -9009,7 +9406,7 @@ private:
         if (materials_.describe(block).block.info.tileEntity) { moveTileEntity(existing, fresh, x, y, z, 0); }
     }
 
-    void mergeUnderground(Chunk118 &existing, Chunk118 &fresh, int x, int y, int z) {
+    void mergeUnderground(MergeChunk &existing, MergeChunk &fresh, int x, int y, int z) {
         static constexpr bool matrix[6][6]{{false, false, true, true, false, false}, {false, false, false, true, false, false},
                                            {false, false, false, true, false, false}, {false, false, false, false, false, false},
                                            {true, true, true, true, false, false}, {true, true, true, true, true, false}};
@@ -9025,7 +9422,7 @@ private:
         }
     }
 
-    void mergeAboveGround(Chunk118 &existing, Chunk118 &fresh, int x, int y, int z, int dy, bool frost) {
+    void mergeAboveGround(MergeChunk &existing, MergeChunk &fresh, int x, int y, int z, int dy, bool frost) {
         Block existingBlock;
         const int minHeight = existing.minHeight(), maxHeight = existing.maxHeight();
         const bool biomeColumn = x % 4 == 1 && z % 4 == 1 && (dy < -2 || dy > 1);
@@ -9036,8 +9433,8 @@ private:
                 existing.setSkyLight(x, y, z, y - dy < minHeight ? 0 : 15);
                 existing.setBlockLight(x, y, z, 0);
                 if (biomeColumn) {
-                    existing.setNamedBiome(x >> 2, y >> 2, z >> 2, y - dy < minHeight ? existing.namedBiome(x >> 2, minHeight >> 2, z >> 2)
-                                                                                     : existing.namedBiome(x >> 2, (maxHeight >> 2) - 1, z >> 2));
+                    existing.setQuartBiome(x >> 2, y >> 2, z >> 2, y - dy < minHeight ? existing.quartBiome(x >> 2, minHeight >> 2, z >> 2)
+                                                                                     : existing.quartBiome(x >> 2, (maxHeight >> 2) - 1, z >> 2));
                 }
             }
         } else {
@@ -9055,7 +9452,7 @@ private:
                 if (biomeColumn) {
                     const int shift = (dy + 2) >> 2;
                     const int quart = std::clamp((y >> 2) - shift, minHeight >> 2, (maxHeight >> 2) - 1);
-                    existing.setNamedBiome(x >> 2, y >> 2, z >> 2, existing.namedBiome(x >> 2, quart, z >> 2));
+                    existing.setQuartBiome(x >> 2, y >> 2, z >> 2, existing.quartBiome(x >> 2, quart, z >> 2));
                 }
             }
         }
@@ -9091,6 +9488,7 @@ private:
     const MergeOptions &options_;
     MergeMaterials &materials_;
     const World &world_;
+    bool populateSupported_, platform3DBiomes_;
     Block stone_, deepslateY_, netherrack_, water_, mud_, dirt_, rootedDirt_, infestedStone_, ice_, sand_, gravel_;
 };
 
@@ -9112,11 +9510,12 @@ void readRegionFile(const QString &path, std::array<std::optional<Tag>, 1024> &c
     }
 }
 
-RegionChunks readRegion(const QDir &dimension, int rx, int rz) {
+RegionChunks readRegion(const QDir &dimension, int rx, int rz, MergeFormat format = MergeFormat::Anvil118) {
     RegionChunks result;
-    const auto name = QStringLiteral("r.%1.%2.mca").arg(rx).arg(rz);
+    const auto name = QStringLiteral("r.%1.%2.%3").arg(rx).arg(rz).arg(format == MergeFormat::McRegion ? "mcr" : "mca");
     readRegionFile(dimension.filePath("region/" + name), result.region, rx, rz);
-    readRegionFile(dimension.filePath("entities/" + name), result.entities, rx, rz);
+    // Only MC118AnvilChunk reads the entities folder; older platforms leave entities in the chunk.
+    if (format == MergeFormat::Anvil118) { readRegionFile(dimension.filePath("entities/" + name), result.entities, rx, rz); }
     return result;
 }
 
@@ -9124,8 +9523,10 @@ RegionChunks readRegion(const QDir &dimension, int rx, int rz) {
 // reading MC118AnvilChunks back from disk and writing the edited ones when closed or evicted.
 class DiskMergeWorld : public ObjectWorld {
 public:
-    DiskMergeWorld(QDir dimension, MergeMaterials &materials, int minHeight, int maxHeight, quint32 timestamp)
-        : dimension_(std::move(dimension)), materials_(materials), minHeight_(minHeight), maxHeight_(maxHeight), timestamp_(timestamp) {}
+    DiskMergeWorld(QDir dimension, MergeMaterials &materials, int minHeight, int maxHeight, quint32 timestamp,
+                   MergeFormat format = MergeFormat::Anvil118)
+        : dimension_(std::move(dimension)), materials_(materials), minHeight_(minHeight), maxHeight_(maxHeight), timestamp_(timestamp),
+          format_(format) {}
     ~DiskMergeWorld() override = default;
 
     const ObjectBlock &blockAt(int x, int y, int z) override { return materials_.describe(blockOf(x, y, z)).block; }
@@ -9163,7 +9564,7 @@ public:
             chunk->addFluidTick(wrap(x, ChunkSize), z, wrap(y, ChunkSize), materials_.describe(chunk->block(wrap(x, ChunkSize), z, wrap(y, ChunkSize))), random);
         }
     }
-    Chunk118 *loadChunk(int x, int z) {
+    MergeChunk *loadChunk(int x, int z) {
         const QPoint point(x, z);
         auto found = cache_.find({x, z});
         if (found == cache_.end()) {
@@ -9183,7 +9584,7 @@ public:
         lru_.push_back(point);
         return found->second.get();
     }
-    Chunk118 *editChunk(int x, int z) {
+    MergeChunk *editChunk(int x, int z) {
         auto *chunk = loadChunk(x, z);
         if (chunk) { dirty_[QPoint(x, z)] = true; }
         return chunk;
@@ -9200,17 +9601,18 @@ private:
     static constexpr int CacheSize = 512;
 
     QString file(const QString &type, int x, int z) const {
-        return dimension_.filePath(QStringLiteral("%1/r.%2.%3.mca").arg(type).arg(floorDiv(x, RegionSize)).arg(floorDiv(z, RegionSize)));
+        return dimension_.filePath(QStringLiteral("%1/r.%2.%3.%4").arg(type).arg(floorDiv(x, RegionSize)).arg(floorDiv(z, RegionSize))
+                                   .arg(format_ == MergeFormat::McRegion ? "mcr" : "mca"));
     }
-    std::unique_ptr<Chunk118> read(int x, int z) {
+    std::unique_ptr<MergeChunk> read(int x, int z) {
         const int rx = floorDiv(x, RegionSize), rz = floorDiv(z, RegionSize);
         auto region = regions_.find({rx, rz});
-        if (region == regions_.end()) { region = regions_.emplace(std::pair(rx, rz), readRegion(dimension_, rx, rz)).first; }
+        if (region == regions_.end()) { region = regions_.emplace(std::pair(rx, rz), readRegion(dimension_, rx, rz, format_)).first; }
         const auto slot = std::size_t(wrap(z, RegionSize) * 32 + wrap(x, RegionSize));
         const auto &tag = region->second.region[slot];
         if (!tag) { return nullptr; }
         const auto &entities = region->second.entities[slot];
-        return std::make_unique<Chunk118>(*tag, entities ? &*entities : nullptr, minHeight_, maxHeight_, materials_, false);
+        return makeMergeChunk(format_, *tag, entities ? &*entities : nullptr, minHeight_, maxHeight_, materials_, false);
     }
     void save(QPoint point) {
         const auto found = cache_.find({point.x(), point.y()});
@@ -9238,7 +9640,8 @@ private:
     MergeMaterials &materials_;
     int minHeight_, maxHeight_;
     quint32 timestamp_;
-    std::map<std::pair<int, int>, std::unique_ptr<Chunk118>> cache_;
+    MergeFormat format_;
+    std::map<std::pair<int, int>, std::unique_ptr<MergeChunk>> cache_;
     std::list<QPoint> lru_;
     JavaPointMap<bool> dirty_{CacheSize};
     std::map<std::pair<int, int>, RegionChunks> regions_;
@@ -9246,7 +9649,7 @@ private:
 };
 
 struct DiskChunkAccess {
-    using Chunk = Chunk118;
+    using Chunk = MergeChunk;
     DiskMergeWorld *world;
     Chunk *loadChunk(int x, int z) { return world->loadChunk(x, z); }
     Chunk *editChunk(int x, int z) { return world->editChunk(x, z); }
@@ -9302,8 +9705,16 @@ MergeResult mergeAnvil(const Project &project, const QString &source, const QStr
             options.clearManMadeAboveGround || options.clearManMadeBelowGround), "Replacing chunks cannot be combined with other merge options.");
     const QDir origin(source);
     const auto metadata = readLevelMetadata(origin);
-    const int dataVersion = int(metadata.data.get("DataVersion").number);
-    require(dataVersion >= 2860, "Merging currently supports Minecraft Java Edition 1.18 and later saves.");
+    const bool hasDataVersion = metadata.data.fields.contains("DataVersion");
+    const int dataVersion = hasDataVersion ? int(metadata.data.get("DataVersion").number) : 0;
+    const int levelVersion = metadata.data.fields.contains("version") ? int(metadata.data.get("version").number) : 19133;
+    // AnvilPlatformProvider.createChunk picks the chunk class from the data version.
+    const MergeFormat format = levelVersion == 19132 ? MergeFormat::McRegion : !hasDataVersion || dataVersion <= 1343 ? MergeFormat::Anvil112
+        : dataVersion <= 2730 ? MergeFormat::Anvil115 : MergeFormat::Anvil118;
+    require(format == MergeFormat::Anvil118 || format == MergeFormat::Anvil115 || dataVersion >= 2225,
+            "Merging currently supports Minecraft Java Edition 1.15 and later saves.");
+    const bool modern = format == MergeFormat::Anvil118;
+    const QString extension = format == MergeFormat::McRegion ? QStringLiteral("mcr") : QStringLiteral("mca");
     const QFileInfo target(destination);
     auto parent = target.dir();
     const auto originalPath = origin.canonicalPath();
@@ -9322,7 +9733,9 @@ MergeResult mergeAnvil(const Project &project, const QString &source, const QStr
 
     ExportSettings settings = baseSettings.value_or(ExportSettings{});
     if (!baseSettings) {
-        settings.edition = editionFor(dataVersion);
+        settings.edition = format == MergeFormat::Anvil115 ? (dataVersion >= 2724 ? ExportSettings::Edition::Java117 : ExportSettings::Edition::Java115)
+                         : format == MergeFormat::Anvil112 ? ExportSettings::Edition::Java112
+                         : format == MergeFormat::McRegion ? ExportSettings::Edition::McRegion : editionFor(dataVersion);
         settings.layout = ExportSettings::Layout::WorldPainter;
         settings.subsurface = ExportSettings::Subsurface::Project;
         settings.mode = ExportSettings::Mode::Survival;
@@ -9330,13 +9743,18 @@ MergeResult mergeAnvil(const Project &project, const QString &source, const QStr
     }
     const qint64 now = settings.clockMillis.value_or(QDateTime::currentMSecsSinceEpoch());
     settings.clockMillis = now;
+    // JavaWorldMerger.performSanityChecks: the platform's biome capabilities.
+    using Edition = ExportSettings::Edition;
+    const bool platform3DBiomes = settings.edition != Edition::Java115 && settings.edition != Edition::Java112 && settings.edition != Edition::McRegion;
+    require(!options.mergeBiomesAboveGround || settings.edition != Edition::McRegion, "Minecraft Beta maps do not support biomes.");
+    require(!options.mergeBiomesUnderground || platform3DBiomes, "This Minecraft version does not support 3D biomes.");
 
     std::vector<DimensionKey> keys;
     for (const auto key : {Overworld, Nether, End}) {
         if (project.dimensions.contains(key) && (!options.dimensions || options.dimensions->contains(key.id))) { keys.push_back(key); }
     }
     // Everything WorldPainter does not regenerate is copied.
-    QStringList skipped{"level.dat", "level.dat_old", "session.lock"};
+    QStringList skipped{"level.dat", "level.dat_old", "session.lock", "maxheight.txt", "Height.txt"};
     for (const auto key : keys) {
         const auto dimension = QFileInfo(regionPath(key, metadata.separated)).path();
         const auto prefix = dimension == "." ? QString() : dimension + '/';
@@ -9410,7 +9828,7 @@ MergeResult mergeAnvil(const Project &project, const QString &source, const QStr
     const bool blockMerge = options.mergeBlocksAboveGround || options.mergeBlocksUnderground || options.clearTrees || options.clearVegetation ||
                             options.clearManMadeAboveGround || options.clearResources || options.fillCaves || options.clearManMadeBelowGround;
     MergeResult result;
-    const QRegularExpression names(R"(^r\.(-?\d+)\.(-?\d+)\.mca$)");
+    const QRegularExpression names(R"(^r\.(-?\d+)\.(-?\d+)\.mc[ar]$)");
     for (const auto key : keys) {
         // JavaWorldMerger merges the detail dimension flattened over its Master dimension, when there is one.
         const auto &detailWorld = project.dimensions.constFind(key).value();
@@ -9418,17 +9836,18 @@ MergeResult mergeAnvil(const Project &project, const QString &source, const QStr
         std::optional<World> flattened;
         if (master != project.dimensions.cend()) { flattened = flattenMasterTerrain(detailWorld, master.value()); }
         const auto &world = flattened ? *flattened : detailWorld;
-        ChunkMerger dimensionMerger(options, materials, world);
+        ChunkMerger dimensionMerger(options, materials, world, format == MergeFormat::Anvil112 || format == MergeFormat::McRegion, platform3DBiomes);
         const auto relative = regionPath(key, metadata.separated);
         const auto dimensionRelative = QFileInfo(relative).path();
         const QDir existing(origin.filePath(dimensionRelative)), raw(QDir(rawPath).filePath(dimensionRelative)),
             full(QDir(fullPath).filePath(dimensionRelative)), merged(save.filePath(dimensionRelative));
-        require(merged.mkpath("region") && merged.mkpath("entities"), "Could not create the merged region folders.");
-        const int minHeight = key == Overworld ? MinY : 0, maxHeight = key == Overworld ? MaxY + 1 : 256;
+        require(merged.mkpath("region") && (!modern || merged.mkpath("entities")), "Could not create the merged region folders.");
+        const int minHeight = key == Overworld && modern ? MinY : 0;
+        const int maxHeight = key == Overworld && modern ? MaxY + 1 : format == MergeFormat::McRegion ? 128 : 256;
 
         // Regions of the existing map, and regions with new tiles that are not entirely read-only.
         std::set<std::pair<int, int>> existingRegions, newRegions;
-        for (const auto &name : QDir(existing.filePath("region")).entryList({"r.*.mca"}, QDir::Files)) {
+        for (const auto &name : QDir(existing.filePath("region")).entryList({"r.*." + extension}, QDir::Files)) {
             const auto match = names.match(name);
             if (match.hasMatch() && QFileInfo(existing.filePath("region/" + name)).size() > 0) {
                 existingRegions.emplace(match.captured(1).toInt(), match.captured(2).toInt());
@@ -9472,7 +9891,7 @@ MergeResult mergeAnvil(const Project &project, const QString &source, const QStr
         const bool bottomless = world.surfaceSettings && world.surfaceSettings->bottomless;
         const bool fixupFluids = settings.scheduleFluids;
         const auto performFixups = [&](const std::vector<std::pair<QPoint, std::vector<ObjectPlacementFixup> *>> &batches) {
-            DiskMergeWorld target(merged, materials, minHeight, maxHeight, quint32(now / 1000));
+            DiskMergeWorld target(merged, materials, minHeight, maxHeight, quint32(now / 1000), format);
             std::optional<BlockPropertiesCalculator<DiskChunkAccess>> properties;
             if (settings.includeLighting || settings.calculateLeafDistances) {
                 properties.emplace(DiskChunkAccess{&target}, materials.catalog(), minHeight, maxHeight,
@@ -9530,7 +9949,7 @@ MergeResult mergeAnvil(const Project &project, const QString &source, const QStr
         int finished = 0;
         for (const auto &[rx, rz] : order) {
             report(progress, 50 + 49 * finished++ / int(order.size()));
-            const auto name = QStringLiteral("r.%1.%2.mca").arg(rx).arg(rz);
+            const auto name = QStringLiteral("r.%1.%2.%3").arg(rx).arg(rz).arg(extension);
             if (!newRegions.contains({rx, rz})) {
                 copyFile(existing, "region/" + name);
                 copyFile(existing, "entities/" + name);
@@ -9546,13 +9965,13 @@ MergeResult mergeAnvil(const Project &project, const QString &source, const QStr
                 continue;
             }
             // Merge: the new chunks of this region and the ring around it, and the existing chunks.
-            std::map<std::pair<int, int>, std::unique_ptr<Chunk118>> owned;
+            std::map<std::pair<int, int>, std::unique_ptr<MergeChunk>> owned;
             MergeRegion region(materials, minHeight, maxHeight);
             std::map<std::pair<int, int>, RegionChunks> rawRegions;
             const auto rawChunk = [&](int cx, int cz) -> const Tag * {
                 const int nx = floorDiv(cx, RegionSize), nz = floorDiv(cz, RegionSize);
                 auto found = rawRegions.find({nx, nz});
-                if (found == rawRegions.end()) { found = rawRegions.emplace(std::pair(nx, nz), readRegion(raw, nx, nz)).first; }
+                if (found == rawRegions.end()) { found = rawRegions.emplace(std::pair(nx, nz), readRegion(raw, nx, nz, format)).first; }
                 const auto &chunk = found->second.region[std::size_t(wrap(cz, RegionSize) * 32 + wrap(cx, RegionSize))];
                 return chunk ? &*chunk : nullptr;
             };
@@ -9566,23 +9985,23 @@ MergeResult mergeAnvil(const Project &project, const QString &source, const QStr
                     const bool inRegion = floorDiv(cx, RegionSize) == rx && floorDiv(cz, RegionSize) == rz;
                     const auto ringTag = ringTags.find({cx, cz});
                     if (const auto *tag = inRegion ? rawChunk(cx, cz) : ringTag != ringTags.end() ? &ringTag->second : nullptr) {
-                        auto chunk = std::make_unique<Chunk118>(*tag, nullptr, minHeight, maxHeight, materials, true);
+                        auto chunk = makeMergeChunk(format, *tag, nullptr, minHeight, maxHeight, materials, true);
                         region.chunks[{cx, cz}] = chunk.get();
                         owned[{cx, cz}] = std::move(chunk);
                     }
                 }
             }
-            const auto existingChunks = readRegion(existing, rx, rz);
-            std::map<std::pair<int, int>, std::unique_ptr<Chunk118>> kept;
+            const auto existingChunks = readRegion(existing, rx, rz, format);
+            std::map<std::pair<int, int>, std::unique_ptr<MergeChunk>> kept;
             for (int cx = rx * 32; cx < rx * 32 + 32; ++cx) {
                 for (int cz = rz * 32; cz < rz * 32 + 32; ++cz) {
                     const auto slot = std::size_t(wrap(cz, RegionSize) * 32 + wrap(cx, RegionSize));
-                    Chunk118 *fresh = tileAt(cx, cz) && owned.contains({cx, cz}) ? owned[{cx, cz}].get() : nullptr;
+                    MergeChunk *fresh = tileAt(cx, cz) && owned.contains({cx, cz}) ? owned[{cx, cz}].get() : nullptr;
                     if (options.replaceChunks && fresh) { continue; }
                     if (!existingChunks.region[slot]) { continue; }
                     const auto &entities = existingChunks.entities[slot];
-                    auto chunk = std::make_unique<Chunk118>(*existingChunks.region[slot], entities ? &*entities : nullptr, minHeight, maxHeight,
-                                                            materials, false);
+                    auto chunk = makeMergeChunk(format, *existingChunks.region[slot], entities ? &*entities : nullptr, minHeight, maxHeight,
+                                                materials, false);
                     if (fresh) {
                         dimensionMerger.processExisting(*chunk);
                         try {

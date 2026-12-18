@@ -1090,14 +1090,23 @@ int main(int argc, char **argv) {
                 require(level.open(QIODevice::ReadOnly), "The existing save has a level");
                 auto root = nbt::read(nbt::unzip(level.readAll(), 32 * 1024 * 1024));
                 level.close();
-                root.fields["Data"].fields["WorldGenSettings"].fields["seed"] = nbt::longInt(imported.world.seed + 1);
+                auto &data = root.fields["Data"];
+                if (data.fields.contains("WorldGenSettings")) { data.fields["WorldGenSettings"].fields["seed"] = nbt::longInt(imported.world.seed + 1); }
+                else { data.fields["RandomSeed"] = nbt::longInt(imported.world.seed + 1); }
+                // Merge with the edition of the existing save, like JavaWorldMerger with the project's platform.
+                const auto version = data.fields.contains("DataVersion") ? int(data.get("DataVersion").number) : 0;
+                using Edition = ExportSettings::Edition;
+                if (version < 2860) {
+                    settings.edition = version >= 2724 ? Edition::Java117 : version >= 2225 ? Edition::Java115
+                        : data.fields.contains("version") && data.get("version").number == 19132 ? Edition::McRegion : Edition::Java112;
+                }
                 require(level.open(QIODevice::WriteOnly | QIODevice::Truncate) && level.write(nbt::zip(nbt::write(root), true)) > 0,
                         "Could not change the existing save's seed");
             }
             mergeAnvil(imported.project(), existing, arguments[4], options, settings);
             // The digest of the region files in name order (just the file for a single region).
             QCryptographicHash hash(QCryptographicHash::Sha256);
-            const auto regionNames = QDir(QDir(arguments[4]).filePath("region")).entryList({"r.*.mca"}, QDir::Files, QDir::Name);
+            const auto regionNames = QDir(QDir(arguments[4]).filePath("region")).entryList({"r.*.mca", "r.*.mcr"}, QDir::Files, QDir::Name);
             require(!regionNames.isEmpty(), "The merge wrote its region");
             for (const auto &name : regionNames) {
                 QFile region(QDir(arguments[4]).filePath("region/" + name));
@@ -1109,7 +1118,9 @@ int main(int argc, char **argv) {
             QFile level(QDir(arguments[4]).filePath("level.dat"));
             require(level.open(QIODevice::ReadOnly), "The merge wrote its level");
             const auto levelRoot = nbt::read(nbt::unzip(level.readAll(), 32 * 1024 * 1024));
-            require(levelRoot.get("Data").get("WorldGenSettings").get("seed").number == imported.world.seed,
+            const auto &levelData = levelRoot.get("Data");
+            require((levelData.fields.contains("WorldGenSettings") ? levelData.get("WorldGenSettings").get("seed") : levelData.get("RandomSeed")).number ==
+                        imported.world.seed,
                     "Like JavaWorldMerger, the merge gives the level the project's Minecraft seed");
             std::cout << digest.constData() << '\n';
             return 0;

@@ -10,6 +10,7 @@ import java.util.UUID;
 import java.util.zip.GZIPInputStream;
 import java.util.zip.GZIPOutputStream;
 import org.pepsoft.minecraft.MC118AnvilChunk;
+import org.pepsoft.minecraft.MC115AnvilChunk;
 import org.pepsoft.worldpainter.Configuration;
 import org.pepsoft.worldpainter.Dimension;
 import org.pepsoft.worldpainter.Terrain;
@@ -43,6 +44,10 @@ public class MergeReference {
         final var fluidRandom = MC118AnvilChunk.class.getDeclaredField("RANDOM");
         fluidRandom.setAccessible(true);
         ((java.util.Random) fluidRandom.get(null)).setSeed(FIXED_TIME);
+        // MC115AnvilChunk (Minecraft 1.15 to 1.17) keeps its own liquid tick random.
+        final var fluidRandom115 = MC115AnvilChunk.class.getDeclaredField("RANDOM");
+        fluidRandom115.setAccessible(true);
+        ((java.util.Random) fluidRandom115.get(null)).setSeed(FIXED_TIME);
         final var plantRandom = org.pepsoft.worldpainter.layers.plants.Plants.class.getDeclaredField("RANDOM");
         plantRandom.setAccessible(true);
         ((java.util.Random) plantRandom.get(null)).setSeed(world.getDimension(Dimension.Anchor.NORMAL_DETAIL).getSeed());
