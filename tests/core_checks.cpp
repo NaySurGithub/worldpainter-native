@@ -1100,12 +1100,28 @@ int main(int argc, char **argv) {
             const auto imported = importMinecraftMap(arguments[2], {.readOnly = mode, .nether = dims, .end = dims});
             for (const auto &warning : imported.warnings) { std::cout << "warning: " << warning.toStdString() << '\n'; }
             writeJavaProject(imported.project, arguments[4], 1700000000000LL);
+            if (!imported.project.dimensions.value(Overworld).customBiomes.isEmpty()) {
+                // Custom biomes survive a native workspace with their names and painted columns.
+                const auto workspace = arguments[4] + ".wpnative";
+                writeWorkspace(imported.project, workspace);
+                const auto reloaded = readWorkspace(workspace).dimensions.value(Overworld);
+                const auto &original = imported.project.dimensions.value(Overworld);
+                require(reloaded.customBiomes == original.customBiomes, "The workspace keeps the custom biome names");
+                for (qsizetype i = 0; i < original.cells.size(); ++i) {
+                    require(reloaded.cells[i].biome == original.cells[i].biome &&
+                            reloaded.cells[i].biomeExplicit == original.cells[i].biomeExplicit, "The workspace keeps custom biome columns");
+                }
+            }
             QCryptographicHash hash(QCryptographicHash::Sha256);
             for (const auto key : {Overworld, Nether, End}) {
             if (key != Overworld && !dims) { continue; }
             require(imported.project.dimensions.contains(key), "The import has every requested dimension");
             const auto &world = imported.project.dimensions.value(key);
             if (key != Overworld) { hash.addData(QByteArrayView(reinterpret_cast<const char *>(&world.heightMapBase), sizeof world.heightMapBase)); }
+            // Custom biomes (Dimension.customBiomes) join the digest only when the import created some.
+            for (const auto &entry : world.customBiomes) {
+                hash.addData(QByteArray::number(entry.id) + '=' + entry.name.toUtf8() + ';');
+            }
             for (const auto &cell : world.cells) {
                 hash.addData(QByteArrayView(reinterpret_cast<const char *>(&cell.height), sizeof cell.height));
                 const std::array<qint32, 8> fields{cell.water, int(cell.terrain), int(cell.biome), cell.layers, cell.present,

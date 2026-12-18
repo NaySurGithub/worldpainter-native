@@ -685,6 +685,21 @@ private:
         root.fields["borderSettings"] = &copy;
     }
 
+    // Dimension.customBiomes: an ArrayList of CustomBiome, or null when the dimension has none.
+    const Object *customBiomes(const QVector<CustomBiomeEntry> &entries) {
+        if (entries.isEmpty()) { return nullptr; }
+        std::vector<const Object *> values;
+        for (const auto &entry : entries) {
+            auto &value = clone(type("customBiome"));
+            value.fields["name"] = &string(entry.name);
+            value.scalars["id"] = entry.id;
+            value.scalars["colour"] = qint32(entry.colour);
+            value.fields["storedPattern"] = nullptr;
+            values.push_back(&value);
+        }
+        return &list(type("overlays"), values);
+    }
+
     // World2.dataPacks: an ArrayList of java.io.File, as ExportWorldDialog stores it.
     Object &dataPacks(const QStringList &paths) {
         std::vector<const Object *> files;
@@ -1206,7 +1221,7 @@ private:
             else { waters[i] = char(water); }
             terrain[i] = char(javaTerrainId(cell->terrain));
             if (cell->biomeExplicit) {
-                biomes[i] = char(JavaBiomeIds[int(cell->biome)]);
+                biomes[i] = char(javaBiomeId(cell->biome));
                 anyBiome = true;
             }
             if (hasLayer(*cell, Layer::Void)) { voids.set(i); }
@@ -1564,7 +1579,7 @@ private:
         dimension.scalars["coverSteepTerrain"] = settings.coverSteepTerrain;
         dimension.scalars["bottomless"] = settings.bottomless;
         if (settings.undergroundBiome) {
-            dimension.fields["undergroundBiome"] = &integer(JavaBiomeIds[int(*settings.undergroundBiome)]);
+            dimension.fields["undergroundBiome"] = &integer(javaBiomeId(*settings.undergroundBiome));
         }
         dimension.fields["subsurfaceMaterial"] = &constant("terrain", javaTerrainName(settings.subsurface.value_or(Terrain::Stone)));
         dimension.fields["topLayerAnchor"] = &constant("layerAnchors", settings.topLayersFollowTerrain ? "TERRAIN" : "BEDROCK");
@@ -1619,6 +1634,7 @@ private:
         dimension.fields["roofType"] = wall(world.edges.roof);
         dimension.scalars["overlayEnabled"] = world.showOverlays;
         dimension.scalars["populate"] = world.populate;
+        dimension.fields["customBiomes"] = customBiomes(world.customBiomes);
         std::vector<const Object *> overlays;
         for (const auto &overlay : world.overlays) {
             auto &entry = clone(type("overlay"));
@@ -2082,6 +2098,11 @@ public:
 
     void setPopulate(Object &dimension, bool populate) { edit(dimension).scalars["populate"] = populate; }
 
+    void setCustomBiomes(Object &dimension, const QVector<CustomBiomeEntry> &entries) {
+        const auto *value = builder_.customBiomes(entries);
+        edit(dimension).fields["customBiomes"] = value ? transplant(value) : nullptr;
+    }
+
     void setExportSettings(Object &dimension, const std::optional<DimensionExportSettings> &settings) {
         edit(dimension).fields["exportSettings"] = settings ? transplant(&builder_.javaExportSettings(*settings)) : nullptr;
     }
@@ -2474,6 +2495,7 @@ void patchJavaProject(java::Stream &graph, const java::Object &root, std::vector
         auto &dimension = *const_cast<java::Object *>(edit.dimension);
         if (edit.settings) { editor.setExportSettings(dimension, *edit.settings); }
         if (edit.populate) { editor.setPopulate(dimension, *edit.populate); }
+        if (edit.customBiomes) { editor.setCustomBiomes(dimension, *edit.customBiomes); }
     }
     if (dataPacks) { editor.setDataPacks(root, *dataPacks); }
     for (const auto &layer : customLayers) { editor.updateCustomLayer(layer); }

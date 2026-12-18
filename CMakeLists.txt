@@ -241,6 +241,18 @@ if(BUILD_TESTING)
     add_test(NAME import_nether_end_1_12 COMMAND worldpainter_checks --import-map
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/nether-end-save-112" NONE+dims "${CMAKE_CURRENT_BINARY_DIR}/nether-end-import.world"
         cdb75ad451b3b288f3f3fa63b2d81abf1b4da98645eca7c8faeb652d6e1a0c56)
+    add_test(NAME custom_biomes_export_1_21_11 COMMAND worldpainter_checks --export-region
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/custom-biomes-12111.world" 12111 "${CMAKE_CURRENT_BINARY_DIR}/custom-biomes-12111"
+        d6d93438b5b3d9a2460eb44bcee597883ab6d22e223738965e5a772800e692bf)
+    add_test(NAME custom_biomes_export_1_12 COMMAND worldpainter_checks --export-region
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/custom-biomes-112.world" 112 "${CMAKE_CURRENT_BINARY_DIR}/custom-biomes-112"
+        e24af0c1f4c8302c98c3f5b3433d02716e44c30542684609b43d6caf05befbe4)
+    add_test(NAME custom_biomes_import_1_21_11 COMMAND worldpainter_checks --import-map
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/custom-biomes-save-12111" NONE "${CMAKE_CURRENT_BINARY_DIR}/custom-biomes-import-12111.world"
+        2e997fef649940d8971a1f3401216828bd566627f8c1f8a8013713302f2c22f4)
+    add_test(NAME custom_biomes_import_1_12 COMMAND worldpainter_checks --import-map
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/custom-biomes-save-112" NONE "${CMAKE_CURRENT_BINARY_DIR}/custom-biomes-import-112.world"
+        befa5709db399957395493aed97565b67c2102cd8afb7df6559d844ded235185)
     add_test(NAME biomes_saves COMMAND worldpainter_checks --biome-saves
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/biomes-12111.world" "${CMAKE_CURRENT_BINARY_DIR}/biomes-saves")
     add_test(NAME trees_export_1_21_11 COMMAND worldpainter_checks --export-region

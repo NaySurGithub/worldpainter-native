@@ -677,6 +677,7 @@ public final class ProjectReference {
         types.put("directions", Direction.values());
         types.put("overlay", new Overlay(new File("reference.png")));
         types.put("overlays", new ArrayList<>());
+        types.put("customBiome", new org.pepsoft.worldpainter.biomeschemes.CustomBiome("schema:biome", 200));
         types.put("materials", new Material[]{Material.DIRT, Material.GRAVEL, Material.GOLD_ORE, Material.IRON_ORE, Material.COAL,
             Material.LAPIS_LAZULI_ORE, Material.DIAMOND_ORE, Material.REDSTONE_ORE, Material.STATIONARY_WATER, Material.STATIONARY_LAVA,
             Material.EMERALD_ORE, Material.get("minecraft:copper_ore"), Material.get("minecraft:nether_quartz_ore"),
@@ -1002,6 +1003,12 @@ public final class ProjectReference {
                 final var b = load(args[2]).getDimension(anchor);
                 int differences = 0;
                 if (a.getTileCount() != b.getTileCount()) { System.out.println("tile count " + a.getTileCount() + "/" + b.getTileCount()); differences++; }
+                final java.util.function.Function<Dimension, String> customBiomes = dimension -> dimension.getCustomBiomes() == null ? "[]"
+                        : dimension.getCustomBiomes().stream().map(biome -> biome.getId() + "=" + biome.getName()).toList().toString();
+                if (!customBiomes.apply(a).equals(customBiomes.apply(b))) {
+                    System.out.println("custom biomes " + customBiomes.apply(a) + "/" + customBiomes.apply(b));
+                    differences++;
+                }
                 for (final var tile : a.getTiles()) {
                     final var other = b.getTile(tile.getX(), tile.getY());
                     if (other == null) { System.out.println("missing tile " + tile.getX() + "," + tile.getY()); differences++; continue; }

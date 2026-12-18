@@ -57,7 +57,10 @@ enum class Biome : quint8 {
     Plains, Forest, Desert, Ocean, SnowyPlains, Taiga, Badlands, Jungle, Swamp, NetherWastes, TheEnd,
     River, FrozenOcean, FrozenRiver, DeepOcean, SnowyTaiga, TheVoid, DripstoneCaves, LushCaves, Beach, MushroomFields,
     // Every other WorldPainter biome follows, in Java id order (see BiomeTable); format 30 and earlier stored only the 21 above.
-    LegacyCount = 21, Count = 91
+    LegacyCount = 21, Count = 91,
+    // Values from Count up to 254 are custom biomes: the Java ids no WorldPainter biome uses (CustomBiomeIds), such as a
+    // modded biome from an imported map. None marks "no biome" in per-quart tables.
+    None = 255
 };
 struct BiomeInfo {
     quint8 javaId;
@@ -69,7 +72,42 @@ inline constexpr BiomeInfo BiomeTable[]{
 #include "data/biomes.inc"
 };
 static_assert(std::size(BiomeTable) == std::size_t(Biome::Count));
-inline const BiomeInfo &biomeInfo(Biome biome) { return BiomeTable[int(biome)]; }
+// Every Java biome id from 0 to 254 has a native value: the WorldPainter biomes, then the custom ids.
+inline constexpr int BiomeSlots = 255;
+inline constexpr auto CustomBiomeIds = [] {
+    std::array<quint8, BiomeSlots - int(Biome::Count)> ids{};
+    std::size_t next = 0;
+    for (int id = 0; id < BiomeSlots; ++id) {
+        bool known = false;
+        for (const auto &info : BiomeTable) { known = known || info.javaId == id; }
+        if (!known) { ids[next++] = quint8(id); }
+    }
+    return ids;
+}();
+constexpr bool isCustomBiome(Biome biome) { return int(biome) >= int(Biome::Count) && int(biome) < BiomeSlots; }
+constexpr int javaBiomeId(Biome biome) {
+    return isCustomBiome(biome) ? CustomBiomeIds[int(biome) - int(Biome::Count)] : BiomeTable[int(biome)].javaId;
+}
+constexpr std::optional<Biome> biomeForJavaId(int id) {
+    if (id < 0 || id >= BiomeSlots) { return std::nullopt; }
+    for (int i = 0; i < int(Biome::Count); ++i) { if (BiomeTable[i].javaId == id) { return Biome(i); } }
+    for (int i = 0; i < int(CustomBiomeIds.size()); ++i) { if (CustomBiomeIds[i] == id) { return Biome(int(Biome::Count) + i); } }
+    return std::nullopt;
+}
+// A custom biome has no modern id, a "Biome <id>" label and CustomBiome.pickColour's colour.
+const BiomeInfo &biomeInfo(Biome biome);
+// CustomBiome.pickColour.
+constexpr quint32 customBiomeColour(int id) {
+    const auto pick = [id](int high, int low) { return (id & high) ? ((id & low) ? 255 : 192) : ((id & low) ? 128 : 0); };
+    return quint32(pick(0x02, 0x01) << 16 | pick(0x08, 0x04) << 8 | pick(0x20, 0x10));
+}
+// Dimension.customBiomes: a name (the namespaced id Minecraft writes) and a colour for a custom biome id.
+struct CustomBiomeEntry {
+    int id = 0;
+    QString name;
+    quint32 colour = 0;
+    bool operator==(const CustomBiomeEntry &) const = default;
+};
 // Trees is the bit of an old native layer that projects before format 28 stored; it now loads as Deciduous.
 enum class Layer : quint32 {
     Trees = 1, Snow = 2, Frost = 4, Sand = 8, Void = 16, Lava = 32, Resources = 64, Caverns = 128, Chasms = 256, Caves = 512,
@@ -683,6 +721,9 @@ struct World {
     void setObjectIntensity(CustomObjectLayer &layer, QPoint point, quint8 value) const;
     // Dimension.isPopulate: every chunk of the dimension, including border chunks, is left for Minecraft to populate.
     bool populate = false;
+    // Dimension.customBiomes, in the stored order; empty when the dimension has none.
+    QVector<CustomBiomeEntry> customBiomes;
+    QString customBiomeName(Biome biome) const;
 };
 
 struct DimensionKey {

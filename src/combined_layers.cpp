@@ -48,12 +48,12 @@ void eachColumn(Action apply) {
 
 void paintBiome(Cell &cell, int id, bool editing) {
     if (id == 255) { cell.biomeExplicit = false; return; }
-    const auto known = std::find(std::begin(JavaBiomeIds), std::end(JavaBiomeIds), id);
-    if (known == std::end(JavaBiomeIds)) {
+    const auto known = biomeForJavaId(id);
+    if (!known) {
         if (editing) { throw std::runtime_error(QStringLiteral("This Combined Layer writes unsupported biome %1.").arg(id).toStdString()); }
         return;
     }
-    cell.biome = Biome(known - std::begin(JavaBiomeIds));
+    cell.biome = *known;
     cell.biomeExplicit = true;
 }
 

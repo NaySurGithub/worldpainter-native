@@ -151,7 +151,7 @@ public final class ExportReference {
             case "controlledBiomes17" -> DefaultPlugin.JAVA_ANVIL_1_17;
             case "controlledPopulate12", "controlledNetherEnd12" -> DefaultPlugin.JAVA_ANVIL;
             case "controlledPopulateRegion" -> DefaultPlugin.JAVA_MCREGION;
-            case "controlledBiomes12" -> DefaultPlugin.JAVA_ANVIL;
+            case "controlledBiomes12", "controlledCustomBiomes12" -> DefaultPlugin.JAVA_ANVIL;
             case "controlledTerrains17", "controlledLevel17", "controlledLevelHardcore17" -> DefaultPlugin.JAVA_ANVIL_1_17;
             case "controlledLevel12", "controlledLevelHardcore12", "controlledLevelLarge12", "controlledLevelAmplified12",
                  "controlledLevelFlat12", "controlledLevelCustom12" -> DefaultPlugin.JAVA_ANVIL;
@@ -1115,6 +1115,22 @@ public final class ExportReference {
                 }
             }
         }
+        if (args[0].startsWith("controlledCustomBiomes")) {
+            // Two custom biomes (Dimension.customBiomes) between WorldPainter biomes: named palettes write their names,
+            // numbered formats their ids.
+            surface.setLayerSettings(Resources.INSTANCE, null);
+            world.setCreateGoodiesChest(false);
+            surface.setCustomBiomes(java.util.List.of(new org.pepsoft.worldpainter.biomeschemes.CustomBiome("modded:glow_marsh", 200),
+                    new org.pepsoft.worldpainter.biomeschemes.CustomBiome("other:dunes", 201)));
+            final int[] ids = {200, 1, 201, 255, 200, 6};
+            for (int z = 0; z < 128; z++) {
+                for (int x = 0; x < 128; x++) {
+                    tile.setTerrain(x, z, Terrain.GRASS);
+                    tile.setHeight(x, z, 60 + (x + z) % 3);
+                    tile.setLayerValue(org.pepsoft.worldpainter.layers.Biome.INSTANCE, x, z, ids[((z / 7) * 5 + x / 9) % ids.length]);
+                }
+            }
+        }
         if (args[0].startsWith("controlledTrees")) {
             // The built-in tree layers on land, on slopes and near water: Deciduous (with Frost on part of it), Pine with
             // its own settings, Swamp with lily pads on shallow water and Jungle with big trees, cocoa and vines.
@@ -1257,7 +1273,8 @@ public final class ExportReference {
         if (cavern || chasm || tunnels || lightCave) { skip.remove(WorldExportSettings.Step.CAVES); }
         if (lighting) { skip.remove(WorldExportSettings.Step.LIGHTING); }
         if (lightCave || args[0].startsWith("controlledPlants") || args[0].startsWith("controlledSurface") || args[0].startsWith("controlledTrees") ||
-                args[0].startsWith("controlledTerrains") || args[0].startsWith("controlledExportSettings") || args[0].startsWith("controlledBiomes")) {
+                args[0].startsWith("controlledTerrains") || args[0].startsWith("controlledExportSettings") || args[0].startsWith("controlledBiomes") ||
+                args[0].startsWith("controlledCustomBiomes")) {
             for (final Class<?> chunkClass : java.util.List.<Class<?>>of(MC118AnvilChunk.class, org.pepsoft.minecraft.MC115AnvilChunk.class)) {
                 final var fluidRandom = chunkClass.getDeclaredField("RANDOM");
                 fluidRandom.setAccessible(true);

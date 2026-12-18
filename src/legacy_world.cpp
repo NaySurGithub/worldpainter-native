@@ -77,9 +77,8 @@ Terrain convertTerrain(int ordinal, bool &converted) {
 
 Biome convertBiome(int value, bool &converted) {
     if (value == 255) { return Biome::Plains; }
-    const auto known = std::find(std::begin(JavaBiomeIds), std::end(JavaBiomeIds), value);
-    if (known != std::end(JavaBiomeIds)) { return Biome(known - std::begin(JavaBiomeIds)); }
-    // Custom biomes (Dimension.customBiomes) have no native counterpart.
+    // Every id below 255 has a native value; the ones WorldPainter does not know are custom biomes (Dimension.customBiomes).
+    if (const auto known = biomeForJavaId(value)) { return *known; }
     converted = true;
     return Biome::Plains;
 }
@@ -954,6 +953,14 @@ static LegacyImport decode(const Surface &surface) {
     world.edges.roof = boundary("roofType");
     world.showOverlays = surface.dimension->number("overlayEnabled", 1);
     world.populate = surface.dimension->number("populate");
+    if (const auto *custom = surface.dimension->get("customBiomes")) {
+        for (const auto *entry : custom->children) {
+            if (!entry || !entry->is("org.pepsoft.worldpainter.biomeschemes.CustomBiome")) { continue; }
+            const auto *biomeName = entry->get("name");
+            world.customBiomes.push_back({int(entry->number("id")), biomeName ? biomeName->text : QString{},
+                                          quint32(entry->number("colour")) & 0xffffffu});
+        }
+    }
     if (const auto *overlays = surface.dimension->get("overlays")) {
         for (const auto *entry : overlays->children) {
             if (!entry || !entry->is("org.pepsoft.worldpainter.Overlay")) { continue; }
@@ -1506,7 +1513,7 @@ void writeLegacyCopy(QByteArrayView source, const Project &project, const QStrin
     std::vector<std::tuple<DimensionKey, const SurfaceSettings *, bool>> layerEdits;
     std::vector<std::pair<DimensionKey, const std::optional<AnnotationSettings> *>> annotationEdits;
     std::vector<std::pair<DimensionKey, const std::array<std::optional<TreeLayerSettings>, 4> *>> treeEdits;
-    std::vector<std::tuple<DimensionKey, const std::optional<DimensionExportSettings> *, std::optional<bool>>> exportSettingsEdits;
+    std::vector<std::tuple<DimensionKey, const std::optional<DimensionExportSettings> *, std::optional<bool>, const QVector<CustomBiomeEntry> *>> exportSettingsEdits;
     std::vector<std::tuple<DimensionKey, Layer, const CaveLayerSettings *, std::array<bool, 2>>> caveEdits;
     std::vector<std::tuple<DimensionKey, const World *, QString, JavaLayerDefinition>> customLayerEdits;
     std::vector<std::tuple<DimensionKey, const World *, QMap<QString, std::optional<CombinedLayer>>>> combinedLayerEdits;
@@ -1561,9 +1568,10 @@ void writeLegacyCopy(QByteArrayView source, const Project &project, const QStrin
             treeEdits.emplace_back(key, &world.treeSettings);
             altered = true;
         }
-        if (world.exportSettings != initial.exportSettings || world.populate != initial.populate) {
+        if (world.exportSettings != initial.exportSettings || world.populate != initial.populate || world.customBiomes != initial.customBiomes) {
             exportSettingsEdits.emplace_back(key, world.exportSettings != initial.exportSettings ? &world.exportSettings : nullptr,
-                                             world.populate != initial.populate ? std::optional(world.populate) : std::nullopt);
+                                             world.populate != initial.populate ? std::optional(world.populate) : std::nullopt,
+                                             world.customBiomes != initial.customBiomes ? &world.customBiomes : nullptr);
             altered = true;
         }
         auto unchangedSettings = world.surfaceSettings;
@@ -1867,7 +1875,7 @@ void writeLegacyCopy(QByteArrayView source, const Project &project, const QStrin
                                 : storedBiome || edited.biomeExplicit) {
                     *writableLayer("Biome", masks.biomes, i, 1, TileArea, false) =
                         char(edited.biomeExplicit || (old.present && edited.biome != Biome::Plains) ?
-                             JavaBiomeIds[int(edited.biome)] : 255);
+                             javaBiomeId(edited.biome) : 255);
                 }
                 const auto patchNibble = [&](const QString &name, quint8 before, quint8 after, QByteArrayView mask) {
                     if (before == after) { return; }
@@ -1943,7 +1951,7 @@ void writeLegacyCopy(QByteArrayView source, const Project &project, const QStrin
         std::vector<JavaTreeSettingsEdit> trees;
         for (const auto &[key, settings] : treeEdits) { trees.push_back({structuralDimensions.value(key), settings}); }
         std::vector<JavaExportSettingsEdit> exportSettings;
-        for (const auto &[key, settings, populate] : exportSettingsEdits) { exportSettings.push_back({structuralDimensions.value(key), settings, populate}); }
+        for (const auto &[key, settings, populate, biomes] : exportSettingsEdits) { exportSettings.push_back({structuralDimensions.value(key), settings, populate, biomes}); }
         std::vector<JavaCavePatchEdit> cavePatches;
         for (const auto &[key, layer, settings, changes] : caveEdits) {
             cavePatches.push_back({structuralDimensions.value(key), layer, settings, changes});
