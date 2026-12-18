@@ -547,6 +547,11 @@ if(BUILD_TESTING)
     # MergeReference.java inject-block-entities); the merge drops both, like Java.
     add_test(NAME merge_block_entities COMMAND worldpainter_checks --merge "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/merge-edited.world"
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/merge-existing-block-entities" "${CMAKE_CURRENT_BINARY_DIR}/merge-block-entities" default 4decf610d37ada29a430a81d64cc788df8fa13b2a39e36b6d95e58ac8bbeae8d)
+    # A Beta save with a Trap (dispenser) tile entity on stone and an unknown Foo at the same position
+    # (MergeReference.java inject-block-entities ... Trap Foo): like MCNumberedBlocksChunk.normalise, the merge drops the
+    # Trap by its legacy block IDs and keeps the unknown id.
+    add_test(NAME merge_beta_block_entities COMMAND worldpainter_checks --merge "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/merge-beta-edited.world"
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/merge-existing-beta-block-entities" "${CMAKE_CURRENT_BINARY_DIR}/merge-beta-block-entities" blocks 39dae441bf2c120f4182b65b2a8321e2cec985a2a43e8cbce1875396bec3b810)
     add_test(NAME merge_underground COMMAND worldpainter_checks --merge "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/merge-edited.world"
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/merge-existing" "${CMAKE_CURRENT_BINARY_DIR}/merge-underground" underground 46e179233244fe8a7625460cf25627d93843f686c999d329e57b3e1851b767df)
     add_test(NAME factory_resize_maps COMMAND worldpainter_checks --edit-java-tiles

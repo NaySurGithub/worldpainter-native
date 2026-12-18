@@ -8235,6 +8235,8 @@ public:
     // What the format supports (isBiomesSupported, is3DBiomesSupported, isNamedBiomesSupported) and whether this
     // chunk has that data (isBiomesAvailable and friends).
     virtual Biomes biomeSupport() const = 0;
+    // MCNumberedBlocksChunk (1.2 - 1.12 and Beta) rather than MCNamedBlocksChunk.
+    virtual bool numberedBlocks() const { return false; }
     virtual bool biomesAvailable() const = 0;
     virtual int flatBiome(int x, int z) const { Q_UNUSED(x) Q_UNUSED(z) return 0; }
     virtual void setFlatBiome(int x, int z, int biome) { Q_UNUSED(x) Q_UNUSED(z) Q_UNUSED(biome) }
@@ -9140,6 +9142,7 @@ public:
     void addFluidTick(int, int, int, const MergeMaterial &, JavaRandom &) override {}
 
     Biomes biomeSupport() const override { return Biomes::Flat; }
+    bool numberedBlocks() const override { return true; }
     bool biomesAvailable() const override { return hasBiomes_; }
     int flatBiome(int x, int z) const override { return quint8(biomes_[x + z * 16]); }
     void setFlatBiome(int x, int z, int biome) override {
@@ -9323,6 +9326,7 @@ public:
     }
     void addFluidTick(int, int, int, const MergeMaterial &, JavaRandom &) override {}
     Biomes biomeSupport() const override { return Biomes::None; }
+    bool numberedBlocks() const override { return true; }
     bool biomesAvailable() const override { return false; }
     void setTerrainPopulated(bool populated) override { terrainPopulated_ = populated; }
     int height(int x, int z) const override { return quint8(heightMap_[x + z * 16]); }
@@ -9377,13 +9381,47 @@ private:
 // The chunk class JavaWorldMerger's platform uses for the existing map (AnvilPlatformProvider.createChunk).
 // MCNamedBlocksChunk.normalise, run before a chunk is written: block entities whose block is not one of their tile
 // entity's blocks are removed, and so are further block entities at an occupied position. Unknown ids are kept.
+// MCNumberedBlocksChunk.LEGACY_TILE_ENTITY_MAP: the block IDs each tile entity id (in either naming) belongs to.
+const QHash<QString, std::vector<int>> &legacyTileEntityBlocks() {
+    static const QHash<QString, std::vector<int>> map{
+        {"Airportal", {119}}, {"Banner", {176, 177}}, {"Beacon", {138}}, {"Cauldron", {117}}, {"Chest", {54, 146}},
+        {"Comparator", {149, 150}}, {"Control", {137, 210, 211}}, {"DLDetector", {151, 178}}, {"Dropper", {158}},
+        {"EnchantTable", {116}}, {"EnderChest", {130}}, {"FlowerPot", {140}}, {"Furnace", {61, 62}}, {"Hopper", {154}},
+        {"MobSpawner", {52}}, {"Music", {25}}, {"Piston", {34}}, {"RecordPlayer", {84}}, {"Sign", {63, 68}}, {"Skull", {144}},
+        {"Structure", {255}}, {"Trap", {23}},
+        {"minecraft:banner", {176, 177}}, {"minecraft:beacon", {138}}, {"minecraft:brewing_stand", {117}},
+        {"minecraft:chest", {54, 146}}, {"minecraft:command_block", {137, 210, 211}}, {"minecraft:comparator", {149, 150}},
+        {"minecraft:daylight_detector", {151, 178}}, {"minecraft:dispenser", {23}}, {"minecraft:dropper", {158}},
+        {"minecraft:enchanting_table", {116}}, {"minecraft:end_portal", {119}}, {"minecraft:ender_chest", {130}},
+        {"minecraft:flower_pot", {140}}, {"minecraft:furnace", {61, 62}}, {"minecraft:hopper", {154}},
+        {"minecraft:jukebox", {84}}, {"minecraft:mob_spawner", {52}}, {"minecraft:noteblock", {25}}, {"minecraft:piston", {34}},
+        {"minecraft:shulker_box", {219, 220, 221, 222, 223, 224, 225, 226, 227, 228, 229, 230, 231, 232, 233, 234}},
+        {"minecraft:sign", {63, 68}}, {"minecraft:skull", {144}}, {"minecraft:structure_block", {255}},
+        {"shulker_box", {219, 220, 221, 222, 223, 224, 225, 226, 227, 228, 229, 230, 231, 232, 233, 234}}};
+    return map;
+}
+
 void normaliseBlockEntities(MergeChunk &chunk, MergeMaterials &materials) {
     auto &entities = chunk.blockEntities();
     const auto &known = tileEntityBlocks();
+    const bool numbered = chunk.numberedBlocks();
     Tag::List kept;
     for (auto &entity : entities) {
         const auto *id = entity.fields.contains("id") ? &entity.get("id") : nullptr;
         if (!id || !entity.fields.contains("x") || !entity.fields.contains("y") || !entity.fields.contains("z")) { kept.push_back(std::move(entity)); continue; }
+        if (numbered) {
+            // MCNumberedBlocksChunk.normalise compares the raw block ID with the ids the tile entity id belongs to.
+            const auto ids = legacyTileEntityBlocks().constFind(id->text);
+            if (ids != legacyTileEntityBlocks().cend()) {
+                const int x = int(entity.get("x").number), y = int(entity.get("y").number), z = int(entity.get("z").number);
+                const bool inside = y >= chunk.minHeight() && y < chunk.maxHeight();
+                const auto block = inside ? chunk.block(wrap(x, ChunkSize), y, wrap(z, ChunkSize)) : Block::Air;
+                const int type = block == Block::Air ? 0 : materials.describe(block).block.material.blockType;
+                if (std::find(ids->cbegin(), ids->cend(), type) == ids->cend()) { continue; }
+            }
+            kept.push_back(std::move(entity));
+            continue;
+        }
         auto name = id->text;
         if (!name.contains(':')) { name = QStringLiteral("minecraft:") + name; }
         const auto blocks = known.constFind(name);

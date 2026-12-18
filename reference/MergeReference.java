@@ -31,6 +31,7 @@ import org.pepsoft.worldpainter.plugins.WPPluginManager;
 // Exports and merges skip caves, lighting, leaf distances and resources, and pin the clock, like the other harnesses.
 public class MergeReference {
     private static final long FIXED_TIME = 1700000000000L;
+    private static String[] legacyIds = {"Chest", "Sign"};
     private static final Set<WorldExportSettings.Step> SKIPPED = Set.of(WorldExportSettings.Step.CAVES,
             WorldExportSettings.Step.LIGHTING, WorldExportSettings.Step.LEAVES, WorldExportSettings.Step.RESOURCES);
     // Variants ending in "-lit" keep lighting and leaf distances.
@@ -43,6 +44,8 @@ public class MergeReference {
         if (args[0].equals("inject-block-entities")) {
             // inject-block-entities <save> <x> <y> <z>: add a chest block entity at x, y, z (not a chest) and a second
             // sign entity on top of an existing position, to exercise MCNamedBlocksChunk.normalise.
+            // Optional fifth and sixth arguments name the two ids for a Beta save (default Chest and Sign).
+            legacyIds = args.length > 6 ? new String[]{args[5], args[6]} : new String[]{"Chest", "Sign"};
             injectBlockEntities(new File(args[1]), Integer.parseInt(args[2]), Integer.parseInt(args[3]), Integer.parseInt(args[4]));
             return;
         }
@@ -139,6 +142,11 @@ public class MergeReference {
     }
 
     private static void injectBlockEntities(File save, int x, int y, int z) throws Exception {
+        final var beta = new File(save, "region/r." + (x >> 9) + "." + (z >> 9) + ".mcr");
+        if (beta.isFile()) {
+            injectLegacyBlockEntities(beta, x, y, z);
+            return;
+        }
         final var regionFile = new File(save, "region/r." + (x >> 9) + "." + (z >> 9) + ".mca");
         try (var region = new org.pepsoft.minecraft.RegionFile(regionFile)) {
             final int chunkX = (x >> 4) & 31, chunkZ = (z >> 4) & 31;
@@ -157,6 +165,29 @@ public class MergeReference {
                 entities.add(new org.jnbt.CompoundTag("", tags));
             }
             root.setTag("block_entities", new org.jnbt.ListTag<>("block_entities", org.jnbt.CompoundTag.class, entities));
+            try (var out = new org.jnbt.NBTOutputStream(region.getChunkDataOutputStream(chunkX, chunkZ))) { out.writeTag(root); }
+        }
+    }
+
+    // The same for a Beta (McRegion) save: the tile entities sit under Level with Beta's ids.
+    private static void injectLegacyBlockEntities(File regionFile, int x, int y, int z) throws Exception {
+        try (var region = new org.pepsoft.minecraft.RegionFile(regionFile)) {
+            final int chunkX = (x >> 4) & 31, chunkZ = (z >> 4) & 31;
+            final org.jnbt.CompoundTag root;
+            try (var in = new org.jnbt.NBTInputStream(region.getChunkDataInputStream(chunkX, chunkZ))) { root = (org.jnbt.CompoundTag) in.readTag(); }
+            final var level = (org.jnbt.CompoundTag) root.getTag("Level");
+            final var entities = new java.util.ArrayList<org.jnbt.CompoundTag>();
+            final var list = (org.jnbt.ListTag<org.jnbt.CompoundTag>) level.getTag("TileEntities");
+            if (list != null) { entities.addAll(list.getValue()); }
+            for (int i = 0; i < 2; i++) {
+                final var tags = new java.util.HashMap<String, org.jnbt.Tag>();
+                tags.put("id", new org.jnbt.StringTag("id", legacyIds[i]));
+                tags.put("x", new org.jnbt.IntTag("x", x));
+                tags.put("y", new org.jnbt.IntTag("y", y));
+                tags.put("z", new org.jnbt.IntTag("z", z));
+                entities.add(new org.jnbt.CompoundTag("", tags));
+            }
+            level.setTag("TileEntities", new org.jnbt.ListTag<>("TileEntities", org.jnbt.CompoundTag.class, entities));
             try (var out = new org.jnbt.NBTOutputStream(region.getChunkDataOutputStream(chunkX, chunkZ))) { out.writeTag(root); }
         }
     }
