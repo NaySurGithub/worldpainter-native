@@ -547,6 +547,11 @@ if(BUILD_TESTING)
     # MergeReference.java inject-block-entities); the merge drops both, like Java.
     add_test(NAME merge_block_entities COMMAND worldpainter_checks --merge "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/merge-edited.world"
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/merge-existing-block-entities" "${CMAKE_CURRENT_BINARY_DIR}/merge-block-entities" default 4decf610d37ada29a430a81d64cc788df8fa13b2a39e36b6d95e58ac8bbeae8d)
+    # The bench map retargeted to Minecraft Beta (BuildLimitsReference.java resize ... 0 128 ... org.pepsoft.mcregion).
+    add_test(NAME merge_two_regions_beta COMMAND worldpainter_checks --merge "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/merge-wide-edited-beta.world"
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/merge-wide-beta.world" "${CMAKE_CURRENT_BINARY_DIR}/merge-two-regions-beta" blocks b8a57f9fa77b8b4e693fe14fe7f4fec20733deb98b28fb3fb4aa81b467ac4fe8)
+    add_test(NAME merge_two_regions_beta_lit COMMAND worldpainter_checks --merge "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/merge-wide-edited-beta.world"
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/merge-wide-beta.world" "${CMAKE_CURRENT_BINARY_DIR}/merge-two-regions-beta-lit" blocks-lit 420b7e181a5ff3802914bbc149b8e2490ae13dac9831da4e6f81e13d4791ad09)
     add_test(NAME merge_underground COMMAND worldpainter_checks --merge "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/merge-edited.world"
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/merge-existing" "${CMAKE_CURRENT_BINARY_DIR}/merge-underground" underground 46e179233244fe8a7625460cf25627d93843f686c999d329e57b3e1851b767df)
     add_test(NAME factory_resize_maps COMMAND worldpainter_checks --edit-java-tiles
