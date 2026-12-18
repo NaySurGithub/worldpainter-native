@@ -38,6 +38,8 @@
 #include <QFrame>
 #include <QFutureWatcher>
 #include <QGridLayout>
+#include <QDockWidget>
+#include <QUndoView>
 #include <QHeaderView>
 #include <QInputDialog>
 #include <QImageReader>
@@ -864,6 +866,21 @@ void Editor::buildMenus() {
     view->addAction("Fit world", QKeySequence(QStringLiteral("Ctrl+0")), canvas_, &Canvas::fitWorld);
     view->addAction("Zoom in", QKeySequence::ZoomIn, this, [this] { canvas_->zoomBy(1.25); });
     view->addAction("Zoom out", QKeySequence::ZoomOut, this, [this] { canvas_->zoomBy(1.0 / 1.25); });
+    view->addSeparator();
+    // Every edit, newest last; clicking one steps the project back or forward to that point.
+    history_ = new QDockWidget("History", this);
+    history_->setObjectName("HistoryDock");
+    auto *historyView = new QUndoView(&document_.history(), history_);
+    historyView->setObjectName("HistoryView");
+    historyView->setEmptyLabel("Opened project");
+    history_->setWidget(historyView);
+    history_->setMinimumWidth(220);
+    addDockWidget(Qt::RightDockWidgetArea, history_);
+    history_->hide();
+    auto *showHistory = history_->toggleViewAction();
+    showHistory->setText("History panel");
+    showHistory->setShortcut(QKeySequence(QStringLiteral("Ctrl+Shift+H")));
+    view->addAction(showHistory);
     menuBar()->addMenu("&Tools")->addAction("MCP connections…", this, &Editor::openMcp);
 }
 

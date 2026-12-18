@@ -30,6 +30,8 @@
 #include <QTimer>
 #include <QTableWidget>
 #include <QToolButton>
+#include <QDockWidget>
+#include <QUndoView>
 
 namespace {
 class DesktopChecks : public QObject {
@@ -51,6 +53,7 @@ private slots:
     void editCavePatches();
     void biomeStudio();
     void blockPicker();
+    void historyPanel();
 };
 
 void DesktopChecks::paintUndoAndOpenMcp() {
@@ -666,6 +669,40 @@ void DesktopChecks::blockPicker() {
         QTest::keyClick(search, Qt::Key_Return);
     });
     QCOMPARE(wp::pickBlock(nullptr).left(30), QString("minecraft:polished_deepslate").left(30));
+}
+
+void DesktopChecks::historyPanel() {
+    wp::Editor editor;
+    editor.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&editor));
+    auto *dock = editor.findChild<QDockWidget *>("HistoryDock");
+    auto *view = editor.findChild<QUndoView *>("HistoryView");
+    auto *document = editor.findChild<wp::Document *>();
+    QVERIFY(dock && view && document);
+    QVERIFY(!dock->isVisible());
+    QAction *toggle = nullptr;
+    for (auto *action : editor.findChildren<QAction *>()) { if (action->text() == "History panel") { toggle = action; } }
+    QVERIFY(toggle);
+    toggle->trigger();
+    QVERIFY(dock->isVisible());
+    auto *canvas = editor.findChild<wp::Canvas *>();
+    canvas->fitWorld();
+    const auto original = document->world().cells;
+    for (const QPoint offset : {QPoint(-40, 0), QPoint(40, 0)}) {
+        const QPoint at = canvas->rect().center() + offset;
+        QTest::mousePress(canvas, Qt::LeftButton, Qt::NoModifier, at);
+        QTest::qWait(120);
+        QTest::mouseRelease(canvas, Qt::LeftButton, Qt::NoModifier, at);
+    }
+    QCOMPARE(document->history().count(), 2);
+    QCOMPARE(view->model()->rowCount(), 3);
+    // Row 0 is the opened project: clicking it undoes everything; clicking the last row redoes it all.
+    view->setCurrentIndex(view->model()->index(0, 0));
+    QCOMPARE(document->history().index(), 0);
+    QVERIFY(document->world().cells == original);
+    view->setCurrentIndex(view->model()->index(2, 0));
+    QCOMPARE(document->history().index(), 2);
+    QVERIFY(document->world().cells != original);
 }
 
 int main(int argc, char **argv) {

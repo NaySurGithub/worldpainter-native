@@ -9,6 +9,7 @@ class QAction;
 class QButtonGroup;
 class QCloseEvent;
 class QComboBox;
+class QDockWidget;
 class QDragEnterEvent;
 class QDropEvent;
 class QLabel;
@@ -125,6 +126,7 @@ private:
     QAction *legacySave_ = nullptr;
     McpWindow *mcp_ = nullptr;
     ReliefWindow *relief_ = nullptr;
+    QDockWidget *history_ = nullptr;
     bool busy_ = false;
 };
 
