@@ -1,0 +1,7 @@
+#HeightMod 1.5
+#Fri Dec 18 20:36:45 CET 2026
+height=8
+version=1
+midheight=256.0
+waterlevel=126.0
+genheight=256.0

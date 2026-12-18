@@ -354,6 +354,23 @@ if(BUILD_TESTING)
     add_test(NAME limits_export_short COMMAND worldpainter_checks --export-region
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/limits-short.world" 12111 "${CMAKE_CURRENT_BINARY_DIR}/limits-short"
         2abe430443084987fb813aca0ed046bd608c125f7e474c75fe8ba57b993ccf98)
+    # limits-117 (0 to 512) and limits-mcregion (0 to 256) are limits-base retargeted with Java's WorldUtils.resizeWorld
+    # (BuildLimitsReference.java resize ... org.pepsoft.anvil.1.17 / org.pepsoft.mcregion). The 1.17 region matches Java's
+    # byte for byte; McRegion chunks match Java's except LastUpdate (Java's wall clock), so that test keeps the native digest.
+    add_test(NAME limits_export_117 COMMAND worldpainter_checks --export-region
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/limits-117.world" 117 "${CMAKE_CURRENT_BINARY_DIR}/limits-117"
+        83500a700ebd47132425adb5cd4207ea6212de6a634608be8c2268cbff41a76c)
+    add_test(NAME limits_export_mcregion COMMAND worldpainter_checks --export-region
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/limits-mcregion.world" region "${CMAKE_CURRENT_BINARY_DIR}/limits-mcregion"
+        9f7b1456e5f7aebde41630ac2c8f3125652cde03cfa212d691fcee411964f9e2)
+    add_test(NAME limits_level_117 COMMAND worldpainter_checks --limits-level
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/limits-117.world" "${CMAKE_CURRENT_BINARY_DIR}/limits-117-level"
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/limits-117-level.nbt" "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/limits-117-overworld.json"
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/limits-117-pack.mcmeta" 117)
+    add_test(NAME limits_level_mcregion COMMAND worldpainter_checks --limits-level
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/limits-mcregion.world" "${CMAKE_CURRENT_BINARY_DIR}/limits-mcregion-level"
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/limits-mcregion-level.nbt" "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/limits-mcregion-maxheight.txt"
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/limits-mcregion-height.txt" region)
     add_test(NAME change_height COMMAND worldpainter_checks --change-height
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/trees-1.12.world" "${CMAKE_CURRENT_BINARY_DIR}/trees-heights.world" 150 -20)
     add_test(NAME dimension_transform COMMAND worldpainter_checks --transform

@@ -698,7 +698,7 @@ void Editor::buildMenus() {
         // ChangeHeightDialog: the target platform, its build limits, and a height transform.
         struct PlatformChoice { const char *id; const char *name; std::vector<int> minimums; std::vector<int> maximums; int standardMin; int standardMax; };
         static const std::vector<PlatformChoice> platforms{
-            {"org.pepsoft.mcregion", "Minecraft 1.1 (MCRegion)", {0}, {128}, 0, 128},
+            {"org.pepsoft.mcregion", "Minecraft 1.1 (MCRegion)", {0}, {32, 64, 128, 256, 512, 1024, 2048}, 0, 128},
             {"org.pepsoft.anvil", "Minecraft 1.2 - 1.12", {0}, {256}, 0, 256},
             {"org.pepsoft.anvil.1.13", "Minecraft 1.15 - 1.16", {0}, {256}, 0, 256},
             {"org.pepsoft.anvil.1.17", "Minecraft 1.17", {0}, {256, 320, 512, 1024, 1536, 2032}, 0, 256},

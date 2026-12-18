@@ -1504,17 +1504,32 @@ int main(int argc, char **argv) {
             }
             return 0;
         }
-        if (arguments.size() == 7 && arguments[1] == "--limits-level") {
-            // --limits-level <project.world> <output> <Java level.dat, uncompressed> <Java overworld.json> <Java pack.mcmeta>:
-            // a 1.21.11 export at explicit build limits writes Java's level.dat and WorldPainter datapack.
+        if ((arguments.size() == 7 || arguments.size() == 8) && arguments[1] == "--limits-level") {
+            // --limits-level <project.world> <output> <Java level.dat, uncompressed> <Java overworld.json> <Java pack.mcmeta> [117|region]:
+            // an export at explicit build limits writes Java's level.dat and WorldPainter datapack (1.21.11 unless given). For
+            // McRegion the last two files are Java's maxheight.txt and Height.txt, compared without their date line.
             const auto imported = readLegacyWorld(arguments[2]);
-            const ExportSettings options{.mode = ExportSettings::Mode::Survival, .allowCommands = false, .edition = ExportSettings::Edition::Java12111,
+            const auto code = arguments.value(7, "12111");
+            const auto edition = code == "region" ? ExportSettings::Edition::McRegion : code == "117" ? ExportSettings::Edition::Java117
+                                                                                                  : ExportSettings::Edition::Java12111;
+            const ExportSettings options{.mode = ExportSettings::Mode::Survival, .allowCommands = false, .edition = edition,
                 .layout = ExportSettings::Layout::WorldPainter, .subsurface = ExportSettings::Subsurface::Project,
                 .includeLighting = false, .scheduleFluids = true, .clockMillis = 1700000000000LL, .plantSeed = imported.world.seed};
             QDir(arguments[3]).removeRecursively();
             exportAnvil(imported.project(), arguments[3], options);
             const auto read = [](const QString &path) { QFile file(path); require(file.open(QIODevice::ReadOnly), "Could not read a level or datapack file"); return file.readAll(); };
             require(nbt::unzip(read(QDir(arguments[3]).filePath("level.dat")), 1 << 20) == read(arguments[4]), "level.dat differs from Java's");
+            if (edition == ExportSettings::Edition::McRegion) {
+                const auto undated = [](QByteArray text) {
+                    auto lines = text.split('\n');
+                    if (lines.size() > 1) { lines.removeAt(1); }
+                    return lines.join('\n');
+                };
+                require(undated(read(QDir(arguments[3]).filePath("maxheight.txt"))) == undated(read(arguments[5])) &&
+                        undated(read(QDir(arguments[3]).filePath("Height.txt"))) == undated(read(arguments[6])),
+                        "The DynamicHeight and HeightMod files differ from Java's");
+                return 0;
+            }
             QTemporaryDir unpacked;
             require(QProcess::execute("unzip", {"-q", QDir(arguments[3]).filePath("datapacks/worldpainter.zip"), "-d", unpacked.path()}) == 0,
                     "The WorldPainter datapack is a valid zip archive");

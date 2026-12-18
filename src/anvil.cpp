@@ -27,6 +27,7 @@
 #include "legacy_world.h"
 
 #include <QDateTime>
+#include <QLocale>
 #include <QDir>
 #include <QDirIterator>
 #include <QFile>
@@ -1182,7 +1183,8 @@ QByteArray legacyChunkData(int x, int z, Edition edition, qint64 now, const std:
                            bool covered, std::optional<Biome> undergroundBiome, int undergroundTop, const BlockCatalog &catalog,
                            const ChunkLight &lighting, const std::vector<BiomeSection> &caveBiomes, Tag::List liquidTicks,
                            const std::vector<int> *rereadSections = nullptr, Tag::List entityList = {}, bool populate = false) {
-    const int top = lastBuildHeight(edition);
+    // The dimension's build height: Change height can give McRegion any power of two from 32 to 2048 and 1.17 up to 2032.
+    const int top = sections.empty() ? lastBuildHeight(edition) : int(sections.size()) * ChunkSize - 1;
     // A fixup rewrites the sections that Java read back into hash maps; sections it added keep their own order.
     const auto reread = [&](int level) {
         return rereadSections && std::find(rereadSections->cbegin(), rereadSections->cend(), level) != rereadSections->cend();
@@ -1200,7 +1202,8 @@ QByteArray legacyChunkData(int x, int z, Edition edition, qint64 now, const std:
     const auto entities = list(Type::Compound, std::move(entityList));
     const auto tileEntities = list(Type::Compound, std::move(blockEntities));
     if (edition == Edition::McRegion) {
-        QByteArray blocks(128 * ChunkColumns, '\0'), data(blocks.size() / 2, '\0'), heightBytes(ChunkColumns, '\0');
+        const int columnHeight = top + 1;
+        QByteArray blocks(columnHeight * ChunkColumns, '\0'), data(blocks.size() / 2, '\0'), heightBytes(ChunkColumns, '\0');
         QByteArray skyLight(data.size(), '\0'), blockLight(data.size(), '\0');
         for (int i = 0; i < ChunkColumns; ++i) { heightBytes[i] = char(heights[i]); }
         const auto copyLight = [&](QByteArray &to, const QByteArray &from, int toIndex, int fromIndex) {
@@ -1211,7 +1214,7 @@ QByteArray legacyChunkData(int x, int z, Edition edition, qint64 now, const std:
         for (int y = 0; y <= top && y / ChunkSize < int(sections.size()); ++y) {
             const auto &states = sections[y / ChunkSize];
             for (int i = 0; i < ChunkColumns; ++i) {
-                const int offset = y + (i / 16 + (i % 16) * 16) * 128;
+                const int offset = y + (i / 16 + (i % 16) * 16) * columnHeight;
                 const auto block = numericBlock(states[(y % 16) * ChunkColumns + i], true, catalog);
                 blocks[offset] = char(block.id);
                 setNibble(data, offset, block.data);
@@ -1283,13 +1286,14 @@ QByteArray legacyChunkData(int x, int z, Edition edition, qint64 now, const std:
             {"Sections", list(Type::Compound, std::move(sectionTags))}, {"LastUpdate", longInt(0)}, {"Biomes", byteArray(std::move(biomes2D))},
             {"InhabitedTime", longInt(0)}, {"xPos", integer(x)}, {"TileEntities", tileEntities}, {"TerrainPopulated", byte(!populate)}, {"Entities", entities}})}})));
     }
-    QVector<qint32> biomes3D(64 * 16);
+    // Four by four by four quarts per section, over the dimension's height (1.17 can be up to 2032 high).
+    QVector<qint32> biomes3D(64 * std::max(16, (top + 1) / ChunkSize));
     for (int i = 0; i < biomes3D.size(); ++i) {
         const int row = i / 4 % 4 * 4, col = i % 4 * 4;
         auto biome = undergroundBiome && i / 16 * 4 < undergroundTop ? *undergroundBiome
             : edition == Edition::Java115 ? columns[(row + 3) * ChunkSize + col + 3].biome : quartBiome(columns, col, row);
         if (!caveBiomes.empty()) {
-            const auto cave = caveBiomes[i / 64][i % 64];
+            const auto cave = i / 64 < int(caveBiomes.size()) ? caveBiomes[i / 64][i % 64] : Biome::None;
             if (cave != Biome::None) { biome = cave; }
         }
         biomes3D[i] = legacyBiome(biome);
@@ -5459,16 +5463,22 @@ QByteArray legacyLevelData(const World &world, const ExportSettings &settings, i
         return zip(write(compound({{"Data", withOptions(settings, std::move(data))}})), true);
     };
     if (settings.edition == Edition::McRegion) {
-        return writeEarlyLevel(ordered({{"RandomSeed", longInt(world.seed)}, {"generatorName", string("DEFAULT")},
+        auto level = ordered({{"RandomSeed", longInt(world.seed)}, {"generatorName", string("DEFAULT")},
             {"Player", player}, {"SpawnY", spawnY}, {"SpawnZ", spawnZ}, {"hardcore", byte(0)}, {"Difficulty", byte(2)},
             {"SpawnX", spawnX}, {"GameType", integer(int(settings.mode))}, {"MapFeatures", byte(settings.structures)},
             {"version", integer(19132)}, {"LastPlayed", longInt(now)}, {"LevelName", string(world.name)},
-            {"allowCommands", byte(settings.allowCommands)}, {"SpawnDimension", string(id("overworld"))}}), "FLAT", "LastPlayed");
+            {"allowCommands", byte(settings.allowCommands)}, {"SpawnDimension", string(id("overworld"))}});
+        // JavaLevel: a height other than the platform's standard 128 is recorded as MapHeight.
+        if (world.maxHeight && world.maxHeight != 128) {
+            level.fields["MapHeight"] = integer(world.maxHeight);
+            level.keyOrder.insert(level.keyOrder.indexOf(QLatin1String("SpawnDimension")), QStringLiteral("MapHeight"));
+        }
+        return writeEarlyLevel(std::move(level), "FLAT", "LastPlayed");
     }
     const auto version = integer(currentDataVersion(settings.edition));
     const auto versionTag = ordered({{"Snapshot", byte(0)}, {"Id", version}, {"Name", string("WorldPainter")}});
     if (settings.edition == Edition::Java117) {
-        return zip(write(compound({{"Data", withOptions(settings, ordered({{"Player", player}, {"BorderCenterZ", decimal(0)},
+        auto level = ordered({{"Player", player}, {"BorderCenterZ", decimal(0)},
             {"SpawnY", spawnY}, {"SpawnZ", spawnZ}, {"hardcore", byte(0)}, {"Difficulty", byte(2)}, {"SpawnX", spawnX},
             {"BorderSizeLerpTime", longInt(0)}, {"GameType", integer(int(settings.mode))}, {"BorderCenterX", decimal(0)},
             {"version", integer(19133)}, {"BorderSafeZone", decimal(5)}, {"BorderWarningBlocks", decimal(5)},
@@ -5477,7 +5487,16 @@ QByteArray legacyLevelData(const World &world, const ExportSettings &settings, i
                 {"dimensions", generationDimensions(world.seed, settings.edition, project, settings.generator, &settings)}})},
             {"BorderSizeLerpTarget", decimal(60000000)}, {"Version", versionTag}, {"LevelName", string(world.name)},
             {"BorderSize", decimal(60000000)}, {"DataVersion", version}, {"allowCommands", byte(settings.allowCommands)},
-            {"SpawnDimension", string(id("overworld"))}}))}})), true);
+            {"SpawnDimension", string(id("overworld"))}});
+        if (world.maxHeight && world.maxHeight != 256) {
+            // JavaLevel records a height other than 256 as MapHeight; the larger HashMap Java reads back orders the keys anew.
+            level.fields["MapHeight"] = integer(world.maxHeight);
+            level.keyOrder = {"BorderCenterZ", "Difficulty", "BorderSizeLerpTime", "GameType", "BorderCenterX", "BorderWarningBlocks",
+                "BorderDamagePerBlock", "WorldGenSettings", "BorderSizeLerpTarget", "Version", "allowCommands", "SpawnDimension", "Player",
+                "SpawnY", "SpawnZ", "hardcore", "SpawnX", "version", "BorderSafeZone", "BorderWarningTime", "LastPlayed", "LevelName",
+                "BorderSize", "DataVersion", "MapHeight"};
+        }
+        return zip(write(compound({{"Data", withOptions(settings, std::move(level))}})), true);
     }
     return writeEarlyLevel(ordered({{"RandomSeed", longInt(world.seed)}, {"generatorName", string("default")},
         {"BorderCenterZ", decimal(0)}, {"Difficulty", byte(2)}, {"BorderSizeLerpTime", longInt(0)}, {"GameType", integer(int(settings.mode))},
@@ -6811,7 +6830,7 @@ static void exportDimension(const World &world, const World *ceiling, const QMap
         std::optional<LightVolume> regionLighting;
         if (light && settings.edition == Edition::McRegion) {
             const QRect envelope(QPoint(job.minX - 1, job.minZ - 1), QPoint(job.maxX + 1, job.maxZ + 1));
-            regionLighting.emplace(envelope, 128 / ChunkSize, settings.edition, catalog, lookup);
+            regionLighting.emplace(envelope, (exportRange(world, settings.edition, key).maxY + 1) / ChunkSize, settings.edition, catalog, lookup);
         }
         if (removeFloating) {
             // Java removes floating leaves after lighting the whole region, so every chunk is lit (with its leaves) first.
@@ -7309,6 +7328,7 @@ QByteArray storedZip(const std::vector<std::pair<QString, QByteArray>> &entries)
 
 const char *platformOf(Edition edition) {
     switch (edition) {
+        case Edition::Java117: return "org.pepsoft.anvil.1.17";
         case Edition::Java118: return "org.pepsoft.anvil.1.18";
         case Edition::Java119: return "org.pepsoft.anvil.1.19";
         case Edition::Java1205: return "org.pepsoft.anvil.1.20.5";
@@ -7336,8 +7356,14 @@ QByteArray worldPainterDatapack(Edition edition, int minHeight, int maxHeight) {
 void exportAnvil(const Project &project, const QString &destination, const ExportSettings &settings, const Progress &progress) {
     require(project.dimensions.contains(Overworld), "The project needs an Overworld detail dimension.");
     for (const auto &dimension : project.dimensions) {
-        require(!dimension.maxHeight || !usesOldBuildHeight(settings.edition),
-                "Build limits other than the standard ones are exported to Minecraft 1.18 or later only. Use Change height to return to the standard limits for older versions.");
+        if (!dimension.maxHeight || !usesOldBuildHeight(settings.edition)) { continue; }
+        // WorldPainter's platforms: McRegion takes any power of two from 32 to 2048, 1.17 heights up to 2032, both from 0;
+        // Minecraft 1.2 - 1.16 only the standard 0 to 256.
+        const int height = dimension.maxHeight;
+        const bool fits = dimension.heightMapBase == 0 &&
+            (settings.edition == Edition::McRegion ? height >= 32 && height <= 2048 && (height & (height - 1)) == 0
+             : settings.edition == Edition::Java117 ? height >= 256 && height <= 2032 && height % 16 == 0 : height == 256);
+        require(fits, "These build limits cannot be exported to this Minecraft version. Use Change height to choose limits it supports.");
     }
     const auto &world = project.dimensions.constFind(Overworld).value();
     require(world.contains(world.spawn), "Place the spawn point on an existing terrain column before exporting.");
@@ -7419,7 +7445,21 @@ void exportAnvil(const Project &project, const QString &destination, const Expor
         });
         ++completed;
     }
-    if (world.maxHeight && !(world.heightMapBase == MinY && world.maxHeight == MaxY + 1)) {
+    if (settings.edition == Edition::McRegion && world.maxHeight && world.maxHeight != 128) {
+        // JavaLevel.save: a non-standard McRegion height also writes the DynamicHeight and HeightMod files.
+        int exponent = 0;
+        while ((1 << (exponent + 1)) <= world.maxHeight) { ++exponent; }
+        // java.util.Date.toString.
+        const auto current = QDateTime::currentDateTime();
+        const auto date = QLocale::c().toString(current, QStringLiteral("ddd MMM dd HH:mm:ss ")) + current.timeZoneAbbreviation() +
+                          QLocale::c().toString(current, QStringLiteral(" yyyy"));
+        writeFile(output.filePath("maxheight.txt"),
+                  QStringLiteral("#DynamicHeight Save Format 2\n#%1\nheight=%2\n").arg(date).arg(exponent).toLatin1());
+        writeFile(output.filePath("Height.txt"),
+                  QStringLiteral("#HeightMod 1.5\n#%1\nheight=%2\nversion=1\nmidheight=%3.0\nwaterlevel=%4.0\ngenheight=%3.0\n")
+                      .arg(date).arg(exponent).arg(world.maxHeight).arg(world.maxHeight / 2 - 2).toLatin1());
+    } else if (settings.edition == Edition::Java117 ? world.maxHeight && world.maxHeight != 256
+               : world.maxHeight && !usesOldBuildHeight(settings.edition) && !(world.heightMapBase == MinY && world.maxHeight == MaxY + 1)) {
         require(output.mkpath("datapacks"), "Could not create the datapacks directory.");
         writeFile(output.filePath("datapacks/worldpainter.zip"), worldPainterDatapack(settings.edition, world.heightMapBase, world.maxHeight));
     }
