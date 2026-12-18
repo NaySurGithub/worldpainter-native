@@ -450,6 +450,23 @@ static QStringList propertyNames(const QByteArray &descriptors) {
     return names;
 }
 
+const QStringList &knownBlockIds() {
+    static const auto ids = [] {
+        QStringList result;
+        const auto lines = readData("mc-materials.csv").split('\n');
+        for (qsizetype i = 1; i < lines.size(); ++i) {
+            const auto fields = csvFields(lines[i]);
+            if (fields.size() < 18 || !fields[0].startsWith("minecraft:")) { continue; }
+            const auto id = QString::fromUtf8(fields[0]);
+            if (result.isEmpty() || result.constLast() != id) { result.append(id); }
+        }
+        result.removeDuplicates();
+        result.sort();
+        return result;
+    }();
+    return ids;
+}
+
 const QHash<QString, QSet<QString>> &tileEntityBlocks() {
     // Material.TILE_ENTITY_MAP: the block names each tile entity id belongs to (mc-materials.csv tileEntityId).
     static const auto map = [] {

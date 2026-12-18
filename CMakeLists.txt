@@ -7,7 +7,7 @@ find_package(TIFF 4.5 REQUIRED)
 qt_standard_project_setup()
 
 add_library(worldpainter_core STATIC src/terrain.cpp src/upstream_terrain.cpp src/nbt.cpp src/anvil.cpp src/java_serialization.cpp
-    src/java_project.cpp src/java_terrain.cpp src/legacy_world.cpp src/height_map.cpp src/custom_terrain.cpp src/combined_layers.cpp
+    src/java_project.cpp src/java_terrain.cpp src/legacy_world.cpp src/height_map.cpp src/custom_terrain.cpp src/combined_layers.cpp src/biome_studio.cpp
     src/object_render.cpp src/plants.cpp src/trees.cpp src/surface_objects.cpp src/builtin_terrain.cpp src/custom_objects.cpp src/tunnel_layers.cpp)
 qt_add_resources(worldpainter_core "java_project" PREFIX "/worldpainter" BASE resources FILES resources/java-project-schema.gz)
 set(MINECRAFT_DATA "${CMAKE_CURRENT_SOURCE_DIR}/resources/minecraft")
@@ -215,6 +215,8 @@ if(BUILD_TESTING)
     target_link_libraries(height_map_parity PRIVATE worldpainter_core)
     add_test(NAME height_map_parity COMMAND height_map_parity)
     add_test(NAME native_format_versions COMMAND worldpainter_checks --native-format-versions)
+    add_test(NAME biome_studio COMMAND worldpainter_checks --studio-checks "${CMAKE_CURRENT_BINARY_DIR}/studio"
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/objects")
     add_test(NAME combined_layer_apply COMMAND worldpainter_checks --apply-combined-layer
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/combined-layers.world" "${CMAKE_CURRENT_BINARY_DIR}/combined-applied.world"
         "Reference combined outer" 4242)

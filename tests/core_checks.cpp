@@ -1,4 +1,8 @@
 #include <QProcess>
+#include "biome_studio.h"
+#include "combined_layers.h"
+#include <QJsonArray>
+#include <QJsonDocument>
 #include "anvil.h"
 #include "plants.h"
 #include "custom_terrain.h"
@@ -2017,6 +2021,76 @@ int main(int argc, char **argv) {
         }
         if (arguments.size() == 2 && arguments[1] == "--native-format-versions") {
             checkNativeFormatVersions();
+            return 0;
+        }
+        if (arguments.size() == 4 && arguments[1] == "--studio-checks") {
+            using namespace wp;
+            const QDir out(arguments[2]);
+            require(QDir().mkpath(out.path()), "Could not create the studio output folder");
+            const auto presets = builtInStudioBiomes();
+            require(presets.size() >= 8, "The studio ships its preset library");
+            Document document;
+            document.replace(flatJavaProject());
+            QStringList ids;
+            for (const auto &preset : presets) {
+                const auto id = applyStudioBiome(document, preset);
+                const auto read = readStudioBiome(document.world(), id);
+                require(read.has_value(), "A studio biome reads back");
+                const auto expected = studioBiomeToJson(preset), actual = studioBiomeToJson(*read);
+                require(expected.value("plants") == actual.value("plants") && expected.value("trees") == actual.value("trees") &&
+                        expected.value("minecraftBiome") == actual.value("minecraftBiome") && expected.value("cover") == actual.value("cover"),
+                        "A studio biome keeps its plants, trees, cover and biome");
+                require(actual.value("ground").toArray().size() == expected.value("ground").toArray().size(), "A studio biome keeps its ground blocks");
+                ids.append(id);
+            }
+            require(studioBiomeIds(document.world()).size() == presets.size(), "Every saved studio biome is listed");
+            // Editing keeps the id and undo restores the previous biome in one step.
+            auto forest = *readStudioBiome(document.world(), ids[0]);
+            const auto before = document.world().combinedLayers;
+            forest.trees[0] = 40;
+            forest.plants.removeLast();
+            applyStudioBiome(document, forest, ids[0]);
+            require(readStudioBiome(document.world(), ids[0])->trees[0] == 40, "Editing a studio biome updates it");
+            document.history().undo();
+            require(document.world().combinedLayers == before, "Undo restores the biome in one step");
+            document.history().redo();
+            // Objects come from files.
+            auto grove = studioBiomeFromJson(QJsonDocument::fromJson(R"({"name":"Cedar grove","ground":["grass_block"],
+                "objects":{"density":30,"spacing":12,"list":[{"file":"cedar.bo2","frequency":80},{"file":"holly.bo2"}]},"minecraftBiome":"taiga"})").object(),
+                arguments[3]);
+            require(grove.objects.size() == 2 && grove.objects[0].attributes.frequency == 80, "Studio objects load from files");
+            const auto groveId = applyStudioBiome(document, grove);
+            require(readStudioBiome(document.world(), groveId)->objects.size() == 2, "A studio biome keeps its objects");
+            // Paint and apply: the parts land on the map.
+            Brush brush{.tool = Tool::Layer, .shape = BrushShape::Square, .radius = 6, .strength = 100, .combinedLayer = ids[0]};
+            document.applyBrush(brush, {40, 40});
+            require(document.world().combinedLayers.value(ids[0]).intensityAt({40, 40}) == 15, "A studio biome paints like any layer");
+            document.applyCombinedLayer(ids[0], 7);
+            const auto &cell = document.world().at({40, 40});
+            require(isCustomTerrain(cell.terrain) && cell.forest[0] > 0, "Applying a studio biome lays its ground and trees");
+            document.history().undo();
+            // Java project and preset.
+            writeJavaProject(document.project(), out.filePath("studio.world"), 0);
+            const auto reopened = readLegacyWorld(out.filePath("studio.world"));
+            for (const auto &id : ids) {
+                const auto a = readStudioBiome(document.world(), id), b = readStudioBiome(reopened.world, id);
+                require(b.has_value() && studioBiomeToJson(*a) == studioBiomeToJson(*b), "A Java project keeps every studio biome");
+            }
+            writeJavaCombinedLayerPreset(ids[0], document.world(), out.filePath("forest.layer"));
+            writeJavaCombinedLayerPreset(groveId, document.world(), out.filePath("grove.layer"));
+            for (const auto &[file, id] : {std::pair{QString("forest.layer"), ids[0]}, std::pair{QString("grove.layer"), groveId}}) {
+                auto [presetId, preset] = readJavaLayerPreset(out.filePath(file));
+                Document fresh;
+                fresh.replace(flatJavaProject());
+                fresh.importLayerPresets({{presetId, preset}});
+                const auto a = readStudioBiome(document.world(), id), b = readStudioBiome(fresh.world(), presetId);
+                require(presetId == id && b.has_value() && studioBiomeToJson(*a) == studioBiomeToJson(*b), "A studio preset round trips");
+            }
+            removeStudioBiome(document, groveId);
+            require(!document.world().combinedLayers.contains(groveId) && !document.world().objectLayers.contains(groveId + ".objects"),
+                    "Removing a studio biome removes its parts");
+            const auto preview = renderStudioPreview(presets[0], 96);
+            require(preview.size() == QSize(96, 96) && preview.pixelColor(10, 10).alpha() == 255, "The studio renders a preview");
             return 0;
         }
         if (arguments.size() == 6 && arguments[1] == "--apply-combined-layer") {

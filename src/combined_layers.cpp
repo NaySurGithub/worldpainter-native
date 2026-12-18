@@ -123,6 +123,12 @@ public:
                 world_.at(origin_ + QPoint(x, z)).*member = value;
             });
         }
+        for (std::size_t tree = 0; tree < TreeLayers.size(); ++tree) {
+            if (id != TreeComponentIds[tree]) { continue; }
+            return paintNumber(component.factor, 15, [&](int x, int z, int value) {
+                world_.at(origin_ + QPoint(x, z)).forest[tree] = quint8(value);
+            });
+        }
         if (id == "Biome") {
             return paintNumber(component.factor, 255, [&](int x, int z, int value) {
                 paintBiome(world_.at(origin_ + QPoint(x, z)), value, editing_);
@@ -258,7 +264,8 @@ QList<std::pair<QString, CombinedLayer::Component>> combinedLayerComponents(cons
         {"Frost", {"Frost", 1, Size::Bit}}, {"Void", {"Void", 1, Size::Bit}}, {"Lava", {"Lava", 1, Size::Bit}},
         {"Resources", {"Resources"}}, {"Caverns", {"Caverns"}}, {"Chasms", {"Chasms"}}, {"Caves", {"Caves"}},
         {"Read Only", {"Read Only", 1, Size::ChunkBit}}, {"Annotations", {"org.pepsoft.Annotations"}},
-        {"Biome", {"Biome", 1, Size::Byte}}
+        {"Biome", {"Biome", 1, Size::Byte}},
+        {"Deciduous forest", {"Deciduous"}}, {"Pine forest", {"Pine"}}, {"Swamp", {"Swamp"}}, {"Jungle", {"Jungle"}}
     };
     for (auto it = world.groundCover.cbegin(); it != world.groundCover.cend(); ++it) {
         result.append({it->settings.name, {it.key(), 1, Size::Bit}});

@@ -54,6 +54,9 @@ QString combinedBuiltinClass(const QString &id) {
     if (id == "org.pepsoft.Annotations") { return "Annotations"; }
     if (id == "Read Only") { return "ReadOnly"; }
     if (id == "Lava") { return "FloodWithLava"; }
+    if (id == "Deciduous") { return "DeciduousForest"; }
+    if (id == "Pine") { return "PineForest"; }
+    if (id == "Swamp") { return "SwampLand"; }
     return id;
 }
 
@@ -226,6 +229,8 @@ public:
                     if (!order.contains(component.id)) { order.append(component.id); }
                 } else if (const auto plants = world.plantLayers.constFind(component.id); plants != world.plantLayers.cend()) {
                     if (!covers.contains(component.id)) { covers.insert(component.id, &plantLayer(component.id, plants.value())); }
+                } else if (const auto objects = world.objectLayers.constFind(component.id); objects != world.objectLayers.cend()) {
+                    if (!pockets.contains(component.id)) { pockets.insert(component.id, &objectLayer(component.id, objects.value())); }
                 } else if (const auto cover = world.groundCover.constFind(component.id); cover != world.groundCover.cend()) {
                     if (!covers.contains(component.id)) { covers.insert(component.id, &groundCover(component.id, cover->settings, world.customTerrain)); }
                 } else if (const auto deposit = world.undergroundPockets.constFind(component.id); deposit != world.undergroundPockets.cend()) {

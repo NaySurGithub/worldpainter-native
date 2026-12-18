@@ -1984,6 +1984,11 @@ void Document::importLayerPresets(QMap<QString, CustomLayerPreset> presets) {
                 layer->painted.clear();
                 next.plantLayers.insert(layer.key(), std::move(*layer));
             }
+            for (auto layer = combined.objectLayers.begin(); layer != combined.objectLayers.end(); ++layer) {
+                if (taken(layer.key())) { continue; }
+                layer->painted.clear();
+                next.objectLayers.insert(layer.key(), std::move(*layer));
+            }
             for (auto layer = combined.undergroundPockets.begin(); layer != combined.undergroundPockets.end(); ++layer) {
                 if (taken(layer.key())) { continue; }
                 layer->painted.clear();

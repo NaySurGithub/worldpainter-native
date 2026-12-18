@@ -42,6 +42,8 @@ struct TerrainMaterialInfo {
 };
 
 const QHash<QString, QSet<QString>> &tileEntityBlocks();
+// Every modern block name in WorldPainter's materials database, sorted.
+const QStringList &knownBlockIds();
 TerrainMaterialInfo terrainMaterialInfo(const TerrainMaterial &material);
 
 } // namespace wp

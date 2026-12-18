@@ -875,6 +875,30 @@ public final class ProjectReference {
                 if (actual.getSubsurfaceMaterial() != expected.getSubsurfaceMaterial()) { throw new IllegalStateException("Subsurface differs"); }
                 System.out.println("Java read " + seen.size() + " terrains and subsurface " + actual.getSubsurfaceMaterial());
             }
+            case "check-studio" -> {
+                // Every Biome Studio layer in a native-written project and preset reads back in Java with its parts.
+                final var surface = load(args[1]).getDimension(Dimension.Anchor.NORMAL_DETAIL);
+                int count = 0;
+                for (final var custom : surface.getCustomLayers()) {
+                    if (!(custom instanceof CombinedLayer combined) || !"Biome Studio".equals(combined.getPalette())) { continue; }
+                    count++;
+                    final var parts = new java.util.ArrayList<String>();
+                    for (final var part : combined.getLayers()) {
+                        parts.add(part.getClass().getSimpleName() + ":" + part.getName() + "@" + combined.getFactors().get(part));
+                    }
+                    System.out.println(combined.getName() + " terrain=" + combined.getTerrain() + " biome=" + combined.getBiome() + " " + parts);
+                    if (combined.getTerrain() != null && combined.getTerrain().isCustom() && combined.getTerrain().getCustomTerrainIndex() < 0) {
+                        throw new IllegalStateException("Broken terrain in " + combined.getName());
+                    }
+                }
+                if (count < Integer.parseInt(args[2])) { throw new IllegalStateException("Only " + count + " studio layers"); }
+                for (int i = 3; i < args.length; i++) {
+                    try (var in = new java.io.ObjectInputStream(new java.util.zip.GZIPInputStream(Files.newInputStream(Path.of(args[i]))))) {
+                        final var layer = (CombinedLayer) in.readObject();
+                        System.out.println("preset " + layer.getName() + " " + layer.getLayers().size() + " parts");
+                    }
+                }
+            }
             case "combined-preset" -> {
                 final var surface = load(args[1]).getDimension(Dimension.Anchor.NORMAL_DETAIL);
                 try (var out = new ObjectOutputStream(new GZIPOutputStream(Files.newOutputStream(Path.of(args[3]))))) {

@@ -1245,7 +1245,7 @@ std::pair<QString, CustomLayerPreset> readJavaLayerPreset(const QString &path) {
         require(!converted && scratch.combinedLayers.contains(id), "This Combined Layer preset references layers this editor cannot read.");
         return {std::move(id), CombinedLayerPreset{std::move(scratch.combinedLayers), std::move(scratch.groundCover),
                                                    std::move(scratch.undergroundPockets), std::move(scratch.customTerrain),
-                                                   std::move(scratch.plantLayers)}};
+                                                   std::move(scratch.plantLayers), std::move(scratch.objectLayers)}};
     }
     throw std::runtime_error("Choose a supported WorldPainter Ground Cover, Underground Pockets, Plants or Combined Layer preset.");
 }

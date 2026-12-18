@@ -116,6 +116,8 @@ enum class Layer : quint32 {
 };
 // WorldPainter's built-in tree layers (DeciduousForest, PineForest, SwampLand and Jungle), in export priority order.
 inline constexpr std::array<Layer, 4> TreeLayers{Layer::Deciduous, Layer::Pine, Layer::Swamp, Layer::Jungle};
+// The ids of the tree layers in WorldPainter (Layer.getId), in TreeLayers order.
+inline constexpr std::array<const char *, 4> TreeComponentIds{"Deciduous", "Pine", "Swamp", "Jungle"};
 // The Deciduous intensity that the old native Trees bit loads as: WorldPainter's half strength brush.
 inline constexpr quint8 LegacyTreesLevel = 8;
 inline int treeLayerIndex(Layer layer) {
@@ -555,6 +557,7 @@ struct CombinedLayerPreset {
     QMap<QString, UndergroundPockets> undergroundPockets;
     QMap<Terrain, CustomTerrain> customTerrain;
     QMap<QString, PlantLayer> plantLayers;
+    QMap<QString, CustomObjectLayer> objectLayers;
     bool operator==(const CombinedLayerPreset &) const = default;
 };
 
