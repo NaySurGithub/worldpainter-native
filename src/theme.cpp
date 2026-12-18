@@ -50,6 +50,8 @@ QToolButton:focus { border-color: #6f7f6a; }
 QComboBox::drop-down { width: 24px; border: 0; }
 QComboBox QAbstractItemView, QListWidget, QPlainTextEdit, QTableWidget, QTreeWidget, QListView, QUndoView { background: #1b2225; color: #e8eee6;
     selection-background-color: #495c47; selection-color: #fbf6ea; border: 1px solid #425051; border-radius: 8px; }
+QListWidget::item { padding: 6px 8px; border-radius: 6px; }
+QTableWidget::item { padding: 2px 8px; }
 QHeaderView::section { background: #283133; color: #e3e9e1; border: 0; border-bottom: 1px solid #3d4848; padding: 4px 8px; }
 QPlainTextEdit { padding: 8px; font-family: Menlo, monospace; }
 QLineEdit:focus, QComboBox:focus, QSpinBox:focus, QDoubleSpinBox:focus, QPlainTextEdit:focus { border-color: #a8ad82; }

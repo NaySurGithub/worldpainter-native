@@ -5,6 +5,7 @@
 #include <QApplication>
 #include <QCommandLineParser>
 #include <QFileOpenEvent>
+#include <QTimer>
 
 namespace {
 
@@ -48,5 +49,12 @@ int main(int argc, char **argv) {
     const auto paths = parser.positionalArguments();
     const auto path = !paths.isEmpty() ? paths.front() : app.pending;
     if (!path.isEmpty()) { editor.open(path); }
+    else {
+        // After a crash, offer the recovery copy; otherwise greet with recent projects.
+        QTimer::singleShot(0, &editor, [&editor, &app] {
+            if (!app.pending.isEmpty() || editor.offerRecovery()) { return; }
+            editor.showWelcome();
+        });
+    }
     return app.exec();
 }

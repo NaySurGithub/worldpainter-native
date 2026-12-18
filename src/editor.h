@@ -16,6 +16,7 @@ class QLabel;
 class QSlider;
 class QStackedWidget;
 class QToolButton;
+class QTimer;
 
 namespace wp {
 
@@ -89,6 +90,12 @@ private:
     void placeText();
 public:
     bool placeObject(QString path = {});
+    // Writes unsaved work to the recovery copy; returns whether it wrote one.
+    bool autosaveNow();
+    // Offers (or with ask false, performs) recovery of a copy left by a crash; returns whether it recovered one.
+    bool offerRecovery(bool ask = true);
+    void showWelcome();
+    void showShortcuts();
 private:
     bool importLayerPresets(QStringList paths = {});
     enum class PresetKind { GroundCover, UndergroundPockets, Combined, Plants, Objects, Tunnel };
@@ -130,6 +137,7 @@ private:
     McpWindow *mcp_ = nullptr;
     ReliefWindow *relief_ = nullptr;
     QDockWidget *history_ = nullptr;
+    QTimer *autosave_ = nullptr;
     bool busy_ = false;
 };
 

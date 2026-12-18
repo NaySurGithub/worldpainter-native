@@ -3,6 +3,7 @@
 #include <QGroupBox>
 #include "editor.h"
 #include "custom_objects.h"
+#include "session.h"
 #include "custom_objects_dialog.h"
 #include "tunnel_dialog.h"
 #include "combined_layers.h"
@@ -273,6 +274,13 @@ Editor::Editor(QWidget *parent) : QMainWindow(parent), document_(this), canvas_(
     connect(&document_, &Document::dimensionsChanged, this, &Editor::updateDimensionChoices);
     adopt(generate("Alder Coast", QRect(-256, -256, 512, 512), 4242, 62, Landscape::Archipelago));
     selectTool(Tool::Raise);
+    // Unsaved work is copied aside every 90 seconds so a crash loses little.
+    autosave_ = new QTimer(this);
+    autosave_->setInterval(90 * 1000);
+    connect(autosave_, &QTimer::timeout, this, &Editor::autosaveNow);
+    autosave_->start();
+    auto *cheatsheet = new QShortcut(QKeySequence(QStringLiteral("?")), this);
+    connect(cheatsheet, &QShortcut::activated, this, &Editor::showShortcuts);
 }
 
 void Editor::buildWorkspace() {
@@ -930,6 +938,7 @@ void Editor::adopt(World world, QString path) {
 }
 
 void Editor::adopt(Project project, QString path) {
+    if (!path.isEmpty() && !path.startsWith(QFileInfo(autosaveFile()).absolutePath())) { rememberProject(path); }
     projectPath_ = std::move(path);
     document_.replace(std::move(project));
     legacySave_->setText(document_.hasLegacySource() ? "Save Java WorldPainter copy…" : "Save as Java WorldPainter project…");
@@ -2333,6 +2342,8 @@ bool Editor::save(bool choosePath) {
         writeWorkspace(document_.project(), path);
         projectPath_ = path;
         document_.history().setClean();
+        rememberProject(path);
+        clearAutosave();
         return true;
     } catch (const std::exception &error) {
         showError(QString::fromUtf8(error.what()));
@@ -3347,6 +3358,145 @@ void Editor::runTask(QString title, Task task, bool cancellable, std::function<v
 }
 
 void Editor::showError(const QString &text) { QMessageBox::warning(this, "WorldPainter Native", text); }
-void Editor::closeEvent(QCloseEvent *event) { if (confirmDiscard()) { event->accept(); } else { event->ignore(); } }
+void Editor::closeEvent(QCloseEvent *event) {
+    if (!confirmDiscard()) { event->ignore(); return; }
+    clearAutosave();
+    event->accept();
+}
+
+bool Editor::autosaveNow() {
+    if (busy_) { return false; }
+    document_.endStroke();
+    if (document_.history().isClean()) { return false; }
+    try {
+        writeWorkspace(document_.project(), autosaveFile());
+        writeAutosaveInfo(projectPath_);
+        return true;
+    } catch (const std::exception &) {
+        return false;
+    }
+}
+
+bool Editor::offerRecovery(bool ask) {
+    const auto pending = pendingAutosave();
+    if (!pending) { return false; }
+    if (ask) {
+        QMessageBox box(QMessageBox::Question, "Recover unsaved work?",
+            QStringLiteral("WorldPainter closed before your last edits were saved (%1). Recover them?")
+                .arg(QLocale().toString(pending->time.toLocalTime(), QLocale::ShortFormat)),
+            QMessageBox::NoButton, this);
+        auto *recover = box.addButton("Recover", QMessageBox::AcceptRole);
+        box.addButton("Discard", QMessageBox::DestructiveRole);
+        box.exec();
+        if (box.clickedButton() != recover) { clearAutosave(); return false; }
+    }
+    try {
+        auto project = readWorkspace(pending->path);
+        adopt(std::move(project));
+        projectPath_ = pending->source.endsWith(".wpnative", Qt::CaseInsensitive) ? pending->source : QString{};
+        // Recovered work is unsaved until the user saves it.
+        document_.history().resetClean();
+        updateDocumentLabels();
+        return true;
+    } catch (const std::exception &error) {
+        showError(QStringLiteral("The recovery copy could not be read: %1").arg(QString::fromUtf8(error.what())));
+        clearAutosave();
+        return false;
+    }
+}
+
+void Editor::showWelcome() {
+    QDialog dialog(this);
+    dialog.setObjectName("Welcome");
+    dialog.setWindowTitle("Welcome to WorldPainter");
+    auto *layout = new QVBoxLayout(&dialog);
+    layout->setContentsMargins(24, 24, 24, 24);
+    layout->setSpacing(12);
+    layout->addWidget(label("WorldPainter", "Brand"));
+    auto *intro = label("Paint terrain, then export a playable Minecraft world.", "Muted");
+    layout->addWidget(intro);
+    auto *actions = new QHBoxLayout;
+    actions->setSpacing(8);
+    auto *create = new QPushButton("New world…", &dialog);
+    create->setObjectName("Primary");
+    auto *openButton = new QPushButton("Open project…", &dialog);
+    auto *sample = new QPushButton("Explore the sample island", &dialog);
+    for (auto *button : {create, openButton, sample}) { actions->addWidget(button); }
+    layout->addLayout(actions);
+    layout->addSpacing(8);
+    layout->addWidget(label("RECENT PROJECTS", "Eyebrow"));
+    auto *recent = new QListWidget(&dialog);
+    recent->setObjectName("RecentProjects");
+    for (const auto &path : recentProjects()) {
+        auto *item = new QListWidgetItem(QStringLiteral("%1\n%2").arg(QFileInfo(path).completeBaseName(), QDir::toNativeSeparators(path)), recent);
+        item->setData(Qt::UserRole, path);
+        item->setSizeHint(QSize(0, 48));
+    }
+    if (recent->count() == 0) {
+        auto *empty = new QListWidgetItem("Projects you open or save appear here.", recent);
+        empty->setFlags(Qt::NoItemFlags);
+    }
+    layout->addWidget(recent, 1);
+    auto *tip = label("Press ? at any time for keyboard shortcuts.", "Muted");
+    layout->addWidget(tip);
+    QString chosen;
+    enum { Sample, Create, Open, Recent } choice = Sample;
+    connect(create, &QPushButton::clicked, &dialog, [&] { choice = Create; dialog.accept(); });
+    connect(openButton, &QPushButton::clicked, &dialog, [&] { choice = Open; dialog.accept(); });
+    connect(sample, &QPushButton::clicked, &dialog, &QDialog::accept);
+    connect(recent, &QListWidget::itemActivated, &dialog, [&](QListWidgetItem *item) {
+        chosen = item->data(Qt::UserRole).toString();
+        if (!chosen.isEmpty()) { choice = Recent; dialog.accept(); }
+    });
+    dialog.resize(560, 460);
+    if (dialog.exec() != QDialog::Accepted) { return; }
+    if (choice == Create) { newWorld(); }
+    else if (choice == Open) { chooseOpen(); }
+    else if (choice == Recent) { open(chosen); }
+}
+
+void Editor::showShortcuts() {
+    QDialog dialog(this);
+    dialog.setObjectName("Shortcuts");
+    dialog.setWindowTitle("Keyboard shortcuts");
+    auto *layout = new QVBoxLayout(&dialog);
+    layout->setContentsMargins(20, 20, 20, 20);
+    auto *table = new QTableWidget(0, 2, &dialog);
+    table->setObjectName("ShortcutTable");
+    table->setHorizontalHeaderLabels({"Action", "Keys"});
+    table->verticalHeader()->hide();
+    table->horizontalHeader()->setSectionResizeMode(0, QHeaderView::Stretch);
+    table->horizontalHeader()->setSectionResizeMode(1, QHeaderView::ResizeToContents);
+    table->setEditTriggers(QAbstractItemView::NoEditTriggers);
+    table->setSelectionMode(QAbstractItemView::NoSelection);
+    const auto add = [&](const QString &action, const QString &keys) {
+        const int row = table->rowCount();
+        table->insertRow(row);
+        table->setItem(row, 0, new QTableWidgetItem(action));
+        table->setItem(row, 1, new QTableWidgetItem(keys));
+    };
+    for (auto *button : tools_->buttons()) {
+        static const QRegularExpression key(R"(\((.+)\)$)");
+        if (const auto match = key.match(button->toolTip()); match.hasMatch()) { add(button->text() + " tool", match.captured(1)); }
+    }
+    for (auto *menu : menuBar()->findChildren<QMenu *>()) {
+        for (auto *action : menu->actions()) {
+            if (action->shortcut().isEmpty()) { continue; }
+            add(QString(action->text()).remove('&').remove(QStringLiteral("…")), action->shortcut().toString(QKeySequence::NativeText));
+        }
+    }
+    add("Pan the map", "Space + drag, or middle drag");
+    add("Zoom", "Scroll");
+    add("Brush size", "Shift + scroll");
+    add("Placing an object: turn, mirror, raise", "R, M, scroll");
+    add("Cancel a placement or paste", "Esc");
+    add("This list", "?");
+    layout->addWidget(table);
+    auto *buttons = new QDialogButtonBox(QDialogButtonBox::Close, &dialog);
+    connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+    layout->addWidget(buttons);
+    dialog.resize(480, 560);
+    dialog.exec();
+}
 
 } // namespace wp

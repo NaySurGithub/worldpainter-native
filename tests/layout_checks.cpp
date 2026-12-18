@@ -5,6 +5,7 @@
 
 #include <QAbstractButton>
 #include <QApplication>
+#include <QStandardPaths>
 #include <QCheckBox>
 #include <QComboBox>
 #include <QDialog>
@@ -117,6 +118,8 @@ private slots:
 } // namespace
 
 int main(int argc, char **argv) {
+    // Recent projects and recovery copies go to throwaway test locations, never the user's own.
+    QStandardPaths::setTestModeEnabled(true);
     QApplication app(argc, argv);
     wp::installTheme(app);
     LayoutChecks checks;

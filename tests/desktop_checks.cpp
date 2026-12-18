@@ -1,4 +1,5 @@
 #include "editor.h"
+#include "session.h"
 #include "block_picker.h"
 #include "biome_studio_dialog.h"
 #include <QListWidget>
@@ -12,6 +13,7 @@
 #include "legacy_world.h"
 
 #include <QApplication>
+#include <QStandardPaths>
 #include <QAction>
 #include <QCheckBox>
 #include <QSpinBox>
@@ -57,6 +59,8 @@ private slots:
     void blockPicker();
     void historyPanel();
     void placeObjectByMouse();
+    void autosaveAndRecover();
+    void recentProjectsAndShortcuts();
 };
 
 void DesktopChecks::paintUndoAndOpenMcp() {
@@ -741,7 +745,90 @@ void DesktopChecks::placeObjectByMouse() {
     QCOMPARE(document->world().stamps.size(), 1);
 }
 
+void DesktopChecks::autosaveAndRecover() {
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    qputenv("WP_AUTOSAVE_DIR", directory.filePath("autosave").toUtf8());
+    wp::clearAutosave();
+    std::optional<QVector<wp::Cell>> edited;
+    {
+        wp::Editor editor;
+        editor.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&editor));
+        QVERIFY(!editor.autosaveNow());  // nothing to save yet
+        auto *canvas = editor.findChild<wp::Canvas *>();
+        auto *document = editor.findChild<wp::Document *>();
+        canvas->fitWorld();
+        QTest::mousePress(canvas, Qt::LeftButton, Qt::NoModifier, canvas->rect().center());
+        QTest::qWait(150);
+        QTest::mouseRelease(canvas, Qt::LeftButton, Qt::NoModifier, canvas->rect().center());
+        QVERIFY(editor.autosaveNow());
+        QVERIFY(wp::pendingAutosave().has_value());
+        edited = document->world().cells;
+        // A crash: the editor goes away without a clean close, leaving the copy behind.
+    }
+    QVERIFY(wp::pendingAutosave().has_value());
+    wp::Editor recovered;
+    QVERIFY(recovered.offerRecovery(false));
+    auto *document = recovered.findChild<wp::Document *>();
+    QVERIFY(document->world().cells == *edited);
+    QVERIFY(!document->history().isClean());
+    const auto saved = directory.filePath("recovered.wpnative");
+    wp::writeWorkspace(document->project(), saved);
+    document->history().setClean();
+    wp::clearAutosave();
+    QVERIFY(!wp::pendingAutosave().has_value());
+    qunsetenv("WP_AUTOSAVE_DIR");
+}
+
+void DesktopChecks::recentProjectsAndShortcuts() {
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    QStringList files;
+    for (const auto *name : {"first.wpnative", "second.wpnative"}) {
+        files.append(directory.filePath(QString::fromLatin1(name)));
+        wp::writeWorkspace(wp::Project{{{wp::Overworld, wp::generate("Recent", QRect(0, 0, 128, 128), 1, 62, wp::Landscape::Flat)}}}, files.last());
+    }
+    wp::Editor editor;
+    QVERIFY(editor.open(files[0]));
+    QVERIFY(editor.open(files[1]));
+    QCOMPARE(wp::recentProjects().mid(0, 2), (QStringList{QFileInfo(files[1]).absoluteFilePath(), QFileInfo(files[0]).absoluteFilePath()}));
+    QVERIFY(editor.open(files[0]));
+    QCOMPARE(wp::recentProjects().first(), QFileInfo(files[0]).absoluteFilePath());
+    QCOMPARE(wp::recentProjects().count(QFileInfo(files[0]).absoluteFilePath()), 1);
+    // The welcome screen lists them; activating one opens it.
+    QTimer::singleShot(0, [&] {
+        auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+        QVERIFY(dialog && dialog->objectName() == "Welcome");
+        auto *list = dialog->findChild<QListWidget *>("RecentProjects");
+        QVERIFY(list && list->count() >= 2);
+        QCOMPARE(list->item(0)->data(Qt::UserRole).toString(), QFileInfo(files[0]).absoluteFilePath());
+        if (const auto shot = qEnvironmentVariable("WP_WELCOME_SCREENSHOT"); !shot.isEmpty()) { dialog->grab().save(shot); }
+        emit list->itemActivated(list->item(1));
+    });
+    editor.showWelcome();
+    QCOMPARE(editor.findChild<wp::Document *>()->world().name, QString("Recent"));
+    // The cheatsheet lists tool keys and menu shortcuts.
+    QTimer::singleShot(0, [] {
+        auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+        QVERIFY(dialog && dialog->objectName() == "Shortcuts");
+        auto *table = dialog->findChild<QTableWidget *>("ShortcutTable");
+        QVERIFY(table && table->rowCount() > 20);
+        QStringList actions;
+        for (int row = 0; row < table->rowCount(); ++row) { actions.append(table->item(row, 0)->text()); }
+        QVERIFY(actions.contains("Raise tool"));
+        QVERIFY(actions.contains("History panel"));
+        QVERIFY(actions.contains("Place object"));
+        if (const auto shot = qEnvironmentVariable("WP_SHORTCUTS_SCREENSHOT"); !shot.isEmpty()) { dialog->grab().save(shot); }
+        dialog->reject();
+    });
+    editor.showShortcuts();
+    for (const auto &file : files) { wp::forgetProject(file); }
+}
+
 int main(int argc, char **argv) {
+    // Recent projects and recovery copies go to throwaway test locations, never the user's own.
+    QStandardPaths::setTestModeEnabled(true);
     QApplication app(argc, argv);
     wp::installTheme(app);
     DesktopChecks test;
