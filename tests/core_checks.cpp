@@ -1840,6 +1840,14 @@ int main(int argc, char **argv) {
             require(document.world().cells == before.cells && document.world().maxHeight == before.maxHeight, "Undo restores the build limits");
             document.history().redo();
             require(document.world().cells == after.cells && document.world().maxHeight == after.maxHeight, "Redo applies them again");
+            if (highestY(after) > MaxY) {
+                // Brushes reach the new build height.
+                Document painter;
+                painter.replace(document.project());
+                const Brush brush{.tool = Tool::Raise, .shape = BrushShape::Square, .radius = 2, .strength = 100};
+                for (int i = 0; i < 2000 && painter.world().at({20, 20}).height <= MaxY; ++i) { painter.applyBrush(brush, {20, 20}); }
+                require(painter.world().at({20, 20}).height > MaxY, "The Raise brush reaches above the standard build height");
+            }
             bool refused = false;
             try { writeLegacyCopy(imported.sourceBytes, document.project(), arguments[3]); } catch (const std::runtime_error &) { refused = true; }
             require(refused, "An edited Java copy refuses changed build limits");

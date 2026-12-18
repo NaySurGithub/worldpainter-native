@@ -71,8 +71,8 @@ Terrain themedTerrain(float height, int sea, double slope = 0) {
     return Terrain::Grass;
 }
 
-float quantizedHeight(float height) {
-    return int((std::clamp(height, float(MinY), float(MaxY)) - MinY) * 256) / 256.0f + MinY;
+float quantizedHeight(float height, int lowest = MinY, int highest = MaxY) {
+    return int((std::clamp(height, float(lowest), float(highest)) - MinY) * 256) / 256.0f + MinY;
 }
 
 int blockHeight(const Cell &cell) { return int(std::floor(double(cell.height) + 0.5)); }
@@ -2432,7 +2432,7 @@ void Document::fillArea(QPoint point) {
     const bool theme = mode == FillMode::RaiseAndTheme || (!raise && inverted_ && brush_.tool == Tool::Paint);
     const auto start = std::as_const(world_).at(point);
     const int targetHeight = blockHeight(start) + 1;
-    if (raise && targetHeight > MaxY) { return; }
+    if (raise && targetHeight > highestY(world_)) { return; }
     const auto intensity = intensityField(brush_.layer);
     const bool cover = world_.bitLayerPaint(brush_.groundCover) != nullptr;
     const bool pockets = world_.nibbleLayerPaint(brush_.undergroundPockets) != nullptr;
@@ -2494,7 +2494,7 @@ void Document::fillArea(QPoint point) {
     QRect dirty;
     for (const auto column : region) {
         auto cell = std::as_const(world_).at(column);
-        if (raise) { cell.setRawHeight((targetHeight - MinY) * 256); }
+        if (raise) { cell.setRawHeight((targetHeight - MinY) * 256, lowestY(world_), highestY(world_)); }
         if (theme) {
             const auto prior = cell.terrain;
             if (applyTheme) { applyTheme(column, cell); }
@@ -2554,7 +2554,7 @@ void Document::flood(QPoint point) {
     const bool swapType = wet && hasLayer(source, Layer::Lava) != brush_.floodWithLava;
     const int height = std::max(terrain, int(source.water));
     const int desired = height + (inverted_ ? -1 : 1);
-    if (!swapType && (desired < MinY || desired > MaxY)) { return; }
+    if (!swapType && (desired < lowestY(world_) || desired > highestY(world_))) { return; }
     QRect dirty;
     std::deque<QPoint> pending;
     const auto enqueue = [&](QPoint neighbor) {
@@ -2701,7 +2701,7 @@ void Document::raisePyramid(QPoint center, bool rotated) {
     if (!world_.contains(center)) { return; }
     auto summit = world_.at(center);
     float height = summit.height;
-    if (height < MaxY - 0.5f) { summit.setRawHeight(summit.rawHeight() + 256); }
+    if (height < highestY(world_) - 0.5f) { summit.setRawHeight(summit.rawHeight() + 256, lowestY(world_), highestY(world_)); }
     summit.terrain = Terrain::Sandstone;
     QRect dirty;
     changeCell(center, summit, dirty);
@@ -2710,12 +2710,12 @@ void Document::raisePyramid(QPoint center, bool rotated) {
         if (!world_.contains(location)) { return true; }
         auto cell = world_.at(location);
         if (cell.height >= height) { return false; }
-        cell.setRawHeight(qint32((height - MinY) * 256));
+        cell.setRawHeight(qint32((height - MinY) * 256), lowestY(world_), highestY(world_));
         cell.terrain = Terrain::Sandstone;
         changeCell(location, cell, dirty);
         return true;
     };
-    for (int ring = 1; ring < MaxY - MinY + 1; ++ring, --height) {
+    for (int ring = 1; ring < highestY(world_) - lowestY(world_) + 1; ++ring, --height) {
         bool raised = false;
         if (rotated) {
             for (int i = 0; i < ring; ++i) {
@@ -2864,10 +2864,13 @@ void Document::applyStamp(QPointF point) {
     const auto center = point.toPoint();
     const bool oneTile = ((center.x() - reach) >> 7) == ((center.x() + reach) >> 7) &&
                          ((center.y() - reach) >> 7) == ((center.y() + reach) >> 7);
-    const float peak = world_.contains(center) ? world_.at(center).height - MinY : 0;
-    const float peakHeight = std::clamp(peak + (inverted_ ? -heightAdjustment : heightAdjustment), 0.0f, float(MaxY - MinY));
-    const auto minimum = float(brush_.outsideElevation ? brush_.maxHeight : brush_.minHeight);
-    const auto maximum = float(brush_.outsideElevation ? brush_.minHeight : brush_.maxHeight);
+    // The dimension's build limits; a brush range left at the native default range covers them.
+    const int bottom = lowestY(world_), top = highestY(world_);
+    const int brushMin = brush_.minHeight == MinY ? bottom : brush_.minHeight, brushMax = brush_.maxHeight == MaxY ? top : brush_.maxHeight;
+    const float peak = world_.contains(center) ? world_.at(center).height - bottom : 0;
+    const float peakHeight = std::clamp(peak + (inverted_ ? -heightAdjustment : heightAdjustment), 0.0f, float(top - bottom));
+    const auto minimum = float(brush_.outsideElevation ? brushMax : brushMin);
+    const auto maximum = float(brush_.outsideElevation ? brushMin : brushMax);
     static const PerlinNoise mountainNoise(67);
     constexpr float MountainBlobSize = 32.771f;
     QRect dirty;
@@ -2910,9 +2913,9 @@ void Document::applyStamp(QPointF point) {
                     const float allowed = (0.5f - std::abs(weight - 0.5f)) / 5;
                     const float noise = mountainNoise.sample(x / MountainBlobSize, z / MountainBlobSize);
                     const float noisyWeight = std::clamp(weight + noise * allowed * weight, 0.0f, 1.0f);
-                    constexpr float MaxRange = MaxY - MinY;
+                    const float MaxRange = float(top - bottom);
                     const float height = (inverted_ ? std::max(MaxRange - (MaxRange - peakHeight) * noisyWeight, 0.0f)
-                                                     : std::min(peakHeight * noisyWeight, MaxRange)) + MinY;
+                                                     : std::min(peakHeight * noisyWeight, MaxRange)) + float(bottom);
                     if (inverted_ ? height < current.height : height > current.height) { next.height = height; }
                     break;
                 }
@@ -3004,7 +3007,7 @@ void Document::applyStamp(QPointF point) {
                 case Tool::RotatedPyramid: break;
             }
             if (next.height != current.height) {
-                next.height = quantizedHeight(next.height);
+                next.height = quantizedHeight(next.height, bottom, top);
                 next.rawHeightOverride = Cell::NoRawOverride;
             }
             changeCell({x, z}, next, dirty);

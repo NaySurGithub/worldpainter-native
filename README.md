@@ -91,7 +91,7 @@ This is a work in progress. These features are not ported yet:
 
 - bo3 objects with `RandomBlock` lines save only in `.wpnative` (WorldPainter itself can't save them in a Java project)
 - floor and roof layers of Custom Cave/Tunnel layers other than Plants, Ground Cover and Custom Objects
-- changing the build limits or target platform in Change height
+- build limits other than the standard ones for Minecraft 1.17 and earlier exports (Java allows 1.17 heights up to 2032 and McRegion heights from 32 to 2048)
 - Java scripts and plugins
 
 [docs/REFERENCE.md](docs/REFERENCE.md) has every feature in detail and how the byte-for-byte checks against Java WorldPainter work.
