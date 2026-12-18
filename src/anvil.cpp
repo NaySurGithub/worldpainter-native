@@ -1088,6 +1088,7 @@ LegacyBlock numericBlock(Block block, bool region, const BlockCatalog &catalog) 
     if (block == Block::Tuff || isDeepslate(block)) { return {1}; }
     // (Java writes terracotta as 172 in McRegion too.)
     if (region && block == Block::NetherQuartzOre) { return {87}; }
+    require(int(block) < int(std::size(values)), "Glow lichen has no block ID for this Minecraft format.");
     return values[int(block)];
 }
 
@@ -1207,14 +1208,14 @@ QByteArray legacyChunkData(int x, int z, Edition edition, qint64 now, const std:
             const auto nibble = quint8(from[fromIndex / 2]) >> ((fromIndex & 1) * 4);
             setNibble(to, toIndex, nibble & 15);
         };
-        for (int y = 0; y <= top; ++y) {
+        for (int y = 0; y <= top && y / ChunkSize < int(sections.size()); ++y) {
             const auto &states = sections[y / ChunkSize];
             for (int i = 0; i < ChunkColumns; ++i) {
                 const int offset = y + (i / 16 + (i % 16) * 16) * 128;
                 const auto block = numericBlock(states[(y % 16) * ChunkColumns + i], true, catalog);
                 blocks[offset] = char(block.id);
                 setNibble(data, offset, block.data);
-                if (!lighting.sections.empty()) {
+                if (y / ChunkSize < int(lighting.sections.size())) {
                     const auto &light = lighting.sections[y / ChunkSize];
                     const int index = (y % ChunkSize) * ChunkColumns + i;
                     copyLight(skyLight, light.sky, offset, index);
@@ -2091,7 +2092,9 @@ private:
             }
             material = resolveTerrainMaterial(state.get("Name").text, std::move(values));
             material.propertyOrder = std::move(order);
-            if (material.blockType < 0) {
+            // Glow lichen has no legacy block ID, like Java's Material.
+            const bool lichen = block >= Block::LichenDown && block <= Block::WetLichenWest;
+            if (material.blockType < 0 && !lichen) {
                 const auto legacy = numericBlock(block, false, catalog_);
                 material.blockType = legacy.id;
                 material.blockData = legacy.data;
@@ -2866,7 +2869,8 @@ private:
     int dx1_ = 0, dx2_ = 0, dy1_ = 0, dy2_ = 0, dz1_ = 0, dz2_ = 0;
     int cx1_ = 0, cz1_ = 0, cx2_ = 0, cz2_ = 0;
     std::vector<int> maxHeights_;
-    std::vector<Traits> traits_;
+    // A deque keeps the references traits() hands out valid while it grows.
+    std::deque<Traits> traits_;
 };
 
 // Chunk access for BlockPropertiesCalculator over the export cache of a fixup.

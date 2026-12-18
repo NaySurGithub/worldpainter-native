@@ -847,6 +847,12 @@ void Editor::updateDimensionChoices() {
     dimensions_->setCurrentIndex(int(dimensionKeys_.indexOf(document_.activeDimension())));
 }
 
+Editor::~Editor() {
+    // The document outlives the widgets: clearing its undo stack on destruction must not update widgets already gone.
+    disconnect(&document_.history(), nullptr, this, nullptr);
+    disconnect(&document_, nullptr, this, nullptr);
+}
+
 void Editor::updateDocumentLabels() {
     const auto &world = document_.world();
     const auto mark = document_.history().isClean() ? QString{} : QStringLiteral("  •");
