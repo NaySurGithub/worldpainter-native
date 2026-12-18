@@ -28,6 +28,14 @@ public:
     void endSelectionCopy();
     void beginTextPlacement(QImage image, QPoint anchor, Brush paint, AnnotationSettings settings);
     void endTextPlacement();
+    // Places an object by mouse: a ghost of its footprint follows the pointer; R turns it, M mirrors it, the wheel
+    // raises or lowers it, a click places it (repeatable) and Escape or a secondary click stops.
+    void beginObjectPlacement(CustomObject object);
+    void endObjectPlacement();
+    bool placingObject() const { return objectPlacement_.has_value(); }
+    void rotatePlacement();
+    void mirrorPlacement();
+    void raisePlacement(int blocks);
 
 signals:
     void cursorMoved(QPoint point);
@@ -36,9 +44,12 @@ signals:
     void sampled(Cell cell);
     void selectionCopyFinished();
     void textPlacementFinished();
+    void objectPlacementFinished();
+    void objectPlacementChanged(QString status);
     void placementError(QString message);
 
 protected:
+    bool event(QEvent *event) override;
     void paintEvent(QPaintEvent *event) override;
     void resizeEvent(QResizeEvent *event) override;
     void mousePressEvent(QMouseEvent *event) override;
@@ -79,6 +90,14 @@ private:
         AnnotationSettings settings;
     };
     std::optional<TextPlacement> textPlacement_;
+    struct ObjectPlacement {
+        CustomObject object;
+        int rotation = 0, mirror = 0, heightOffset = 0;
+        QImage footprint;
+        QPoint offset;
+    };
+    std::optional<ObjectPlacement> objectPlacement_;
+    void refreshPlacement();
     struct OverlayImage { QSize pixels; QImage image; };
     QHash<QString, OverlayImage> overlays_;
     QHash<QString, QImage> groundCoverPatterns_;

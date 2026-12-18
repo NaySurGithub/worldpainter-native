@@ -1,5 +1,7 @@
 #include <limits>
 #include "mcp_server.h"
+#include "generation.h"
+#include "custom_objects.h"
 #include "plants.h"
 #include "biome_studio.h"
 #include "anvil.h"
@@ -303,6 +305,12 @@ public:
 private:
     QJsonArray availableTools() const {
         const auto coordinate = integerSchema(-30000000, 30000000);
+        const QJsonObject ruleSchema{{"type", "array"}, {"items", QJsonObject{{"type", "object"}, {"properties", QJsonObject{
+            {"biome", QJsonObject{{"type", "string"}, {"description", "A studio preset name (Forest, Pine taiga, Desert, Beach, Snowy mountain, "
+                                                                     "Swamp, Jungle, Mesa, Mushroom island, Flower meadow) or a studio biome id."}}},
+            {"minHeight", QJsonObject{{"type", "integer"}}}, {"maxHeight", QJsonObject{{"type", "integer"}}},
+            {"minSlope", QJsonObject{{"type", "number"}}}, {"maxSlope", QJsonObject{{"type", "number"}}},
+            {"underwater", QJsonObject{{"type", "boolean"}}}}}, {"required", QJsonArray{"biome"}}}}};
         const QJsonObject flag{{"type", "boolean"}};
         QJsonArray tools{
             tool("world_info", "Describe the open terrain project, its bounds, custom materials, and custom layers.", schema(), true),
@@ -332,6 +340,27 @@ private:
                         {"createNewTiles", flag}, {"blendEdges", flag}}, {"x", "z"}), false),
             tool("combined_layer_apply", "Convert a Combined Layer's paint into its terrain, biome and component layers as one undoable edit.",
                 schema({{"layerId", QJsonObject{{"type", "string"}, {"description", "A Combined Layer ID from world_info."}}}}, {"layerId"}), false),
+            tool("object_place", "Stamp an object file (.schematic, .schem, .nbt, .bo2 or .bo3) onto the terrain at X and Z as one undoable edit. "
+                 "It exports block for block where placed; its origin sits on the terrain plus heightOffset.",
+                schema({{"file", QJsonObject{{"type", "string"}, {"description", "Absolute path of the object file."}}},
+                        {"x", coordinate}, {"z", coordinate}, {"rotation", integerSchema(0, 3)}, {"mirror", integerSchema(0, 2)},
+                        {"heightOffset", integerSchema(-256, 256)}}, {"file", "x", "z"}), false),
+            tool("generate_terrain",
+                 "Replace the open project with new terrain and paint Biome Studio biomes on it by elevation, slope and water. "
+                 "Give a plain description (for example \"a snowy mountain range with pine forests and beaches, seed 7\") and/or explicit "
+                 "settings; explicit settings win. Rules are tried in order and the first match paints a column.",
+                 schema({{"description", QJsonObject{{"type", "string"}}},
+                         {"name", QJsonObject{{"type", "string"}}},
+                         {"landscape", QJsonObject{{"type", "string"}, {"enum", QJsonArray{"archipelago", "mountains", "hills", "flat"}}}},
+                         {"width", integerSchema(64, 4096)}, {"depth", integerSchema(64, 4096)},
+                         {"seed", QJsonObject{{"type", "integer"}}}, {"seaLevel", integerSchema(-64, 300)},
+                         {"rules", ruleSchema}}, {}), false),
+            tool("paint_biome_rules", "Paint Biome Studio biomes on the existing terrain by elevation, slope and water, as one undoable edit.",
+                 schema({{"rules", ruleSchema}}, {"rules"}), false),
+            tool("object_list", "List the objects placed by hand in the open dimension with their footprints.", schema(), true),
+            tool("object_remove", "Remove the hand-placed objects whose footprint touches a rectangle, as one undoable edit.",
+                schema({{"x", coordinate}, {"z", coordinate}, {"width", integerSchema(1, 65536)}, {"depth", integerSchema(1, 65536)}},
+                       {"x", "z", "width", "depth"}), false),
             tool("studio_presets", "List the Biome Studio's ready-made biomes as JSON descriptions to start from.", schema(), true),
             tool("studio_list", "List the Biome Studio biomes in the open dimension with their JSON descriptions.", schema(), true),
             tool("studio_save",
@@ -505,6 +534,76 @@ private:
             if (!readStudioBiome(document_.world(), id)) { throw std::invalid_argument("Choose a biome id from studio_list."); }
             removeStudioBiome(document_, id);
             return {{"changed", true}};
+        }
+        if (tool == "generate_terrain" || tool == "paint_biome_rules") {
+            const auto readRules = [&](const QJsonValue &value) {
+                QVector<GenerationRule> rules;
+                for (const auto &entry : value.toArray()) {
+                    const auto rule = entry.toObject();
+                    GenerationRule parsed{rule.value("biome").toString()};
+                    if (parsed.biome.isEmpty()) { throw std::invalid_argument("Each rule needs a biome."); }
+                    if (rule.contains("minHeight")) { parsed.minHeight = rule.value("minHeight").toInt(); }
+                    if (rule.contains("maxHeight")) { parsed.maxHeight = rule.value("maxHeight").toInt(); }
+                    if (rule.contains("minSlope")) { parsed.minSlope = rule.value("minSlope").toDouble(); }
+                    if (rule.contains("maxSlope")) { parsed.maxSlope = rule.value("maxSlope").toDouble(); }
+                    if (rule.contains("underwater")) { parsed.underwater = rule.value("underwater").toBool(); }
+                    rules.append(parsed);
+                }
+                return rules;
+            };
+            GenerationResult result;
+            QJsonObject summary;
+            if (tool == "paint_biome_rules") {
+                result = paintBiomeRules(document_, readRules(arguments.value("rules")));
+            } else {
+                auto request = generationFromDescription(arguments.value("description").toString());
+                if (arguments.contains("name")) { request.name = arguments.value("name").toString(); }
+                if (arguments.contains("landscape")) {
+                    const auto landscape = arguments.value("landscape").toString();
+                    request.landscape = landscape == "archipelago" ? Landscape::Archipelago : landscape == "mountains" ? Landscape::Mountains
+                                      : landscape == "flat" ? Landscape::Flat : Landscape::Hills;
+                }
+                if (arguments.contains("width")) { request.width = arguments.value("width").toInt(); }
+                if (arguments.contains("depth")) { request.depth = arguments.value("depth").toInt(); }
+                if (arguments.contains("seed")) { request.seed = arguments.value("seed").toInteger(); }
+                if (arguments.contains("seaLevel")) { request.seaLevel = arguments.value("seaLevel").toInt(); }
+                if (arguments.contains("rules")) { request.rules = readRules(arguments.value("rules")); }
+                result = generateTerrain(document_, request);
+                static const char *landscapes[]{"archipelago", "mountains", "hills", "flat"};
+                summary = QJsonObject{{"name", request.name}, {"landscape", landscapes[int(request.landscape)]}, {"width", request.width},
+                                      {"depth", request.depth}, {"seed", request.seed}, {"seaLevel", request.seaLevel}};
+            }
+            QJsonObject painted;
+            for (auto it = result.paintedColumns.cbegin(); it != result.paintedColumns.cend(); ++it) { painted.insert(it.key(), it.value()); }
+            summary.insert("changed", true);
+            summary.insert("biomes", QJsonArray::fromStringList(result.biomeIds));
+            summary.insert("paintedColumns", painted);
+            return summary;
+        }
+        if (tool == "object_place") {
+            const auto file = arguments.value("file").toString();
+            if (file.isEmpty() || !QFileInfo(file).isFile()) { throw std::invalid_argument("file must be an existing object file."); }
+            document_.stampObject(loadCustomObject(file), location(arguments), arguments.value("rotation").toInt(),
+                                  arguments.value("mirror").toInt(), arguments.value("heightOffset").toInt());
+            const auto &stamp = document_.world().stamps.last();
+            const auto footprint = stampFootprint(stamp);
+            return {{"changed", true}, {"index", int(document_.world().stamps.size()) - 1}, {"y", stamp.z},
+                    {"footprint", QJsonObject{{"x", footprint.x()}, {"z", footprint.y()}, {"width", footprint.width()}, {"depth", footprint.height()}}}};
+        }
+        if (tool == "object_list") {
+            QJsonArray objects;
+            for (const auto &stamp : document_.world().stamps) {
+                const auto footprint = stampFootprint(stamp);
+                objects.append(QJsonObject{{"name", stamp.object.name}, {"x", stamp.position.x()}, {"z", stamp.position.y()}, {"y", stamp.z},
+                    {"rotation", stamp.rotation}, {"mirror", stamp.mirror},
+                    {"footprint", QJsonObject{{"x", footprint.x()}, {"z", footprint.y()}, {"width", footprint.width()}, {"depth", footprint.height()}}}});
+            }
+            return {{"objects", objects}};
+        }
+        if (tool == "object_remove") {
+            const auto before = document_.world().stamps.size();
+            document_.removeStamps(QRect(location(arguments), QSize(arguments.value("width").toInt(), arguments.value("depth").toInt())));
+            return {{"changed", document_.world().stamps.size() != before}, {"removed", int(before - document_.world().stamps.size())}};
         }
         if (tool == "combined_layer_apply") {
             const auto area = document_.applyCombinedLayer(arguments.value("layerId").toString());

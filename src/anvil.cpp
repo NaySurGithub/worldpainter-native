@@ -7111,6 +7111,14 @@ static void exportDimension(const World &world, const World *ceiling, const QMap
                 }
             }
         }
+        // Objects placed by hand: each region writes the part of every object that falls inside it.
+        if (!world.stamps.isEmpty()) {
+            const QRect exportedArea(rx * 512, rz * 512, 512, 512);
+            CacheObjectWorld target(cache, catalog, minY, maxY + 1, settings.edition != Edition::Java112 && settings.edition != Edition::McRegion);
+            for (const auto &stamp : world.stamps) {
+                if (stampFootprint(stamp).intersects(exportedArea)) { renderStamp(world, stamp, target, exportedArea, pattern.bottomless()); }
+            }
+        }
         phase("frost+annotations");
         if (frostLayer) {
             const int maxHeight = maxY + 1;

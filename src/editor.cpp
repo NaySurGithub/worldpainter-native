@@ -2,6 +2,7 @@
 #include <QHBoxLayout>
 #include <QGroupBox>
 #include "editor.h"
+#include "custom_objects.h"
 #include "custom_objects_dialog.h"
 #include "tunnel_dialog.h"
 #include "combined_layers.h"
@@ -305,6 +306,11 @@ void Editor::buildWorkspace() {
     connect(canvas_, &Canvas::selectionCopyFinished, this, [this] { selectTool(canvas_->brush().tool); });
     connect(canvas_, &Canvas::textPlacementFinished, this, [this] { selectTool(canvas_->brush().tool); });
     connect(canvas_, &Canvas::placementError, this, &Editor::showError);
+    connect(canvas_, &Canvas::objectPlacementChanged, this, [this](const QString &status) {
+        toolLabel_->setText("Place object");
+        toolHint_->setText(status);
+    });
+    connect(canvas_, &Canvas::objectPlacementFinished, this, [this] { selectTool(canvas_->brush().tool); });
 }
 
 QWidget *Editor::buildHeader() {
@@ -751,6 +757,10 @@ void Editor::buildMenus() {
     edit->addAction("Custom Objects…", this, &Editor::manageObjectLayers)->setObjectName("CustomObjectsAction");
     edit->addAction("Underground Pockets…", this, &Editor::manageUndergroundPockets)->setObjectName("UndergroundPocketsAction");
     edit->addAction("Combined Layers…", this, &Editor::manageCombinedLayers)->setObjectName("CombinedLayersAction");
+    edit->addSeparator();
+    auto *place = edit->addAction("Place object…", QKeySequence(QStringLiteral("O")), this, [this] { placeObject(); });
+    place->setObjectName("PlaceObjectAction");
+    place->setToolTip("Stamp a .schematic, .schem, .nbt, .bo2 or .bo3 file onto the map by hand");
     edit->addAction("Biome Studio…", this, &Editor::openBiomeStudio)->setObjectName("BiomeStudioAction");
     edit->addAction("Tree layers…", this, &Editor::manageTreeLayers)->setObjectName("TreeLayersAction");
     edit->addAction("Dimension export settings…", this, &Editor::editDimensionExportSettings)->setObjectName("DimensionExportSettingsAction");
@@ -1882,6 +1892,19 @@ void Editor::manageCombinedLayers() {
     }
 }
 
+bool Editor::placeObject(QString path) {
+    if (path.isEmpty()) {
+        QStringList patterns;
+        for (const auto &suffix : customObjectFileSuffixes()) { patterns.append("*." + suffix); }
+        path = QFileDialog::getOpenFileName(this, "Place an object", layerPresetDirectory_,
+                                            QStringLiteral("Objects (%1)").arg(patterns.join(' ')));
+        if (path.isEmpty()) { return false; }
+    }
+    try { canvas_->beginObjectPlacement(loadCustomObject(path)); }
+    catch (const std::exception &error) { showError(QString::fromUtf8(error.what())); return false; }
+    return true;
+}
+
 void Editor::placeText() {
     if (busy_) { return; }
     auto paint = canvas_->brush();
@@ -2320,6 +2343,11 @@ bool Editor::save(bool choosePath) {
 void Editor::saveLegacy() {
     if (busy_) { return; }
     document_.endStroke();
+    const auto dimensions = document_.project().dimensions;
+    const bool stamped = std::any_of(dimensions.cbegin(), dimensions.cend(), [](const World &world) { return !world.stamps.isEmpty(); });
+    if (stamped && QMessageBox::question(this, "Placed objects",
+            "Java WorldPainter has no hand-placed objects, so the .world file will not include them. They stay in your "
+            ".wpnative project and in Minecraft exports. Save the Java copy anyway?") != QMessageBox::Yes) { return; }
     QFileDialog dialog(this, document_.hasLegacySource() ? "Save Java WorldPainter copy" : "Save as Java WorldPainter project");
     dialog.setAcceptMode(QFileDialog::AcceptSave);
     dialog.setNameFilter("Java WorldPainter project (*.world)");

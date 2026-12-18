@@ -31,6 +31,8 @@
 #include <QTableWidget>
 #include <QToolButton>
 #include <QDockWidget>
+#include <QWheelEvent>
+#include <cmath>
 #include <QUndoView>
 
 namespace {
@@ -54,6 +56,7 @@ private slots:
     void biomeStudio();
     void blockPicker();
     void historyPanel();
+    void placeObjectByMouse();
 };
 
 void DesktopChecks::paintUndoAndOpenMcp() {
@@ -703,6 +706,39 @@ void DesktopChecks::historyPanel() {
     view->setCurrentIndex(view->model()->index(2, 0));
     QCOMPARE(document->history().index(), 2);
     QVERIFY(document->world().cells != original);
+}
+
+void DesktopChecks::placeObjectByMouse() {
+    wp::Editor editor;
+    editor.resize(1280, 800);
+    editor.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&editor));
+    auto *canvas = editor.findChild<wp::Canvas *>();
+    auto *document = editor.findChild<wp::Document *>();
+    canvas->fitWorld();
+    QVERIFY(editor.placeObject(QStringLiteral(WP_FIXTURES_DIR "/objects/tower.schematic")));
+    QVERIFY(canvas->placingObject());
+    const QPoint center = canvas->rect().center();
+    QTest::mouseMove(canvas, center);
+    QTest::keyClick(canvas, Qt::Key_R);
+    QTest::keyClick(canvas, Qt::Key_M);
+    QWheelEvent up(QPointF(center), canvas->mapToGlobal(QPointF(center)), {}, QPoint(0, 120), Qt::NoButton, Qt::NoModifier, Qt::NoScrollPhase, false);
+    QApplication::sendEvent(canvas, &up);
+    QApplication::sendEvent(canvas, &up);
+    const auto shot = qEnvironmentVariable("WP_PLACE_SCREENSHOT");
+    if (!shot.isEmpty()) { QVERIFY(editor.grab().save(shot)); }
+    QTest::mouseClick(canvas, Qt::LeftButton, Qt::NoModifier, center);
+    QTest::mouseClick(canvas, Qt::LeftButton, Qt::NoModifier, center + QPoint(60, 0));
+    QCOMPARE(document->world().stamps.size(), 2);
+    const auto &stamp = document->world().stamps.first();
+    QCOMPARE(stamp.rotation, 1);
+    QCOMPARE(stamp.mirror, 1);
+    QCOMPARE(stamp.z, int(std::floor(document->world().at(stamp.position).height + 0.5)) + 3);
+    QCOMPARE(document->history().count(), 2);
+    QTest::keyClick(canvas, Qt::Key_Escape);
+    QVERIFY(!canvas->placingObject());
+    document->history().undo();
+    QCOMPARE(document->world().stamps.size(), 1);
 }
 
 int main(int argc, char **argv) {

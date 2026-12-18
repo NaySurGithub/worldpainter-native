@@ -1,3 +1,6 @@
+#include "generation.h"
+#include "biome_studio.h"
+#include "custom_objects.h"
 #include <QProcess>
 #include "biome_studio.h"
 #include "combined_layers.h"
@@ -941,6 +944,24 @@ static void checkNativeFormatVersions() {
         require(read.factoryTransforms == transformed.factoryTransforms && sameCells(read, expected),
                 "Early format 30 transform files with shorter cells still load");
     }
+}
+
+// The block names in the palettes of one exported 1.18+ chunk.
+static QSet<QString> chunkBlockNames(const QString &region, int chunkX, int chunkZ) {
+    QFile file(region);
+    if (!file.open(QIODevice::ReadOnly)) { return {}; }
+    const auto bytes = file.readAll();
+    const int index = (chunkX & 31) + (chunkZ & 31) * 32;
+    const auto entry = qFromBigEndian<quint32>(bytes.constData() + index * 4);
+    const qsizetype offset = qsizetype(entry >> 8) * 4096;
+    if (!offset || offset + 5 > bytes.size()) { return {}; }
+    const auto length = qFromBigEndian<quint32>(bytes.constData() + offset);
+    const auto root = wp::nbt::read(wp::nbt::unzip(QByteArrayView(bytes).sliced(offset + 5, length - 1), 64 * 1024 * 1024));
+    QSet<QString> names;
+    for (const auto &section : root.get("sections").children) {
+        for (const auto &state : section.get("block_states").get("palette").children) { names.insert(state.get("Name").text); }
+    }
+    return names;
 }
 
 int main(int argc, char **argv) {
@@ -2091,6 +2112,87 @@ int main(int argc, char **argv) {
                     "Removing a studio biome removes its parts");
             const auto preview = renderStudioPreview(presets[0], 96);
             require(preview.size() == QSize(96, 96) && preview.pixelColor(10, 10).alpha() == 255, "The studio renders a preview");
+            return 0;
+        }
+        if (arguments.size() == 2 && arguments[1] == "--generate-terrain") {
+            using namespace wp;
+            auto request = generationFromDescription("A small snowy mountain range named Frostpeak with pine forests and beaches, seed 42");
+            require(request.landscape == Landscape::Mountains && request.width == 256 && request.seed == 42 && request.name == "Frostpeak",
+                    "The description sets the landscape, size, seed and name");
+            QStringList biomes;
+            for (const auto &rule : request.rules) { biomes.append(rule.biome); }
+            require(biomes.contains("Snowy mountain") && biomes.contains("Pine taiga") && biomes.contains("Beach") && !biomes.contains("Desert"),
+                    "The description picks the biomes it names");
+            require(generationFromDescription("tropical islands").landscape == Landscape::Archipelago, "Islands make an archipelago");
+            Document document;
+            const auto result = generateTerrain(document, request);
+            require(document.world().bounds.width() == 256 && document.world().name == "Frostpeak", "The new map has the requested size");
+            require(result.biomeIds.size() == 3, "Each named biome is added once");
+            int painted = 0;
+            for (const auto &id : result.biomeIds) {
+                require(readStudioBiome(document.world(), id).has_value(), "Painted biomes are studio biomes");
+                painted += result.paintedColumns.value(id);
+            }
+            require(painted > 0 && painted <= 256 * 256, "Rules paint the terrain");
+            // A snowy rule only paints high ground.
+            const auto snowy = result.biomeIds.first();
+            const auto &world = document.world();
+            for (int z = world.bounds.top(); z <= world.bounds.bottom(); z += 7) {
+                for (int x = world.bounds.left(); x <= world.bounds.right(); x += 7) {
+                    if (world.combinedLayers.value(snowy).intensityAt({x, z})) {
+                        require(std::floor(world.at({x, z}).height + 0.5) >= request.seaLevel + 40, "Snow sits above its elevation");
+                    }
+                }
+            }
+            require(document.history().count() == 1 + result.biomeIds.size(), "Each biome and the painting are undoable edits");
+            document.history().undo();
+            for (const auto &id : result.biomeIds) {
+                require(document.world().combinedLayers.value(id).tiles.isEmpty(), "Undo removes the painted biomes");
+            }
+            bool rejected = false;
+            try { paintBiomeRules(document, {{"Volcano"}}); } catch (const std::invalid_argument &) { rejected = true; }
+            require(rejected, "Unknown biomes are rejected");
+            return 0;
+        }
+        if (arguments.size() == 3 && arguments[1] == "--stamp-objects") {
+            using namespace wp;
+            const auto tower = loadCustomObject(QDir(arguments[2]).filePath("objects/tower.schematic"));
+            Document document;
+            document.replace(Project{{{Overworld, generate("Stamps", QRect(0, 0, 1024, 512), 77, 62, Landscape::Flat)}}});
+            QSet<QString> objectBlocks;
+            for (const auto &material : tower.palette) { objectBlocks.insert(material.id); }
+            objectBlocks.remove("minecraft:air");
+            require(!objectBlocks.isEmpty(), "The test object has blocks");
+            // One object inside the first region, one across the border between the two regions.
+            document.stampObject(tower, {100, 100}, 1, 2, 3);
+            // Centre the second object on the border at x 512.
+            const auto towerFootprint = stampFootprint(ObjectStamp{tower, {0, 0}, 0, 0, 0});
+            document.stampObject(tower, {512 - towerFootprint.x() - towerFootprint.width() / 2, 300}, 0, 0, 0);
+            require(towerFootprint.width() >= 2, "The test object is at least two blocks wide");
+            require(document.world().stamps.size() == 2 && document.history().count() == 2, "Each placement is one edit");
+            const auto &first = document.world().stamps.first();
+            require(first.rotation == 1 && first.mirror == 2 && first.z == int(std::floor(document.world().at({100, 100}).height + 0.5)) + 4,
+                    "A placement keeps its turn, mirror and height");
+            document.history().undo();
+            require(document.world().stamps.size() == 1, "Undo removes the last placement");
+            document.history().redo();
+            QTemporaryDir directory;
+            require(directory.isValid(), "Could not create a placement test directory");
+            const auto workspace = directory.filePath("stamps.wpnative");
+            writeWorkspace(document.project(), workspace);
+            require(readWorkspace(workspace).dimensions.value(Overworld).stamps == document.world().stamps, "Native projects keep placed objects");
+            ExportSettings settings;
+            settings.edition = ExportSettings::Edition::Java12111;
+            exportAnvil(document.project(), directory.filePath("save"), settings);
+            const auto region = [&](int x) { return directory.filePath(QStringLiteral("save/region/r.%1.0.mca").arg(x)); };
+            const auto has = [&](const QSet<QString> &names) { return std::any_of(objectBlocks.cbegin(), objectBlocks.cend(), [&](const QString &id) { return names.contains(id); }); };
+            require(has(chunkBlockNames(region(0), 100 / 16, 100 / 16)), "The first object is in its chunk");
+            const int borderRow = (300 + towerFootprint.y() + towerFootprint.height() / 2) / 16;
+            require(has(chunkBlockNames(region(0), 31, borderRow)) && has(chunkBlockNames(region(1), 0, borderRow)),
+                    "An object across a region border is written on both sides");
+            require(!has(chunkBlockNames(region(1), 20, 20)), "Other chunks are untouched");
+            document.removeStamps(QRect(0, 0, 200, 200));
+            require(document.world().stamps.size() == 1, "Removing an area removes the objects in it");
             return 0;
         }
         if (arguments.size() == 6 && arguments[1] == "--apply-combined-layer") {

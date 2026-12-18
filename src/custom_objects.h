@@ -134,6 +134,14 @@ std::optional<ObjectPlacementFixup> applyCustomObject(const World &world, const 
                                                       QRect exported, bool bottomless, std::function<int(int x, int y)> heights);
 
 // Native project storage of a world's Custom Objects layers.
+// Hand-placed objects (ObjectStamp): the object as placed, its footprint in WorldPainter columns, and rendering it
+// block for block into the part of target inside clip.
+PlacedObject placeStamp(const ObjectStamp &stamp, bool nameBased);
+QRect stampFootprint(const ObjectStamp &stamp);
+void renderStamp(const World &world, const ObjectStamp &stamp, ObjectWorld &target, QRect clip, bool bottomless);
+QByteArray encodeStamps(const QVector<ObjectStamp> &stamps);
+QVector<ObjectStamp> decodeStamps(const QByteArray &bytes);
+
 QByteArray encodeObjectLayers(const QMap<QString, CustomObjectLayer> &layers);
 QMap<QString, CustomObjectLayer> decodeObjectLayers(const QByteArray &bytes, qsizetype cells);
 

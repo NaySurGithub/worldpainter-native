@@ -550,6 +550,18 @@ struct CombinedLayer {
     bool operator==(const CombinedLayer &) const = default;
 };
 
+// An object placed by hand at one spot (a native addition: Java WorldPainter has no such feature). It exports block
+// for block where it was placed: position is the WorldPainter column (x, Minecraft z), z the height of its origin,
+// rotation the quarter turns clockwise and mirror 0 none, 1 in the X axis, 2 in the Y axis, applied before turning.
+struct ObjectStamp {
+    CustomObject object;
+    QPoint position;
+    int z = 0;
+    int rotation = 0;
+    int mirror = 0;
+    bool operator==(const ObjectStamp &) const = default;
+};
+
 // A Combined Layer preset carries the layer, every custom layer it references and its custom terrain.
 struct CombinedLayerPreset {
     QMap<QString, CombinedLayer> combinedLayers;
@@ -720,6 +732,7 @@ struct World {
     QMap<QString, PlantLayer> plantLayers;
     QMap<QString, CustomObjectLayer> objectLayers;
     QMap<QString, TunnelLayer> tunnelLayers;
+    QVector<ObjectStamp> stamps;
     QVector<QPoint> combinedTileOrder;
     std::optional<AnnotationSettings> annotationSettings;
     // Settings of the tree layers in TreeLayers order; none means the layer's defaults.
@@ -873,6 +886,11 @@ public:
     void setObjectLayer(QString id, std::optional<CustomObjectLayer> settings);
     void setUndergroundPockets(QString id, std::optional<UndergroundPockets> settings);
     void setCombinedLayer(QString id, std::optional<CombinedLayer> settings);
+    // Places an object by hand as one undoable edit. The height is the terrain at its origin plus heightOffset.
+    void stampObject(CustomObject object, QPoint position, int rotation, int mirror, int heightOffset = 0);
+    void removeStamps(QRect area);
+    // Replaces the active dimension's whole state as one undoable edit.
+    void replaceWorld(World world, QString label);
     QRect applyCombinedLayer(const QString &id, std::optional<qint64> seed = {});
     void setAnnotationSettings(AnnotationSettings settings);
     // Dimension.transform for rotations and shifts: rotates the active dimension clockwise by 0, 90, 180 or 270 degrees
@@ -913,6 +931,7 @@ signals:
 
 private:
     friend class StrokeCommand;
+    friend class StampsCommand;
     friend class SpawnCommand;
     friend class ResizeCommand;
     friend class AddDimensionCommand;

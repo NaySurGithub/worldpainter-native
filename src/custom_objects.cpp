@@ -2402,3 +2402,84 @@ CustomObject loadCustomObject(const QString &path) {
 }
 
 } // namespace wp
+
+namespace wp {
+namespace {
+
+// Writes only inside clip, so each region renders its own part of an object that spans several.
+class ClippedObjectWorld final : public ObjectWorld {
+public:
+    ClippedObjectWorld(ObjectWorld &world, QRect clip) : world_(world), clip_(clip) {}
+    const ObjectBlock &blockAt(int x, int y, int z) override { return world_.blockAt(x, y, z); }
+    void setBlock(int x, int y, int z, const TerrainMaterial &material) override {
+        if (clip_.contains(x, y)) { world_.setBlock(x, y, z, material); }
+    }
+    int highestNonAirBlock(int x, int y) override { return world_.highestNonAirBlock(x, y); }
+    int minHeight() const override { return world_.minHeight(); }
+    int maxHeight() const override { return world_.maxHeight(); }
+    bool nameBased() const override { return world_.nameBased(); }
+    bool waterloggedLeaves() const override { return world_.waterloggedLeaves(); }
+    void addBlockEntity(int x, int y, const QByteArray &compound) override {
+        if (clip_.contains(x, y)) { world_.addBlockEntity(x, y, compound); }
+    }
+    void addEntity(double x, double y, double height, const QByteArray &compound) override {
+        if (clip_.contains(int(std::floor(x)), int(std::floor(y)))) { world_.addEntity(x, y, height, compound); }
+    }
+private:
+    ObjectWorld &world_;
+    QRect clip_;
+};
+
+} // namespace
+
+PlacedObject placeStamp(const ObjectStamp &stamp, bool nameBased) {
+    return transformObject(placeObject(stamp.object), stamp.mirror, stamp.rotation, nameBased);
+}
+
+QRect stampFootprint(const ObjectStamp &stamp) {
+    const auto placed = placeStamp(stamp, true);
+    return QRect(stamp.position.x() + placed.offset().x, stamp.position.y() + placed.offset().y, placed.size.x, placed.size.y);
+}
+
+void renderStamp(const World &world, const ObjectStamp &stamp, ObjectWorld &target, QRect clip, bool bottomless) {
+    ClippedObjectWorld clipped(target, clip);
+    ExportContext context{world, clipped, bottomless, {}};
+    render(context, placeStamp(stamp, target.nameBased()), stamp.position.x(), stamp.position.y(), stamp.z);
+}
+
+QByteArray encodeStamps(const QVector<ObjectStamp> &stamps) {
+    CustomObjectLayer holder;
+    holder.name = QStringLiteral("Placed objects");
+    for (const auto &stamp : stamps) { holder.objects.append(stamp.object); }
+    QByteArray bytes;
+    QDataStream stream(&bytes, QIODevice::WriteOnly);
+    stream.setVersion(QDataStream::Qt_6_5);
+    stream << (stamps.isEmpty() ? QByteArray() : encodeObjectLayers({{QStringLiteral("stamps"), holder}})) << quint32(stamps.size());
+    for (const auto &stamp : stamps) {
+        stream << qint32(stamp.position.x()) << qint32(stamp.position.y()) << qint32(stamp.z) << quint8(stamp.rotation) << quint8(stamp.mirror);
+    }
+    return bytes;
+}
+
+QVector<ObjectStamp> decodeStamps(const QByteArray &bytes) {
+    QDataStream stream(bytes);
+    stream.setVersion(QDataStream::Qt_6_5);
+    QByteArray objects;
+    quint32 count = 0;
+    stream >> objects >> count;
+    if (stream.status() != QDataStream::Ok || count > 65536) { throw std::runtime_error("Invalid placed objects."); }
+    if (count == 0) { return {}; }
+    const auto holder = decodeObjectLayers(objects, 0).value(QStringLiteral("stamps"));
+    if (holder.objects.size() != qsizetype(count)) { throw std::runtime_error("Invalid placed objects."); }
+    QVector<ObjectStamp> stamps;
+    for (quint32 i = 0; i < count; ++i) {
+        qint32 x, y, z;
+        quint8 rotation, mirror;
+        stream >> x >> y >> z >> rotation >> mirror;
+        if (stream.status() != QDataStream::Ok || rotation > 3 || mirror > 2) { throw std::runtime_error("Invalid placed objects."); }
+        stamps.append({holder.objects[i], QPoint(x, y), z, rotation, mirror});
+    }
+    return stamps;
+}
+
+} // namespace wp

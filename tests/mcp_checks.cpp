@@ -1,3 +1,4 @@
+#include "biome_studio.h"
 #include "mcp.h"
 #include "anvil.h"
 #include "custom_terrain.h"
@@ -64,6 +65,7 @@ private slots:
     void nativeServer();
     void nativeCustomLayers();
     void nativeObjectLayers();
+    void placeObjectsAndGenerate();
     void editCombinedLayerInJavaProject();
     void paintPlantsInJavaProject();
 };
@@ -183,7 +185,7 @@ void McpChecks::nativeServer() {
     QSignalSpy errors(&client, &wp::McpClient::error);
     client.connectLocal(paths.at(1), {"--mcp", "--project", project, "--export", destination});
     QTRY_VERIFY_WITH_TIMEOUT(tools.size() >= 2, 4000);
-    QCOMPARE(tools.last().first().toJsonArray().size(), 14);
+    QCOMPARE(tools.last().first().toJsonArray().size(), 19);
     client.callTool("terrain_sample", {{"x", 0}, {"z", 0}});
     QTRY_COMPARE_WITH_TIMEOUT(result.size(), 1, 4000);
     const auto getLast = [&] { return result.last().first().toJsonObject(); };
@@ -288,6 +290,58 @@ void McpChecks::nativeServer() {
     QCOMPARE(errors.size(), 0);
     client.disconnectServer();
     QTest::qWait(100);
+}
+
+void McpChecks::placeObjectsAndGenerate() {
+    using namespace wp;
+    const auto paths = QCoreApplication::arguments();
+    QVERIFY(paths.size() >= 2);
+    const auto tower = QFINDTESTDATA("fixtures/objects/tower.schematic");
+    QVERIFY(!tower.isEmpty());
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    const auto project = directory.filePath("Generated.wpnative");
+    writeWorkspace(Project{{{Overworld, generate("Seed", QRect(0, 0, 128, 128), 3, 62, Landscape::Flat)}}}, project);
+    McpClient client;
+    QSignalSpy tools(&client, &McpClient::toolsChanged);
+    QSignalSpy results(&client, &McpClient::toolResult);
+    client.connectLocal(paths.at(1), {"--mcp", "--project", project});
+    QTRY_VERIFY_WITH_TIMEOUT(tools.size() >= 2, 4000);
+    const auto content = [&] { return results.last().first().toJsonObject().value("structuredContent").toObject(); };
+    const auto isError = [&] { return results.last().first().toJsonObject().value("isError").toBool(); };
+    int calls = 0;
+    const auto call = [&](const QString &name, const QJsonObject &arguments) {
+        client.callTool(name, arguments);
+        ++calls;
+        return QTest::qWaitFor([&] { return results.size() == calls; }, 20000);
+    };
+    QVERIFY(call("generate_terrain", {{"description", "small islands with beaches and a jungle, seed 9"}, {"name", "Agent Isles"}}));
+    QVERIFY(!isError());
+    QCOMPARE(content().value("landscape").toString(), QString("archipelago"));
+    QCOMPARE(content().value("width").toInt(), 256);
+    QCOMPARE(content().value("biomes").toArray().size(), 2);
+    QVERIFY(call("paint_biome_rules", {{"rules", QJsonArray{QJsonObject{{"biome", "Desert"}, {"minHeight", 64}}}}}));
+    QVERIFY(!isError());
+    QVERIFY(call("paint_biome_rules", {{"rules", QJsonArray{QJsonObject{{"biome", "Lava lake"}}}}}));
+    QVERIFY(isError());
+    QVERIFY(call("object_place", {{"file", tower}, {"x", 0}, {"z", 0}, {"rotation", 2}, {"heightOffset", 1}}));
+    QVERIFY(!isError());
+    QCOMPARE(content().value("index").toInt(), 0);
+    QVERIFY(call("object_place", {{"file", tower}, {"x", 40}, {"z", 30}}));
+    QVERIFY(call("object_list", {}));
+    const auto listed = content().value("objects").toArray();
+    QCOMPARE(listed.size(), 2);
+    QCOMPARE(listed[0].toObject().value("rotation").toInt(), 2);
+    QVERIFY(call("object_remove", {{"x", 30}, {"z", 20}, {"width", 30}, {"depth", 30}}));
+    QCOMPARE(content().value("removed").toInt(), 1);
+    QVERIFY(call("object_place", {{"file", directory.filePath("missing.bo2")}, {"x", 0}, {"z", 0}}));
+    QVERIFY(isError());
+    QVERIFY(call("project_save", {}));
+    QVERIFY(!isError());
+    const auto saved = readWorkspace(project).dimensions.value(Overworld);
+    QCOMPARE(saved.name, QString("Agent Isles"));
+    QCOMPARE(saved.stamps.size(), 1);
+    QVERIFY(!studioBiomeIds(saved).isEmpty());
 }
 
 void McpChecks::nativeObjectLayers() {

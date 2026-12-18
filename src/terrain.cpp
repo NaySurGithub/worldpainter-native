@@ -834,6 +834,23 @@ private:
     std::optional<AnnotationSettings> alternate_;
 };
 
+class StampsCommand : public QUndoCommand {
+public:
+    StampsCommand(Document &document, QVector<ObjectStamp> stamps, QRect area, QString text)
+        : QUndoCommand(std::move(text)), document_(document), dimension_(document.active_), alternate_(std::move(stamps)), area_(area) {}
+    void undo() override { swap(); }
+    void redo() override { swap(); }
+private:
+    void swap() {
+        document_.worldFor(dimension_).stamps.swap(alternate_);
+        if (document_.active_ == dimension_) { emit document_.changed(area_); }
+    }
+    Document &document_;
+    DimensionKey dimension_;
+    QVector<ObjectStamp> alternate_;
+    QRect area_;
+};
+
 template <typename Layer> class CustomLayerCommand : public QUndoCommand {
 public:
     using Layers = QMap<QString, Layer>;
@@ -1912,6 +1929,32 @@ void Document::setDimensionPopulate(bool populate) {
     auto next = world_;
     next.populate = populate;
     history_.push(new ResizeCommand(*this, std::move(next), populate ? "Let Minecraft populate" : "Stop Minecraft populating"));
+}
+
+void Document::stampObject(CustomObject object, QPoint position, int rotation, int mirror, int heightOffset) {
+    endStroke();
+    require(world_.contains(position), "Place the object on existing terrain.");
+    require(object.size.x > 0 && object.size.y > 0 && object.size.z > 0, "The object has no blocks.");
+    require(world_.stamps.size() < 65536, "This dimension has too many placed objects.");
+    ObjectStamp stamp{std::move(object), position, blockHeight(world_.at(position)) + 1 + heightOffset, ((rotation % 4) + 4) % 4,
+                      std::clamp(mirror, 0, 2)};
+    const auto area = stampFootprint(stamp);
+    const auto label = QStringLiteral("Place %1").arg(stamp.object.name.isEmpty() ? QStringLiteral("object") : stamp.object.name);
+    auto stamps = world_.stamps;
+    stamps.append(std::move(stamp));
+    history_.push(new StampsCommand(*this, std::move(stamps), area, label));
+}
+
+void Document::replaceWorld(World world, QString label) {
+    endStroke();
+    history_.push(new ResizeCommand(*this, std::move(world), std::move(label)));
+}
+
+void Document::removeStamps(QRect area) {
+    endStroke();
+    auto stamps = world_.stamps;
+    const auto removed = stamps.removeIf([&](const ObjectStamp &stamp) { return stampFootprint(stamp).intersects(area); });
+    if (removed) { history_.push(new StampsCommand(*this, std::move(stamps), area, "Remove placed objects")); }
 }
 
 void Document::setAnnotationSettings(AnnotationSettings settings) {
@@ -3344,7 +3387,7 @@ static void writeWorld(const World &world, QIODevice &file) {
             return material.biome && newBiome(*material.biome);
         });
     const bool forests = treeData || !world.tunnelLayers.isEmpty() || world.exportSettings.has_value() || allBiomes ||
-        !world.factoryTransforms.isEmpty() || world.maxHeight;
+        !world.factoryTransforms.isEmpty() || world.maxHeight || !world.stamps.isEmpty();
     const bool annotations = forests || extended || !world.objectLayers.isEmpty() || !world.plantLayers.isEmpty() || !world.combinedLayers.isEmpty() || cavePatches || world.annotationSettings || std::any_of(world.cells.cbegin(), world.cells.cend(), [](const auto &cell) {
         return cell.annotation != 0;
     });
@@ -3382,7 +3425,7 @@ static void writeWorld(const World &world, QIODevice &file) {
     const bool needs31 = allBiomes || world.exportSettings.has_value();
     const bool transforms = !world.factoryTransforms.isEmpty();
     // Format 34 adds explicit build limits after the format 33 layout (a transform count that may be zero).
-    const quint16 version = world.maxHeight ? 34 : transforms && (needs31 || customBiomes) ? 33 : transforms ? 30 : customBiomes ? 32 : needs31 ? 31 : !world.tunnelLayers.isEmpty() ? 29 : forests ? 28 : !world.objectLayers.isEmpty() ? 27 : extended ? 26 : !world.plantLayers.isEmpty() ? 25 : !world.combinedLayers.isEmpty() ? 24 : lushPatches ? 23 : cavePatches ? 22 : annotations ? 21 : !world.undergroundPockets.isEmpty() ? 20 : !world.groundCover.isEmpty() ? 19
+    const quint16 version = !world.stamps.isEmpty() ? 35 : world.maxHeight ? 34 : transforms && (needs31 || customBiomes) ? 33 : transforms ? 30 : customBiomes ? 32 : needs31 ? 31 : !world.tunnelLayers.isEmpty() ? 29 : forests ? 28 : !world.objectLayers.isEmpty() ? 27 : extended ? 26 : !world.plantLayers.isEmpty() ? 25 : !world.combinedLayers.isEmpty() ? 24 : lushPatches ? 23 : cavePatches ? 22 : annotations ? 21 : !world.undergroundPockets.isEmpty() ? 20 : !world.groundCover.isEmpty() ? 19
         : !world.customTerrain.isEmpty() || anchors ? 18 : world.tileFactory ? 17 : 16;
     stream << version << world.seed << qint16(world.seaLevel) << world.bounds << world.spawn << quint16(title.size());
     require(stream.writeRawData(title.constData(), title.size()) == title.size(), file.errorString());
@@ -3534,6 +3577,11 @@ static void writeWorld(const World &world, QIODevice &file) {
                           (e.removePlants ? 128 : 0));
     }
     if (version >= 34) { stream << qint32(world.maxHeight); }
+    if (version >= 35) {
+        const auto stamps = encodeStamps(world.stamps);
+        stream << quint32(stamps.size());
+        require(stream.writeRawData(stamps.constData(), stamps.size()) == stamps.size(), "Could not write the placed objects.");
+    }
     require(file.write(payload) == payload.size() && stream.status() == QDataStream::Ok, file.errorString());
 }
 
@@ -3546,7 +3594,7 @@ static World readWorld(QIODevice &file, qint64 length) {
     quint16 version, titleSize;
     qint16 sea;
     stream >> version >> world.seed >> sea >> world.bounds >> world.spawn >> titleSize;
-    require(stream.status() == QDataStream::Ok && version >= 1 && version <= 34, "Unsupported Native project format.");
+    require(stream.status() == QDataStream::Ok && version >= 1 && version <= 35, "Unsupported Native project format.");
     validateBounds(world.bounds);
     require(sea >= MinY && sea <= MaxY && titleSize <= 4096 && world.bounds.contains(world.spawn),
             "Invalid project metadata.");
@@ -3886,9 +3934,17 @@ static World readWorld(QIODevice &file, qint64 length) {
     if (version >= 34) {
         qint32 maxHeight = 0;
         stream >> maxHeight;
-        require(stream.status() == QDataStream::Ok && maxHeight > world.heightMapBase && maxHeight <= 2032 && world.heightMapBase >= -2032,
-                "Invalid build limits.");
+        require(stream.status() == QDataStream::Ok && ((version >= 35 && maxHeight == 0) ||
+                (maxHeight > world.heightMapBase && maxHeight <= 2032 && world.heightMapBase >= -2032)), "Invalid build limits.");
         world.maxHeight = maxHeight;
+    }
+    if (version >= 35) {
+        quint32 size = 0;
+        stream >> size;
+        require(stream.status() == QDataStream::Ok && size <= 512u * 1024 * 1024, "Invalid placed objects.");
+        QByteArray stamps(qsizetype(size), Qt::Uninitialized);
+        require(stream.readRawData(stamps.data(), stamps.size()) == stamps.size(), "Invalid placed objects.");
+        world.stamps = decodeStamps(stamps);
     }
     int cellBytes = version == 1 ? FirstCellBytes : version == 2 ? SecondCellBytes : version < 5 ? ResourceCellBytes
         : version >= 28 ? ForestCellBytes : version >= 21 ? AnnotatedCellBytes : CellBytes;

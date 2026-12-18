@@ -87,6 +87,9 @@ private:
     void manageAnnotationLayers();
     void transformDimension(bool rotate);
     void placeText();
+public:
+    bool placeObject(QString path = {});
+private:
     bool importLayerPresets(QStringList paths = {});
     enum class PresetKind { GroundCover, UndergroundPockets, Combined, Plants, Objects, Tunnel };
     void exportLayerPreset(const QString &id, PresetKind kind);
