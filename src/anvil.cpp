@@ -9164,15 +9164,142 @@ private:
     bool terrainPopulated_ = false, lightPopulated_ = false;
 };
 
+// MCRegionChunk (Minecraft Beta 1.3 to 1.1): one block, data and light array for the whole 128 block high chunk, a byte
+// height map and no biomes.
+class ChunkMcRegion final : public MergeChunk {
+public:
+    ChunkMcRegion(const Tag &root, int maxHeight, MergeMaterials &materials, bool fresh, qint64 now)
+        : materials_(materials), fresh_(fresh), maxHeight_(maxHeight), now_(now) {
+        level_ = root.get("Level");
+        levelKeys_ = fresh ? JavaKeys{} : JavaKeys::reread(fileOrder(level_));
+        blocks_ = level_.get("Blocks").bytes;
+        data_ = level_.get("Data").bytes;
+        sky_ = level_.get("SkyLight").bytes;
+        light_ = level_.get("BlockLight").bytes;
+        heightMap_ = level_.get("HeightMap").bytes;
+        require(blocks_.size() == 256 * maxHeight && data_.size() == 128 * maxHeight && sky_.size() == 128 * maxHeight &&
+                light_.size() == 128 * maxHeight && heightMap_.size() == 256, "A Minecraft Beta chunk has invalid arrays.");
+        if (level_.fields.contains("Entities")) {
+            for (const auto &entity : level_.get("Entities").children) { entities_.push_back(fresh ? entity : rereadTag(entity)); }
+        }
+        if (level_.fields.contains("TileEntities")) {
+            for (const auto &entity : level_.get("TileEntities").children) { blockEntities_.push_back(fresh ? entity : rereadTag(entity)); }
+        }
+        x_ = int(level_.get("xPos").number);
+        z_ = int(level_.get("zPos").number);
+        terrainPopulated_ = level_.fields.contains("TerrainPopulated") && level_.get("TerrainPopulated").number != 0;
+    }
+
+    int x() const override { return x_; }
+    int z() const override { return z_; }
+    bool holds(int y) const override { return y >= 0 && y < maxHeight_; }
+    int minHeight() const override { return 0; }
+    int maxHeight() const override { return maxHeight_; }
+    bool fresh() const override { return fresh_; }
+    Tag::List &blockEntities() override { return blockEntities_; }
+    Tag::List &entities() override { return entities_; }
+
+    Block block(int x, int y, int z) const override {
+        if (y < 0 || y >= maxHeight_) { return Block::Air; }
+        const int offset = blockOffset(x, y, z);
+        const int type = quint8(blocks_[offset]);
+        if (type == 0) { return Block::Air; }
+        const int data = nibble(data_, offset);
+        const int key = (type << 4) | data;
+        if (const auto found = legacyBlocks_.find(key); found != legacyBlocks_.end()) { return found->second; }
+        const auto block = legacyMergeBlock(materials_, type, data);
+        legacyBlocks_.emplace(key, block);
+        return block;
+    }
+    void setBlock(int x, int y, int z, Block block) override {
+        if (y < 0 || y >= maxHeight_) { return; }
+        const auto legacy = block == Block::Air ? LegacyBlock{0} : numericBlock(block, true, materials_.catalog());
+        const int offset = blockOffset(x, y, z);
+        blocks_[offset] = char(legacy.id);
+        setNibble(data_, offset, legacy.data);
+    }
+    int skyLight(int x, int y, int z) const override { return y < 0 || y >= maxHeight_ ? 15 : nibble(sky_, blockOffset(x, y, z)); }
+    void setSkyLight(int x, int y, int z, int value) override { if (y >= 0 && y < maxHeight_) { setNibble(sky_, blockOffset(x, y, z), value); } }
+    int blockLight(int x, int y, int z) const override { return y < 0 || y >= maxHeight_ ? 0 : nibble(light_, blockOffset(x, y, z)); }
+    void setBlockLight(int x, int y, int z, int value) override { if (y >= 0 && y < maxHeight_) { setNibble(light_, blockOffset(x, y, z), value); } }
+    int highestNonAir(int x, int z) const override {
+        const int base = blockOffset(x, 0, z);
+        for (int i = blockOffset(x, maxHeight_ - 1, z); i >= base; --i) {
+            if (blocks_[i] != 0) { return i - base; }
+        }
+        return std::numeric_limits<int>::min();
+    }
+    int highestNonAir() const override {
+        for (int y = maxHeight_ - 1; y >= 0; --y) {
+            for (int i = 0; i < blocks_.size(); i += maxHeight_) {
+                if (blocks_[i | y] != 0) { return y; }
+            }
+        }
+        return std::numeric_limits<int>::min();
+    }
+    void addFluidTick(int, int, int, const MergeMaterial &, JavaRandom &) override {}
+    Biomes biomeSupport() const override { return Biomes::None; }
+    bool biomesAvailable() const override { return false; }
+    void setTerrainPopulated(bool populated) override { terrainPopulated_ = populated; }
+    int height(int x, int z) const override { return quint8(heightMap_[x + z * 16]); }
+    void setHeight(int x, int z, int height) override { heightMap_[x + z * 16] = char(std::min(height, 255)); }
+
+    // MCRegionChunk.toNBT, which stamps LastUpdate with the current time (the merge's clock here).
+    std::pair<Tag, std::optional<Tag>> write(MergeMaterials &) override {
+        const auto set = [&](const QString &name, Tag value) {
+            level_.fields[name] = std::move(value);
+            levelKeys_.put(name);
+        };
+        set("Blocks", byteArray(blocks_));
+        set("Data", byteArray(data_));
+        set("SkyLight", byteArray(sky_));
+        set("BlockLight", byteArray(light_));
+        set("HeightMap", byteArray(heightMap_));
+        set("Entities", list(Type::Compound, entities_));
+        set("TileEntities", list(Type::Compound, blockEntities_));
+        set("LastUpdate", longInt(now_));
+        set("xPos", integer(x_));
+        set("zPos", integer(z_));
+        set("TerrainPopulated", byte(terrainPopulated_ ? 1 : 0));
+        level_.keyOrder = levelKeys_.keys;
+        return {compound({{"Level", level_}}), std::nullopt};
+    }
+
+private:
+    int blockOffset(int x, int y, int z) const { return y + (z + x * 16) * maxHeight_; }
+    static int nibble(const QByteArray &array, int offset) {
+        const auto value = quint8(array[offset / 2]);
+        return offset % 2 == 0 ? value & 0x0f : value >> 4;
+    }
+    static void setNibble(QByteArray &array, int offset, int value) {
+        auto current = quint8(array[offset / 2]);
+        current = offset % 2 == 0 ? quint8((current & 0xf0) | (value & 0x0f)) : quint8((current & 0x0f) | ((value & 0x0f) << 4));
+        array[offset / 2] = char(current);
+    }
+
+    MergeMaterials &materials_;
+    bool fresh_;
+    int maxHeight_;
+    qint64 now_;
+    mutable std::unordered_map<int, Block> legacyBlocks_;
+    Tag level_;
+    JavaKeys levelKeys_;
+    QByteArray blocks_, data_, sky_, light_, heightMap_;
+    Tag::List entities_, blockEntities_;
+    int x_ = 0, z_ = 0;
+    bool terrainPopulated_ = false;
+};
+
 // The chunk class JavaWorldMerger's platform uses for the existing map (AnvilPlatformProvider.createChunk).
 enum class MergeFormat { Anvil118, Anvil115, Anvil112, McRegion };
 
 std::unique_ptr<MergeChunk> makeMergeChunk(MergeFormat format, const Tag &tag, const Tag *entities, int minHeight, int maxHeight,
-                                           MergeMaterials &materials, bool fresh) {
+                                           MergeMaterials &materials, bool fresh, qint64 now = 0) {
     switch (format) {
         case MergeFormat::Anvil118: return std::make_unique<Chunk118>(tag, entities, minHeight, maxHeight, materials, fresh);
         case MergeFormat::Anvil115: return std::make_unique<Chunk115>(tag, maxHeight, materials, fresh);
         case MergeFormat::Anvil112: return std::make_unique<Chunk112>(tag, maxHeight, materials, fresh);
+        case MergeFormat::McRegion: return std::make_unique<ChunkMcRegion>(tag, maxHeight, materials, fresh, now);
         default: throw std::runtime_error("This Minecraft chunk format cannot be merged yet.");
     }
 }
@@ -10087,7 +10214,7 @@ private:
         const auto &tag = region->second.region[slot];
         if (!tag) { return nullptr; }
         const auto &entities = region->second.entities[slot];
-        return makeMergeChunk(format_, *tag, entities ? &*entities : nullptr, minHeight_, maxHeight_, materials_, false);
+        return makeMergeChunk(format_, *tag, entities ? &*entities : nullptr, minHeight_, maxHeight_, materials_, false, qint64(timestamp_) * 1000);
     }
     void save(QPoint point) {
         const auto found = cache_.find({point.x(), point.y()});
@@ -10189,7 +10316,6 @@ MergeResult mergeAnvil(const Project &project, const QString &source, const QStr
     // AnvilPlatformProvider.createChunk picks the chunk class from the data version.
     const MergeFormat format = levelVersion == 19132 ? MergeFormat::McRegion : !hasDataVersion || dataVersion <= 1343 ? MergeFormat::Anvil112
         : dataVersion <= 2730 ? MergeFormat::Anvil115 : MergeFormat::Anvil118;
-    require(format != MergeFormat::McRegion, "Merging currently supports Minecraft Java Edition 1.2 and later saves.");
     const bool modern = format == MergeFormat::Anvil118;
     const QString extension = format == MergeFormat::McRegion ? QStringLiteral("mcr") : QStringLiteral("mca");
     const QFileInfo target(destination);
@@ -10466,7 +10592,7 @@ MergeResult mergeAnvil(const Project &project, const QString &source, const QStr
                     const bool inRegion = floorDiv(cx, RegionSize) == rx && floorDiv(cz, RegionSize) == rz;
                     const auto ringTag = ringTags.find({cx, cz});
                     if (const auto *tag = inRegion ? rawChunk(cx, cz) : ringTag != ringTags.end() ? &ringTag->second : nullptr) {
-                        auto chunk = makeMergeChunk(format, *tag, nullptr, minHeight, maxHeight, materials, true);
+                        auto chunk = makeMergeChunk(format, *tag, nullptr, minHeight, maxHeight, materials, true, now);
                         region.chunks[{cx, cz}] = chunk.get();
                         owned[{cx, cz}] = std::move(chunk);
                     }
@@ -10482,7 +10608,7 @@ MergeResult mergeAnvil(const Project &project, const QString &source, const QStr
                     if (!existingChunks.region[slot]) { continue; }
                     const auto &entities = existingChunks.entities[slot];
                     auto chunk = makeMergeChunk(format, *existingChunks.region[slot], entities ? &*entities : nullptr, minHeight, maxHeight,
-                                                materials, false);
+                                                materials, false, now);
                     if (fresh) {
                         dimensionMerger.processExisting(*chunk);
                         try {
@@ -10497,7 +10623,7 @@ MergeResult mergeAnvil(const Project &project, const QString &source, const QStr
                 }
             }
             if (blockMerge) {
-                if (format == MergeFormat::Anvil112) {
+                if (format == MergeFormat::Anvil112 || format == MergeFormat::McRegion) {
                     javaPostProcess12(region, materials, QRect(rx * 512, rz * 512, 512, 512), persistentLeaves);
                 } else {
                     javaPostProcess(region, materials, QRect(rx * 512, rz * 512, 512, 512), !settings.calculateLeafDistances, fluidRandom);

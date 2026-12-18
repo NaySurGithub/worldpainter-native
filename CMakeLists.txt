@@ -480,6 +480,12 @@ if(BUILD_TESTING)
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/merge-existing-112-trees" "${CMAKE_CURRENT_BINARY_DIR}/merge_112_trees_default" default 9b2364778f63f1a3fbd9b8e2d03d278614ad72801efb77ad3ea3b6f6f4029f50)
     add_test(NAME merge_112_trees_default_lit COMMAND worldpainter_checks --merge "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/merge-112-trees-edited.world"
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/merge-existing-112-trees" "${CMAKE_CURRENT_BINARY_DIR}/merge_112_trees_default_lit" default-lit 2c406ef05aa2d130154c83083f56495ff6c22716f0b30a1d777f24dac3126da7)
+    add_test(NAME merge_beta_blocks COMMAND worldpainter_checks --merge "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/merge-beta-edited.world"
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/merge-existing-beta" "${CMAKE_CURRENT_BINARY_DIR}/merge_beta_blocks" blocks e7968763686b7a83207ebd343b4b05390617ef6e40ed6249244c2836ddd1e2ab)
+    add_test(NAME merge_beta_blocks_lit COMMAND worldpainter_checks --merge "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/merge-beta-edited.world"
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/merge-existing-beta" "${CMAKE_CURRENT_BINARY_DIR}/merge_beta_blocks_lit" blocks-lit 0c517962345b22889417f09a60de746c52aa990803cf787ab31b72821de4649b)
+    add_test(NAME merge_beta_replace COMMAND worldpainter_checks --merge "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/merge-beta-edited.world"
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/merge-existing-beta" "${CMAKE_CURRENT_BINARY_DIR}/merge_beta_replace" replace 784632284c592bd2b200030d7965b306eaefe990aa8bfcf108a8779d462880b6)
     add_test(NAME merge_default COMMAND worldpainter_checks --merge "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/merge-edited.world"
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/merge-existing" "${CMAKE_CURRENT_BINARY_DIR}/merge-default" default 4decf610d37ada29a430a81d64cc788df8fa13b2a39e36b6d95e58ac8bbeae8d)
     add_test(NAME merge_replace COMMAND worldpainter_checks --merge "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/merge-edited.world"

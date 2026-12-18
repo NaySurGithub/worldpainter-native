@@ -27,7 +27,7 @@ import org.pepsoft.worldpainter.plugins.WPPluginManager;
 //   edit <in.world> <out.world>                 raise, lower, repaint and frost parts of the surface
 //   export <in.world> <dir>                     export with the controlled settings (the "existing" save)
 //   merge <project.world> <save dir> <variant>  merge into the save in place; variant is one of
-//                                               default, replace, clear, underground
+//                                               default, replace, blocks, clear, underground
 // Exports and merges skip caves, lighting, leaf distances and resources, and pin the clock, like the other harnesses.
 public class MergeReference {
     private static final long FIXED_TIME = 1700000000000L;
@@ -100,6 +100,11 @@ public class MergeReference {
                         merger.setMergeBiomesAboveGround(true);
                     }
                     case "replace" -> merger.setReplaceChunks(true);
+                    case "blocks" -> {
+                        // For platforms without biomes (Minecraft Beta).
+                        merger.setMergeBlocksAboveGround(true);
+                        merger.setMergeBlocksUnderground(true);
+                    }
                     case "clear" -> {
                         merger.setMergeBlocksAboveGround(true);
                         merger.setMergeBiomesAboveGround(true);

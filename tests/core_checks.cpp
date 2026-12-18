@@ -1073,6 +1073,8 @@ int main(int argc, char **argv) {
                 options.mergeBlocksAboveGround = options.mergeBlocksUnderground = options.mergeBiomesAboveGround = true;
             } else if (variant == "replace") {
                 options.replaceChunks = true;
+            } else if (variant == "blocks") {
+                options.mergeBlocksAboveGround = options.mergeBlocksUnderground = true;
             } else if (variant == "clear") {
                 options.mergeBlocksAboveGround = options.mergeBiomesAboveGround = options.mergeBiomesUnderground = true;
                 options.clearTrees = options.clearVegetation = options.clearManMadeAboveGround = options.clearManMadeBelowGround = true;
@@ -1137,7 +1139,27 @@ int main(int argc, char **argv) {
             for (const auto &name : regionNames) {
                 QFile region(QDir(arguments[4]).filePath("region/" + name));
                 require(region.open(QIODevice::ReadOnly), "The merge wrote its region");
-                hash.addData(region.readAll());
+                const auto bytes = region.readAll();
+                if (!name.endsWith(".mcr")) {
+                    hash.addData(bytes);
+                    continue;
+                }
+                // MCRegionChunk stamps LastUpdate with the wall clock, so Beta regions are compared chunk by chunk with that
+                // value zeroed: the slot number (big-endian) and the uncompressed NBT of each chunk in slot order.
+                for (int slot = 0; slot < 1024; ++slot) {
+                    const auto entry = qFromBigEndian<quint32>(bytes.constData() + slot * 4);
+                    if (!entry) { continue; }
+                    const qsizetype offset = qsizetype(entry >> 8) * 4096;
+                    const auto length = qFromBigEndian<quint32>(bytes.constData() + offset);
+                    auto nbtBytes = nbt::unzip(bytes.mid(offset + 5, length - 1), 64 * 1024 * 1024);
+                    const QByteArray marker("\x04\x00\x0aLastUpdate", 13);
+                    const auto at = nbtBytes.indexOf(marker);
+                    if (at >= 0) { nbtBytes.replace(at + marker.size(), 8, QByteArray(8, '\0')); }
+                    QByteArray number(4, Qt::Uninitialized);
+                    qToBigEndian(quint32(slot), number.data());
+                    hash.addData(number);
+                    hash.addData(nbtBytes);
+                }
             }
             const auto digest = hash.result().toHex();
             if (arguments.size() == 7) { require(digest == arguments[6].toLatin1(), "The merged region differs from Java's merge"); }
