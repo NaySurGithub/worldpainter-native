@@ -5532,58 +5532,6 @@ struct ChunkSections {
     }
 };
 
-void importChunk(World &world, QPoint origin, const Tag &root, DimensionKey key) {
-    const ChunkSections sections(root);
-    if (sections.legacy.type != Type::Compound && root.get("sections").type != Type::List) { return; }
-    const auto clipped = QRect(origin, QSize(ChunkSize, ChunkSize)).intersected(world.bounds);
-    const int top = sections.mcRegion ? 7 : sections.legacy.type == Type::Compound ? 15 : HighestSection;
-    const int bottom = sections.legacy.type == Type::Compound || key != Overworld ? 0 : LowestSection;
-    const auto defaultBiome = key == Nether ? Biome::NetherWastes : key == End ? Biome::TheEnd : Biome::Plains;
-    for (int z = clipped.top(); z <= clipped.bottom(); ++z) {
-        for (int x = clipped.left(); x <= clipped.right(); ++x) {
-            const QPoint point(x, z);
-            const auto local = point - origin;
-            auto &cell = world.at(point);
-            cell = {.height = MinY, .water = MinY, .biome = defaultBiome, .present = true};
-            bool groundFound = false;
-            for (int section = top; section >= bottom && !groundFound; --section) {
-                if (!sections.mcRegion && !sections.heights[section - LowestSection]) { continue; }
-                const int start = section * ChunkSize;
-                for (int y = ChunkSize - 1; y >= 0; --y) {
-                    const auto block = sections.block(section, y, local);
-                    if (block.isEmpty() || block.endsWith(u":air") || block.endsWith(u"_air") || block.endsWith(u"_leaves") ||
-                        block.endsWith(u"_log") || block.endsWith(u"_sapling") || block.endsWith(u"_flower") ||
-                        block == u"minecraft:short_grass" || block == u"minecraft:tall_grass" || block == u"minecraft:vine" ||
-                        block == u"minecraft:lily_pad" || block == u"minecraft:fern" || block == u"minecraft:large_fern" ||
-                        block == u"minecraft:dandelion" || block == u"minecraft:poppy" || block == u"minecraft:dead_bush" ||
-                        block.endsWith(u"_mushroom") || block == u"minecraft:sugar_cane" || block.contains(u"kelp") ||
-                        block.contains(u"seagrass")) { continue; }
-                    if (block == u"minecraft:snow") {
-                        cell.layers |= quint8(Layer::Snow);
-                        continue;
-                    }
-                    if (block == u"minecraft:water" || block == u"minecraft:lava" || block == u"minecraft:ice") {
-                        if (cell.water == MinY) {
-                            cell.water = start + y;
-                            if (block == u"minecraft:lava") { cell.layers |= quint8(Layer::Lava); }
-                            if (block == u"minecraft:ice") { cell.layers |= quint8(Layer::Frost); }
-                        }
-                        continue;
-                    }
-                    cell.biome = sections.biome(section, y, local, defaultBiome);
-                    cell.biomeExplicit = true;
-                    cell.height = start + y;
-                    cell.terrain = chooseTerrain(block);
-                    groundFound = true;
-                    break;
-                }
-            }
-            if (!groundFound && cell.water == MinY) { cell.layers |= quint8(Layer::Void); }
-        }
-    }
-}
-
-
 class MergeSection {
 public:
     explicit MergeSection(const Tag &original) : section_(original) {
@@ -5633,6 +5581,9 @@ private:
     std::array<int, int(Block::Count)> introduced_;
 };
 
+void importJavaChunk(World &world, QPoint position, const Tag &root, DimensionKey key, MinecraftImportOptions::ReadOnly readOnlyMode,
+                     int minHeight, bool mcRegion, QStringList *warnings);
+
 bool mergeChunk(Tag &chunk, const World &terrain, QPoint origin, DimensionKey key) {
     const auto &sourceSections = chunk.get("sections");
     if (sourceSections.type != Type::List || chunk.get("DataVersion").number < 2860) { return false; }
@@ -5641,7 +5592,8 @@ bool mergeChunk(Tag &chunk, const World &terrain, QPoint origin, DimensionKey ke
     if (overlap.isEmpty() || terrain.at(overlap.topLeft()).readOnly) { return false; }
     World original{terrain.name, terrain.seed, terrain.seaLevel, bounds, bounds.center(), {}};
     original.cells.fill(Cell{.present = false}, 256);
-    importChunk(original, origin, chunk, key);
+    // The chunk as the importer reads it, so that only the edited columns differ from the project.
+    importJavaChunk(original, origin, chunk, key, MinecraftImportOptions::ReadOnly::None, key == Overworld ? MinY : 0, false, nullptr);
     std::map<int, Tag> sections;
     for (const auto &section : sourceSections.children) { sections.emplace(int(section.get("Y").number), section); }
     std::map<int, MergeSection> touched;
@@ -7030,24 +6982,384 @@ static LevelMetadata readLevelMetadata(const QDir &root) {
     return {std::move(data), seed, separated};
 }
 
-static std::optional<World> importDimension(const QDir &root, const LevelMetadata &metadata, DimensionKey key,
-                                            QRect selection, const Progress &progress) {
+// ---- JavaMapImporter ----
+
+namespace {
+
+// JavaMapImporter.TERRAIN_MAPPING, by Java terrain name.
+const QHash<QString, QString> &javaImportTerrainNames() {
+    static const QHash<QString, QString> names{
+        {"stone", "STONE"}, {"andesite", "ANDESITE"}, {"diorite", "DIORITE"}, {"granite", "GRANITE"},
+        {"grass_block", "BARE_GRASS"}, {"dirt", "DIRT"}, {"coarse_dirt", "PERMADIRT"}, {"podzol", "PODZOL"},
+        {"farmland", "DIRT"}, {"rooted_dirt", "DIRT"}, {"bedrock", "BEDROCK"}, {"sand", "SAND"}, {"red_sand", "RED_SAND"},
+        {"gravel", "GRAVEL"}, {"gold_ore", "STONE"}, {"iron_ore", "STONE"}, {"coal_ore", "STONE"}, {"lapis_ore", "STONE"},
+        {"diamond_ore", "STONE"}, {"redstone_ore", "STONE"}, {"copper_ore", "STONE"}, {"emerald_ore", "STONE"},
+        {"infested_stone", "STONE"}, {"sandstone", "SANDSTONE"}, {"red_sandstone", "RED_SANDSTONE"},
+        {"obsidian", "OBSIDIAN"}, {"snow_block", "DEEP_SNOW"}, {"clay", "CLAY"}, {"netherrack", "NETHERRACK"},
+        {"nether_quartz_ore", "NETHERRACK"}, {"nether_gold_ore", "NETHERRACK"}, {"ancient_debris", "NETHERRACK"},
+        {"soul_sand", "SOUL_SAND"}, {"mycelium", "MYCELIUM"}, {"end_stone", "END_STONE"}, {"terracotta", "HARDENED_CLAY"},
+        {"grass_path", "GRASS_PATH"}, {"dirt_path", "GRASS_PATH"}, {"magma_block", "MAGMA"},
+        {"white_terracotta", "WHITE_STAINED_CLAY"}, {"orange_terracotta", "ORANGE_STAINED_CLAY"},
+        {"magenta_terracotta", "MAGENTA_STAINED_CLAY"}, {"light_blue_terracotta", "LIGHT_BLUE_STAINED_CLAY"},
+        {"yellow_terracotta", "YELLOW_STAINED_CLAY"}, {"lime_terracotta", "LIME_STAINED_CLAY"},
+        {"pink_terracotta", "PINK_STAINED_CLAY"}, {"gray_terracotta", "GREY_STAINED_CLAY"},
+        {"light_gray_terracotta", "LIGHT_GREY_STAINED_CLAY"}, {"cyan_terracotta", "CYAN_STAINED_CLAY"},
+        {"purple_terracotta", "PURPLE_STAINED_CLAY"}, {"blue_terracotta", "BLUE_STAINED_CLAY"},
+        {"brown_terracotta", "BROWN_STAINED_CLAY"}, {"green_terracotta", "GREEN_STAINED_CLAY"},
+        {"red_terracotta", "RED_STAINED_CLAY"}, {"black_terracotta", "BLACK_STAINED_CLAY"}, {"deepslate", "DEEPSLATE"},
+        {"infested_deepslate", "DEEPSLATE"}, {"deepslate_coal_ore", "DEEPSLATE"}, {"deepslate_copper_ore", "DEEPSLATE"},
+        {"deepslate_lapis_ore", "DEEPSLATE"}, {"deepslate_iron_ore", "DEEPSLATE"}, {"deepslate_gold_ore", "DEEPSLATE"},
+        {"deepslate_redstone_ore", "DEEPSLATE"}, {"deepslate_diamond_ore", "DEEPSLATE"}, {"deepslate_emerald_ore", "DEEPSLATE"},
+        {"tuff", "TUFF"}, {"basalt", "BASALT"}, {"blackstone", "BLACKSTONE"}, {"soul_soil", "SOUL_SOIL"},
+        {"warped_nylium", "WARPED_NYLIUM"}, {"crimson_nylium", "CRIMSON_NYLIUM"}, {"calcite", "CALCITE"}, {"mud", "MUD"},
+        {"muddy_mangrove_roots", "MUD"}, {"moss_block", "MOSS"}, {"suspicious_sand", "SAND"},
+        {"suspicious_gravel", "GRAVEL"}, {"pale_moss_block", "PALE_MOSS"}};
+    return names;
+}
+
+std::optional<Terrain> javaImportTerrain(const QString &block) {
+    static const QHash<QString, Terrain> byBlock = [] {
+        QHash<QString, Terrain> nativeByName;
+        for (int i = 0; i < int(Terrain::Count); ++i) {
+            const auto terrain = Terrain(i);
+            if (isCustomTerrain(terrain)) { continue; }
+            nativeByName.insert(javaTerrainName(terrain), terrain);
+        }
+        QHash<QString, Terrain> result;
+        const auto &names = javaImportTerrainNames();
+        for (auto it = names.cbegin(); it != names.cend(); ++it) {
+            const auto terrain = nativeByName.constFind(it.value());
+            if (terrain != nativeByName.cend()) { result.insert(QStringLiteral("minecraft:") + it.key(), terrain.value()); }
+        }
+        return result;
+    }();
+    const auto found = byBlock.constFind(block);
+    if (found == byBlock.cend()) { return std::nullopt; }
+    return found.value();
+}
+
+// What JavaMapImporter reads from a block's Material.
+struct ImportBlock {
+    QString name;
+    bool air = false, natural = false, watery = false, waterlogged = false;
+    std::optional<int> level, layers;
+    std::optional<Terrain> terrain;
+};
+
+const ImportBlock &importBlock(const TerrainMaterial &material, const QString &key) {
+    // Node-based, so references stay valid while the cache grows.
+    static std::unordered_map<QString, ImportBlock> cache;
+    static std::mutex lock;
+    std::lock_guard guard(lock);
+    const auto found = cache.find(key);
+    if (found != cache.end()) { return found->second; }
+    const auto info = terrainMaterialInfo(material);
+    ImportBlock block{.name = material.id, .air = material.id == u"minecraft:air", .natural = info.natural, .watery = info.watery,
+        .waterlogged = material.properties.value("waterlogged") == u"true", .terrain = javaImportTerrain(material.id)};
+    bool valid = false;
+    if (const auto level = material.properties.value("level").toInt(&valid); valid) { block.level = level; }
+    if (const auto layers = material.properties.value("layers").toInt(&valid); valid) { block.layers = layers; }
+    return cache.emplace(key, std::move(block)).first->second;
+}
+
+const ImportBlock &paletteBlock(const Tag &entry) {
+    TerrainMaterial material{.id = entry.get("Name").text};
+    QString key = material.id;
+    const auto &properties = entry.get("Properties");
+    for (const auto &[name, value] : properties.fields) {
+        material.properties.insert(name, value.text);
+        key += QLatin1Char(',') + name + QLatin1Char('=') + value.text;
+    }
+    return importBlock(material, key);
+}
+
+const ImportBlock &numericBlock(int type, int data) {
+    return importBlock(legacyTerrainMaterial(type, data), QStringLiteral("#%1:%2").arg(type).arg(data));
+}
+
+// One chunk in any supported format, as JavaMapImporter's Chunk sees it.
+class ImportChunk {
+public:
+    enum class Biomes { None, Flat, Quarts, Named };
+
+    explicit ImportChunk(const Tag &root) : root_(root), level_(root.get("Level")) {
+        if (level_.type == Type::Compound && !level_.get("Blocks").bytes.isEmpty()) {
+            format_ = Format::McRegion;
+            minHeight_ = 0;
+            maxHeight_ = 128;
+            populated_ = level_.get("TerrainPopulated").number != 0;
+            return;
+        }
+        const auto &sections = level_.type == Type::Compound ? level_.get("Sections") : root.get("sections");
+        modern_ = level_.type != Type::Compound;
+        minHeight_ = modern_ ? MinY : 0;
+        maxHeight_ = modern_ ? MaxY + 1 : 256;
+        for (const auto &section : sections.children) {
+            const int y = int(qint8(section.get("Y").number));
+            const int index = y - minHeight_ / 16;
+            if (index < 0 || index >= int(sections_.size())) { continue; }
+            auto &decoded = sections_[index];
+            if (modern_) {
+                const auto &states = section.get("block_states");
+                const auto &palette = states.get("palette").children;
+                if (palette.empty()) { continue; }
+                decoded.present = true;
+                for (const auto &entry : palette) { decoded.palette.push_back(&paletteBlock(entry)); }
+                for (int i = 0; i < 4096; ++i) { decoded.blocks[i] = quint16(std::max(0, unpack(states, int(palette.size()), i, 4))); }
+                const auto &biomes = section.get("biomes");
+                for (const auto &name : biomes.get("palette").children) { decoded.biomeNames.push_back(name.text); }
+                for (int i = 0; i < 64; ++i) { decoded.biomes[i] = qint16(unpack(biomes, int(decoded.biomeNames.size()), i, 1)); }
+            } else if (const auto &palette = section.get("Palette").children; !palette.empty()) {
+                format_ = Format::Palette;
+                decoded.present = true;
+                for (const auto &entry : palette) { decoded.palette.push_back(&paletteBlock(entry)); }
+                const bool padded = root.get("DataVersion").number >= 2529;
+                for (int i = 0; i < 4096; ++i) {
+                    decoded.blocks[i] = quint16(oldPaletteIndex(section.get("BlockStates").longs, int(palette.size()), i, padded));
+                }
+            } else if (const auto &blocks = section.get("Blocks").bytes; blocks.size() == 4096) {
+                format_ = Format::Numeric;
+                decoded.present = true;
+                const auto &add = section.get("Add").bytes;
+                const auto &data = section.get("Data").bytes;
+                QHash<int, quint16> indices;
+                for (int i = 0; i < 4096; ++i) {
+                    const int extension = add.size() > i / 2 ? (quint8(add[i / 2]) >> ((i & 1) * 4)) & 15 : 0;
+                    const int value = data.size() > i / 2 ? (quint8(data[i / 2]) >> ((i & 1) * 4)) & 15 : 0;
+                    const int key = ((quint8(blocks[i]) | (extension << 8)) << 4) | value;
+                    auto found = indices.find(key);
+                    if (found == indices.end()) {
+                        found = indices.insert(key, quint16(decoded.palette.size()));
+                        decoded.palette.push_back(&numericBlock(key >> 4, key & 15));
+                    }
+                    decoded.blocks[i] = found.value();
+                }
+            }
+        }
+        if (modern_) {
+            biomes_ = Biomes::Named;
+        } else {
+            const auto &values = level_.get("Biomes");
+            if (values.ints.size() >= 1024) { biomes_ = Biomes::Quarts; }
+            else if (values.ints.size() >= 256 || values.bytes.size() >= 256) { biomes_ = Biomes::Flat; }
+            populated_ = format_ != Format::Numeric || level_.get("TerrainPopulated").number != 0;
+        }
+    }
+
+    int minHeight() const { return minHeight_; }
+    int maxHeight() const { return maxHeight_; }
+    bool populated() const { return populated_; }
+    bool numericBlocks() const { return format_ == Format::Numeric || format_ == Format::McRegion; }
+    Biomes biomes() const { return biomes_; }
+
+    const ImportBlock *at(int x, int y, int z) const {
+        if (y < minHeight_ || y >= maxHeight_) { return &air(); }
+        if (format_ == Format::McRegion) {
+            const auto &blocks = level_.get("Blocks").bytes;
+            const auto &data = level_.get("Data").bytes;
+            const int index = y + (z + x * 16) * 128;
+            const int value = data.size() > index / 2 ? (quint8(data[index / 2]) >> ((index & 1) * 4)) & 15 : 0;
+            return &numericBlock(quint8(blocks[index]), value);
+        }
+        const auto &section = sections_[(y - minHeight_) >> 4];
+        if (!section.present) { return &air(); }
+        return section.palette[section.blocks[((y & 15) << 8) | (z << 4) | x]];
+    }
+
+    int highestNonAir(int x, int z) const {
+        for (int y = maxHeight_ - 1; y >= minHeight_; --y) {
+            if (format_ != Format::McRegion && !sections_[(y - minHeight_) >> 4].present) { y &= ~15; continue; }
+            if (!at(x, y, z)->air && !(numericBlocks() && at(x, y, z)->name == u"minecraft:air")) { return y; }
+        }
+        return std::numeric_limits<int>::min();
+    }
+
+    // Chunk.getBiome for 2D biomes, get3DBiome for quarts.
+    int numericBiome(int x, int quartY, int z) const {
+        const auto &values = level_.get("Biomes");
+        if (biomes_ == Biomes::Quarts) {
+            const int index = std::clamp(quartY, 0, 63) * 16 + (z >> 2) * 4 + (x >> 2);
+            return values.ints[index];
+        }
+        const int column = z * 16 + x;
+        return values.ints.size() > column ? values.ints[column] : quint8(values.bytes[column]);
+    }
+
+    // Chunk.getNamedBiome: null where the section is missing.
+    std::optional<QString> namedBiome(int x, int quartY, int z) const {
+        const int section = (quartY >> 2) - minHeight_ / 16;
+        if (section < 0 || section >= int(sections_.size()) || !sections_[section].present) { return std::nullopt; }
+        const auto &decoded = sections_[section];
+        const int index = decoded.biomes[((quartY & 3) << 4) | ((z >> 2) << 2) | (x >> 2)];
+        if (index < 0 || index >= decoded.biomeNames.size()) { return std::nullopt; }
+        return decoded.biomeNames[index];
+    }
+
+private:
+    enum class Format { Modern, Palette, Numeric, McRegion };
+    struct Section {
+        bool present = false;
+        std::vector<const ImportBlock *> palette;
+        std::array<quint16, 4096> blocks{};
+        QStringList biomeNames;
+        std::array<qint16, 64> biomes{};
+    };
+    static const ImportBlock &air() {
+        static const ImportBlock block = importBlock(TerrainMaterial{.id = "minecraft:air"}, "minecraft:air");
+        return block;
+    }
+
+    const Tag &root_;
+    const Tag &level_;
+    Format format_ = Format::Modern;
+    bool modern_ = false;
+    int minHeight_ = 0, maxHeight_ = 256;
+    bool populated_ = true;
+    Biomes biomes_ = Biomes::None;
+    std::array<Section, (MaxY + 1 - MinY) / 16> sections_{};
+};
+
+int javaRound(float value) { return int(std::floor(value + 0.5f)); }
+
+// Dimension.getAutoBiome at import: no tree or river layers are present yet.
+int importAutoBiome(const Cell &cell, DimensionKey key) {
+    if (key == Nether) { return 8; }
+    if (key == End) { return 9; }
+    const int depth = cell.water - javaRound(cell.height);
+    const bool lava = hasLayer(cell, Layer::Lava);
+    if (hasLayer(cell, Layer::Frost)) {
+        if (cell.terrain == Terrain::Water) { return 11; }
+        if (depth > 0 && !lava) { return depth <= 5 ? 11 : 10; }
+        return 12;
+    }
+    if (depth > 0 && !lava) { return depth <= 5 ? 7 : depth <= 20 ? 0 : 24; }
+    return JavaBiomeIds[int(builtinDefaultBiome(cell.terrain))];
+}
+
+} // namespace
+
+namespace {
+
+// JavaMapImporter.importDimension's chunk visitor: one chunk's columns.
+void importJavaChunk(World &world, QPoint position, const Tag &root, DimensionKey key, MinecraftImportOptions::ReadOnly readOnlyMode,
+                     int minHeight, bool mcRegion, QStringList *warnings) {
+    const ImportChunk source(root);
+    const int maxY = (mcRegion ? 128 : minHeight == MinY ? MaxY + 1 : 256) - 1;
+    const int chunkMinHeight = std::max(minHeight, source.minHeight());
+    bool aboveGround = false, belowGround = false, markReadOnly = false;
+    for (int xx = 0; xx < 16; ++xx) {
+        for (int zz = 0; zz < 16; ++zz) {
+            float height = -std::numeric_limits<float>::max();
+            int water = std::numeric_limits<int>::min();
+            bool lava = false, frost = false;
+            auto terrain = Terrain::Bedrock;
+            for (int y = std::min(maxY, source.highestNonAir(xx, zz)); y >= chunkMinHeight; --y) {
+                const auto &block = *source.at(xx, y, zz);
+                if (!block.natural) {
+                    if (height == -std::numeric_limits<float>::max()) { aboveGround = true; }
+                    else { belowGround = true; }
+                }
+                const bool snow = block.name == u"minecraft:snow", ice = block.name == u"minecraft:ice";
+                if (snow || ice) { frost = true; }
+                const bool fluid = block.name == u"minecraft:water" || block.name == u"minecraft:lava";
+                if (water == std::numeric_limits<int>::min() &&
+                    (ice || block.name == u"minecraft:frosted_ice" || block.watery || (fluid && block.level.value_or(-1) == 0) ||
+                     block.waterlogged)) {
+                    water = y;
+                    if (block.name == u"minecraft:lava") { lava = true; }
+                } else if (height == -std::numeric_limits<float>::max() && block.terrain) {
+                    height = y - 0.4375f;
+                    terrain = *block.terrain;
+                    if (water == std::numeric_limits<int>::min()) { water = y >= 62 ? 62 : minHeight; }
+                    if (readOnlyMode != MinecraftImportOptions::ReadOnly::ManMade) { break; }
+                }
+            }
+            const int intHeight = javaRound(height);
+            if (height != -std::numeric_limits<float>::max() && intHeight < maxY) {
+                const auto &above = *source.at(xx, intHeight + 1, zz);
+                if (above.name == u"minecraft:snow") { height += above.layers.value_or(1) * 0.125f; }
+            }
+            if (water == std::numeric_limits<int>::min()) { water = height >= 61.5f ? 62 : minHeight; }
+            const QPoint point = position + QPoint(xx, zz);
+            auto &cell = world.at(point);
+            cell.present = true;
+            cell.hasHiddenHeightSample = false;
+            cell.storedAbsent = false;
+            cell.terrain = terrain;
+            cell.height = std::max(height, float(minHeight));
+            cell.water = qint16(std::clamp(water, MinY, MaxY));
+            if (frost) { cell.layers |= quint8(Layer::Frost); }
+            if (lava) { cell.layers |= quint8(Layer::Lava); }
+            if (height == -std::numeric_limits<float>::max()) { cell.layers |= quint8(Layer::Void); }
+            if (source.biomes() == ImportChunk::Biomes::None || mcRegion) { continue; }
+            int biome = 255;
+            std::optional<Biome> named;
+            const int quartY = javaRound(cell.height) >> 2;
+            if (source.biomes() == ImportChunk::Biomes::Named) {
+                if (const auto name = source.namedBiome(xx, quartY, zz)) {
+                    biome = -1;
+                    for (int i = 0; i < int(Biome::Count); ++i) {
+                        if (*name == id(biomes[i])) { named = Biome(i); biome = JavaBiomeIds[i]; break; }
+                    }
+                    if (!named) {
+                        named = chooseBiome(*name);
+                        biome = -2;
+                    }
+                }
+            } else {
+                biome = source.numericBiome(xx, quartY, zz);
+            }
+            if (biome == 255 || biome == importAutoBiome(cell, key)) { continue; }
+            if (biome == -2) {
+                if (warnings && !warnings->contains("unsupported biomes")) { warnings->append("unsupported biomes"); }
+                cell.biome = *named;
+                cell.biomeExplicit = true;
+                continue;
+            }
+            if (biome < 0 || biome > 255) { markReadOnly = true; continue; }
+            const auto known = std::find(std::begin(JavaBiomeIds), std::end(JavaBiomeIds), quint8(biome));
+            if (known == std::end(JavaBiomeIds)) {
+                if (warnings && !warnings->contains("unsupported biomes")) { warnings->append("unsupported biomes"); }
+                Tag single;
+                single.ints = {biome};
+                cell.biome = oldBiome(single, {0, 0}, 0, Biome::Plains);
+            } else {
+                cell.biome = Biome(known - std::begin(JavaBiomeIds));
+            }
+            cell.biomeExplicit = true;
+        }
+    }
+    using ReadOnly = MinecraftImportOptions::ReadOnly;
+    if (markReadOnly || (readOnlyMode == ReadOnly::ManMade && (belowGround || aboveGround)) ||
+        (readOnlyMode == ReadOnly::ManMadeAboveGround && aboveGround) || readOnlyMode == ReadOnly::All) {
+        for (int zz = 0; zz < 16; ++zz) {
+            for (int xx = 0; xx < 16; ++xx) { world.at(position + QPoint(xx, zz)).readOnly = true; }
+        }
+    }
+}
+
+} // namespace
+
+static std::optional<World> importJavaDimension(const QDir &root, const LevelMetadata &metadata, DimensionKey key,
+                                                const MinecraftImportOptions &options, const Progress &progress,
+                                                QStringList &warnings) {
     const QDir region(root.filePath(regionPath(key, metadata.separated)));
     if (!region.exists()) { return std::nullopt; }
     const auto &data = metadata.data;
     struct Chunk { QString file; QPoint position; quint32 entry; };
     std::vector<Chunk> chunks;
-    QRect found;
+    QSet<QPoint> tiles;
     const QRegularExpression regionPattern(R"(^r\.(-?\d+)\.(-?\d+)\.mc[ar]$)");
+    const bool mcRegion = data.get("version").number == 19132;
     QSet<QPoint> loaded;
-    for (const auto &fileName : region.entryList({"r.*.mca", "r.*.mcr"}, QDir::Files, QDir::Name)) {
+    for (const auto &fileName : region.entryList({mcRegion ? "r.*.mcr" : "r.*.mca"}, QDir::Files, QDir::Name)) {
         const auto match = regionPattern.match(fileName);
         if (!match.hasMatch()) { continue; }
         bool validX, validZ;
         const int rx = match.captured(1).toInt(&validX), rz = match.captured(2).toInt(&validZ);
         if (!validX || !validZ || std::abs(qint64(rx)) > 58600 || std::abs(qint64(rz)) > 58600) { continue; }
         const QRect regionBounds(rx * 512, rz * 512, 512, 512);
-        if (selection.isValid() && !selection.intersects(regionBounds)) { continue; }
+        if (options.selection.isValid() && !options.selection.intersects(regionBounds)) { continue; }
         const auto path = region.filePath(fileName);
         QFile file(path);
         require(file.open(QIODevice::ReadOnly), file.errorString());
@@ -7056,49 +7368,112 @@ static std::optional<World> importDimension(const QDir &root, const LevelMetadat
         for (int i = 0; i < 1024; ++i) {
             const auto entry = qFromBigEndian<quint32>(entries.constData() + i * 4);
             if (entry == 0) { continue; }
-            const QPoint chunkOrigin(regionBounds.x() + i % RegionSize * ChunkSize,
-                                     regionBounds.y() + i / RegionSize * ChunkSize);
-            const QRect chunkBounds(chunkOrigin, QSize(ChunkSize, ChunkSize));
-            if ((selection.isValid() && !selection.intersects(chunkBounds)) || loaded.contains(chunkOrigin)) { continue; }
+            const QPoint chunkOrigin(regionBounds.x() + i % RegionSize * ChunkSize, regionBounds.y() + i / RegionSize * ChunkSize);
+            // Chunks outside the selection are the importer's chunks to skip.
+            if ((options.selection.isValid() && !options.selection.intersects(QRect(chunkOrigin, QSize(ChunkSize, ChunkSize)))) ||
+                loaded.contains(chunkOrigin)) { continue; }
             loaded.insert(chunkOrigin);
-            found |= chunkBounds;
-            if (!selection.isValid()) {
-                require(found.width() <= MaxExtent && found.height() <= MaxExtent,
-                        "The save exceeds 4096 blocks per side. Select a smaller area to import.");
-            }
             chunks.push_back({path, chunkOrigin, entry});
+            tiles.insert(QPoint(chunkOrigin.x() >> 7, chunkOrigin.y() >> 7));
         }
     }
-    const auto bounds = selection.isValid() ? found.intersected(selection) : found;
-    if (!bounds.isValid()) { return std::nullopt; }
-    require(bounds.width() >= MinExtent && bounds.height() >= MinExtent &&
-            bounds.width() <= MaxExtent && bounds.height() <= MaxExtent, "Import area must be 16 to 4096 blocks per side.");
-    World world{data.get("LevelName").text, metadata.seed, key == Nether ? 31 : key == End ? MinY : 62, bounds, bounds.center(), {}};
-    world.cells.fill(Cell{.present = false}, qsizetype(bounds.width()) * bounds.height());
-    QFile file;
+    if (tiles.isEmpty()) { return std::nullopt; }
+    QRect tileRect;
+    for (const auto tile : tiles) { tileRect |= QRect(tile, QSize(1, 1)); }
+    require(tileRect.width() * TileSize <= MaxExtent && tileRect.height() * TileSize <= MaxExtent,
+            "The save exceeds 4096 blocks per side. Select a smaller area to import.");
+
+    // MapImportDialog: a noise tile factory from the save's build limits, seeded with the Minecraft seed.
+    const qint64 seed = metadata.seed + (key == Nether ? 1 : key == End ? 2 : 0);
+    const int waterLevel = mcRegion ? 128 / 2 - 2 : 62;
+    TileFactorySettings factory{.shape = TileFactorySettings::Shape::Noise, .baseHeight = waterLevel - 4, .waterLevel = waterLevel,
+                                .range = 20, .scale = 1, .beaches = true, .floodWithLava = false, .topTerrain = Terrain::Grass};
+    if (key == Nether) { factory = {.baseHeight = 188, .waterLevel = 192, .beaches = false, .floodWithLava = true, .topTerrain = Terrain::Netherrack}; }
+    if (key == End) { factory = {.baseHeight = 32, .waterLevel = 0, .beaches = false, .topTerrain = Terrain::EndStone}; }
+    auto world = generateUpstreamTerrain(data.get("LevelName").text.trimmed(), tileRect, seed, factory);
+    world.seed = seed;
+    world.surfaceSettings->coverSteepTerrain = false;
+    world.surfaceSettings->subsurface = key == Nether ? Terrain::Netherrack : key == End ? Terrain::EndStone : Terrain::Stone;
+    world.surfaceSettings->resourceMinimum = 0;
+    if (key == Overworld) { world.frostSettings = FrostSettings{.mode = FrostSettings::Mode::Flat}; }
+    // Every column starts as a chunk that is not present, keeping the factory's terrain as Java's tiles do.
+    QSet<QPoint> tilesPresent;
+    for (auto &cell : world.cells) {
+        cell.present = false;
+        cell.hasHiddenHeightSample = true;
+        cell.storedAbsent = true;
+        // Java's automatic biome there, as a project read from Java keeps it.
+        if (key == Nether) { cell.biome = Biome::NetherWastes; }
+        else if (key == End) { cell.biome = Biome::TheEnd; }
+    }
+    QSet<QPoint> imported;
+    const auto minHeight = mcRegion ? 0 : metadata.data.get("DataVersion").number >= 2860 ? MinY : 0;
     int done = 0;
+    QFile file;
     for (const auto &chunk : chunks) {
-        report(progress, 99 * done / chunks.size());
+        report(progress, 99 * done / int(chunks.size()));
         if (file.fileName() != chunk.file) {
             file.close();
             file.setFileName(chunk.file);
             require(file.open(QIODevice::ReadOnly), file.errorString());
         }
-        importChunk(world, chunk.position, read(regionChunk(file, chunk.entry, chunk.position.x() / ChunkSize,
-                                                           chunk.position.y() / ChunkSize)), key);
+        Tag root;
+        try {
+            root = read(regionChunk(file, chunk.entry, chunk.position.x() / ChunkSize, chunk.position.y() / ChunkSize));
+        } catch (const std::exception &error) {
+            warnings.append(QStringLiteral("\"%1\" while reading chunk %2,%3; skipping chunk")
+                                .arg(QString::fromUtf8(error.what())).arg(chunk.position.x() >> 4).arg(chunk.position.y() >> 4));
+            ++done;
+            continue;
+        }
+        // ChunkUtils.skipChunk: empty chunks Minecraft has only started to generate.
+        const auto &status = (root.get("Level").type == Type::Compound ? root.get("Level") : root).get("Status").text;
+        if (status == u"structure_starts" || status == u"biomes") {
+            const auto &sections = root.get("Level").type == Type::Compound ? root.get("Level").get("Sections") : root.get("sections");
+            const bool empty = std::all_of(sections.children.cbegin(), sections.children.cend(), [](const Tag &section) {
+                const auto &palette = section.get("block_states").get("palette").children;
+                const auto &old = section.get("Palette").children;
+                const bool air = std::all_of(palette.cbegin(), palette.cend(), [](const Tag &e) { return e.get("Name").text == u"minecraft:air"; }) &&
+                                 std::all_of(old.cbegin(), old.cend(), [](const Tag &e) { return e.get("Name").text == u"minecraft:air"; });
+                const auto zero = [](const QByteArray &bytes) { return std::all_of(bytes.cbegin(), bytes.cend(), [](char b) { return b == 0; }); };
+                return air && zero(section.get("SkyLight").bytes) && zero(section.get("BlockLight").bytes);
+            });
+            if (empty) { ++done; continue; }
+        }
+        importJavaChunk(world, chunk.position, root, key, options.readOnly, minHeight, mcRegion, &warnings);
+        imported.insert(chunk.position);
         ++done;
     }
+    // A tile whose 64 chunks are all missing is removed.
+    for (const auto tile : tiles) {
+        bool any = false;
+        for (int c = 0; c < 64 && !any; ++c) { any = imported.contains(QPoint(tile.x() * TileSize + c % 8 * 16, tile.y() * TileSize + c / 8 * 16)); }
+        if (any) { continue; }
+        for (int z = 0; z < TileSize; ++z) {
+            for (int x = 0; x < TileSize; ++x) {
+                auto &cell = world.at(QPoint(tile.x() * TileSize + x, tile.y() * TileSize + z));
+                cell = Cell{.present = false};
+            }
+        }
+    }
+    // Columns of tiles the save does not reach have no Java tile at all.
+    for (int tz = tileRect.top(); tz <= tileRect.bottom(); ++tz) {
+        for (int tx = tileRect.left(); tx <= tileRect.right(); ++tx) {
+            if (tiles.contains(QPoint(tx, tz))) { continue; }
+            for (int z = 0; z < TileSize; ++z) {
+                for (int x = 0; x < TileSize; ++x) { world.at(QPoint(tx * TileSize + x, tz * TileSize + z)) = Cell{.present = false}; }
+            }
+        }
+    }
     const auto &spawn = data.get("spawn").get("pos").ints;
-    const QPoint requested(spawn.size() == 3 ? spawn[0] : data.get("SpawnX").number,
-                           spawn.size() == 3 ? spawn[2] : data.get("SpawnZ").number);
-    if (key == Overworld && world.contains(requested)) {
-        world.spawn = requested;
-    } else {
+    world.spawn = QPoint(spawn.size() == 3 ? spawn[0] : data.get("SpawnX").number, spawn.size() == 3 ? spawn[2] : data.get("SpawnZ").number);
+    if (!world.contains(world.spawn) || !world.at(world.spawn).present) {
+        const auto centre = world.bounds.center();
         int distance = std::numeric_limits<int>::max();
-        for (int z = bounds.top(); z <= bounds.bottom(); ++z) {
-            for (int x = bounds.left(); x <= bounds.right(); ++x) {
-                if (!world.contains({x, z}) || hasLayer(world.at({x, z}), Layer::Void)) { continue; }
-                const int candidate = (QPoint(x, z) - bounds.center()).manhattanLength();
+        for (int z = world.bounds.top(); z <= world.bounds.bottom(); ++z) {
+            for (int x = world.bounds.left(); x <= world.bounds.right(); ++x) {
+                if (!world.at({x, z}).present) { continue; }
+                const int candidate = (QPoint(x, z) - centre).manhattanLength();
                 if (candidate < distance) { distance = candidate; world.spawn = {x, z}; }
             }
         }
@@ -7107,33 +7482,57 @@ static std::optional<World> importDimension(const QDir &root, const LevelMetadat
     return world;
 }
 
-
-World importAnvil(const QString &directory, QRect selection, const Progress &progress) {
+MinecraftImport importMinecraftMap(const QString &directory, const MinecraftImportOptions &options, const Progress &progress) {
     const QDir root(directory);
     const auto metadata = readLevelMetadata(root);
-    auto surface = importDimension(root, metadata, Overworld, selection, progress);
-    require(surface.has_value(), "No generated Overworld chunks were found in the selected area.");
-    return std::move(*surface);
+    MinecraftImport result;
+    QList<DimensionKey> keys{Overworld};
+    if (options.nether && QDir(root.filePath(regionPath(Nether, metadata.separated))).exists()) { keys.append(Nether); }
+    if (options.end && QDir(root.filePath(regionPath(End, metadata.separated))).exists()) { keys.append(End); }
+    int completed = 0;
+    for (const auto key : keys) {
+        QStringList warnings;
+        auto dimension = importJavaDimension(root, metadata, key, options, [&](int percent) {
+            return !progress || progress((completed * 100 + percent) / int(keys.size()));
+        }, warnings);
+        if (dimension) { result.project.dimensions.insert(key, std::move(*dimension)); }
+        for (const auto &warning : warnings) { result.warnings.append(warning); }
+        ++completed;
+    }
+    require(result.project.dimensions.contains(Overworld), "No generated Overworld chunks were found in the selected area.");
+    // JavaMapImporter.importWorld: the level's settings become the project's.
+    const auto &data = metadata.data;
+    auto &world = result.project.options;
+    world.starterChest = false;
+    world.mapFeatures = data.get("MapFeatures").number != 0 ||
+        data.get("WorldGenSettings").get("generate_features").number != 0;
+    if (data.get("hardcore").number != 0) { world.gameType = WorldOptions::GameType::Hardcore; }
+    else { world.gameType = WorldOptions::GameType(std::clamp<qint64>(data.get("GameType").number, 0, 2)); }
+    world.difficulty = int(data.get("Difficulty").number);
+    if (data.get("version").number != 19132 && data.get("BorderSize").real > 0) {
+        auto &border = world.border;
+        const auto value = [&](const char *key) { return data.get(key).real; };
+        border.centreX = int(std::llround(value("BorderCenterX")));
+        border.centreZ = int(std::llround(value("BorderCenterZ")));
+        border.size = int(std::llround(value("BorderSize")));
+        border.safeZone = int(std::llround(value("BorderSafeZone")));
+        border.warningBlocks = int(std::llround(value("BorderWarningBlocks")));
+        border.warningTime = int(std::llround(value("BorderWarningTime")));
+        border.sizeLerpTarget = int(std::llround(value("BorderSizeLerpTarget")));
+        border.sizeLerpTime = int(data.get("BorderSizeLerpTime").number);
+        border.damagePerBlock = float(value("BorderDamagePerBlock"));
+    }
+    report(progress, 100);
+    return result;
+}
+
+World importAnvil(const QString &directory, QRect selection, const Progress &progress) {
+    return importMinecraftMap(directory, {.selection = selection, .nether = false, .end = false}, progress)
+        .project.dimensions.value(Overworld);
 }
 
 Project importAnvilProject(const QString &directory, QRect selection, const Progress &progress) {
-    const QDir root(directory);
-    const auto metadata = readLevelMetadata(root);
-    const int count = 1 + int(QDir(root.filePath(regionPath(Nether, metadata.separated))).exists()) +
-        int(QDir(root.filePath(regionPath(End, metadata.separated))).exists());
-    Project result;
-    int completed = 0;
-    for (const auto key : {Overworld, Nether, End}) {
-        if (key != Overworld && !QDir(root.filePath(regionPath(key, metadata.separated))).exists()) { continue; }
-        auto dimension = importDimension(root, metadata, key, selection, [&](int percent) {
-            return !progress || progress((completed * 100 + percent) / count);
-        });
-        if (dimension) { result.dimensions.insert(key, std::move(*dimension)); }
-        ++completed;
-    }
-    require(result.dimensions.contains(Overworld), "No generated Overworld chunks were found in the selected area.");
-    report(progress, 100);
-    return result;
+    return importMinecraftMap(directory, {.selection = selection}, progress).project;
 }
 
 

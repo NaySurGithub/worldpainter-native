@@ -925,10 +925,30 @@ public final class ProjectReference {
                 combinedLayer(surface, args[3]).apply(surface);
                 write(args[2], world, null);
             }
+            case "import-map" -> {
+                // MapImportDialog.importWorld: the noise tile factory from the save's build limits, then JavaMapImporter.
+                final var dir = new java.io.File(args[1]);
+                org.pepsoft.worldpainter.plugins.WPPluginManager.initialise(UUID.fromString("315a64a1-1458-4b13-8a01-f4d95eae057c"), org.pepsoft.worldpainter.WPContext.INSTANCE);
+                final var info = org.pepsoft.worldpainter.plugins.PlatformManager.getInstance().identifyMap(dir);
+                final var levelDat = org.pepsoft.minecraft.JavaLevel.load(new java.io.File(dir, "level.dat"));
+                final int minHeight = levelDat.getMinHeight(), maxHeight = levelDat.getMaxHeight();
+                final int waterLevel = levelDat.getVersion() == org.pepsoft.minecraft.Constants.VERSION_MCREGION ? maxHeight / 2 - 2 : 62;
+                final var tileFactory = TileFactoryFactory.createNoiseTileFactory(0, Terrain.GRASS, minHeight, maxHeight, waterLevel - 4, waterLevel, false, true, 20, 1.0);
+                final var dims = new java.util.HashSet<Integer>();
+                dims.add(org.pepsoft.worldpainter.Constants.DIM_NORMAL);
+                if (args.length > 4 && args[4].contains("nether")) { dims.add(org.pepsoft.worldpainter.Constants.DIM_NETHER); }
+                if (args.length > 4 && args[4].contains("end")) { dims.add(org.pepsoft.worldpainter.Constants.DIM_END); }
+                final var importer = new org.pepsoft.worldpainter.importing.JavaMapImporter(info.platform, tileFactory, new java.io.File(dir, "level.dat"),
+                        null, org.pepsoft.worldpainter.importing.MapImporter.ReadOnlyOption.valueOf(args[3]), dims);
+                final var world = importer.doImport(null);
+                if (importer.getWarnings() != null) { System.out.println("warnings: " + importer.getWarnings()); }
+                write(args[2], world, null);
+            }
             case "compare-tiles" -> {
                 final var a = load(args[1]).getDimension(Dimension.Anchor.NORMAL_DETAIL);
                 final var b = load(args[2]).getDimension(Dimension.Anchor.NORMAL_DETAIL);
                 int differences = 0;
+                if (a.getTileCount() != b.getTileCount()) { System.out.println("tile count " + a.getTileCount() + "/" + b.getTileCount()); differences++; }
                 for (final var tile : a.getTiles()) {
                     final var other = b.getTile(tile.getX(), tile.getY());
                     if (other == null) { System.out.println("missing tile " + tile.getX() + "," + tile.getY()); differences++; continue; }
@@ -940,7 +960,11 @@ public final class ProjectReference {
                             final java.util.List<String> diff = new java.util.ArrayList<>();
                             if (tile.getTerrain(x, z) != other.getTerrain(x, z)) { diff.add("terrain " + tile.getTerrain(x, z) + "/" + other.getTerrain(x, z)); }
                             if (tile.getWaterLevel(x, z) != other.getWaterLevel(x, z)) { diff.add("water " + tile.getWaterLevel(x, z) + "/" + other.getWaterLevel(x, z)); }
-                            if (tile.getRawHeight(x, z) != other.getRawHeight(x, z)) { diff.add("height " + tile.getRawHeight(x, z) + "/" + other.getRawHeight(x, z)); }
+                            // Projects with different build limits store heights from different bases: compare the elevations then.
+                            if (a.getMinHeight() == b.getMinHeight() ? tile.getRawHeight(x, z) != other.getRawHeight(x, z)
+                                                                     : tile.getHeight(x, z) != other.getHeight(x, z)) {
+                                diff.add("height " + tile.getHeight(x, z) + "/" + other.getHeight(x, z));
+                            }
                             for (final var layer : layers.values()) {
                                 final var left = layer.getDataSize().maxValue == 1 ? (tile.getBitLayerValue(layer, x, z) ? 1 : 0) : tile.getLayerValue(layer, x, z);
                                 final var otherLayer = other.getLayers().stream().filter(l -> l.getId().equals(layer.getId())).findFirst().orElse(layer);

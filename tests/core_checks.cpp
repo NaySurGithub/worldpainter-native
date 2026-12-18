@@ -792,7 +792,7 @@ int main(int argc, char **argv) {
     QCoreApplication app(argc, argv);
     try {
         using namespace wp;
-        const auto arguments = app.arguments();
+        auto arguments = app.arguments();
         if (arguments.size() >= 5 && arguments[1] == "--author-combined-layers") {
             authorCombinedLayers(arguments[2], arguments[3], arguments[4], arguments.value(5));
             return 0;
@@ -1060,6 +1060,54 @@ int main(int argc, char **argv) {
             project.dimensions[Overworld].exportSettings.reset();
             writeLegacyCopy(imported.sourceBytes, project, folder.filePath("cleared.world"));
             require(!readLegacyWorld(folder.filePath("cleared.world")).world.exportSettings, "Clearing the export settings writes null");
+            return 0;
+        }
+        if (arguments.size() == 7 && arguments[1] == "--import-check") {
+            // --import-check <project.world> <12111|117|115|112> <read-only mode> <holes 0|1> <digest>: exports the project,
+            // optionally drops chunks (a missing tile and scattered chunks), and imports the save like JavaMapImporter.
+            // It outlives this branch: the import below reads the save.
+            static QTemporaryDir directory;
+            require(directory.isValid(), "Could not create an import directory");
+            const auto save = directory.filePath("save");
+            const auto imported = readLegacyWorld(arguments[2]);
+            const auto code = arguments[3];
+            const auto edition = code == "112" ? ExportSettings::Edition::Java112 : code == "115" ? ExportSettings::Edition::Java115
+                               : code == "117" ? ExportSettings::Edition::Java117 : ExportSettings::Edition::Java12111;
+            exportAnvil(imported.project(), save, {.mode = ExportSettings::Mode::Survival, .allowCommands = false, .edition = edition,
+                .layout = ExportSettings::Layout::WorldPainter, .subsurface = ExportSettings::Subsurface::Project,
+                .scheduleFluids = true, .clockMillis = 1700000000000LL, .plantSeed = imported.world.seed});
+            if (arguments[5] == "1") {
+                QFile region(QDir(save).filePath("region/r.0.0.mca"));
+                require(region.open(QIODevice::ReadWrite), "The export wrote its region");
+                auto header = region.read(4096);
+                std::vector<std::pair<int, int>> holes{{0, 0}, {3, 5}, {7, 7}, {8, 0}, {15, 9}, {9, 12}};
+                for (int x = 16; x < 24; ++x) { for (int z = 16; z < 24; ++z) { holes.emplace_back(x, z); } }
+                for (const auto &[x, z] : holes) { std::fill_n(header.data() + 4 * (x + z * 32), 4, '\0'); }
+                region.seek(0);
+                region.write(header);
+            }
+            QStringList forwarded{arguments[0], "--import-map", save, arguments[4], directory.filePath("imported.world"), arguments[6]};
+            arguments = forwarded;
+        }
+        if ((arguments.size() == 5 || arguments.size() == 6) && arguments[1] == "--import-map") {
+            // --import-map <save> <NONE|MAN_MADE|MAN_MADE_ABOVE_GROUND|ALL> <project.world> [SHA-256 of the tile data]
+            using ReadOnly = MinecraftImportOptions::ReadOnly;
+            const auto mode = arguments[3] == "NONE" ? ReadOnly::None : arguments[3] == "MAN_MADE" ? ReadOnly::ManMade
+                            : arguments[3] == "ALL" ? ReadOnly::All : ReadOnly::ManMadeAboveGround;
+            const auto imported = importMinecraftMap(arguments[2], {.readOnly = mode, .nether = false, .end = false});
+            for (const auto &warning : imported.warnings) { std::cout << "warning: " << warning.toStdString() << '\n'; }
+            writeJavaProject(imported.project, arguments[4], 1700000000000LL);
+            const auto &world = imported.project.dimensions.value(Overworld);
+            QCryptographicHash hash(QCryptographicHash::Sha256);
+            for (const auto &cell : world.cells) {
+                hash.addData(QByteArrayView(reinterpret_cast<const char *>(&cell.height), sizeof cell.height));
+                const std::array<qint32, 8> fields{cell.water, int(cell.terrain), int(cell.biome), cell.layers, cell.present,
+                                                    cell.biomeExplicit, cell.readOnly, cell.storedAbsent};
+                hash.addData(QByteArrayView(reinterpret_cast<const char *>(fields.data()), sizeof fields));
+            }
+            const auto digest = hash.result().toHex();
+            std::cout << digest.constData() << '\n';
+            if (arguments.size() == 6) { require(digest == arguments[5].toLatin1(), "The imported tiles differ from the checked import"); }
             return 0;
         }
         if ((arguments.size() == 5 || arguments.size() == 6) && arguments[1] == "--export-region") {
@@ -1905,7 +1953,7 @@ int main(int argc, char **argv) {
                 } else {
                     const auto imported = importAnvil(path);
                     require(imported.name == "Controlled Flat" && imported.seed == 123 && imported.spawn == QPoint(64, 64) &&
-                            imported.at({12, 12}).height == 58 && imported.at({12, 12}).terrain == Terrain::Stone,
+                            imported.at({12, 12}).height == 57.5625f && imported.at({12, 12}).terrain == Terrain::Stone,
                             "upstream legacy Minecraft export import");
                 }
                 std::cout << "Read reference " << path.toStdString() << '\n';
@@ -1958,20 +2006,24 @@ int main(int argc, char **argv) {
         const auto minecraft = dir.filePath("export");
         exportAnvil(world, minecraft);
         const auto imported = importAnvil(minecraft);
-        require(imported.name == world.name && imported.seed == world.seed && imported.bounds == world.bounds &&
-                imported.spawn == world.spawn, "Minecraft metadata round trip");
+        // Like JavaMapImporter, the import covers whole 128-block tiles; columns the save lacks are not present.
+        require(imported.name == world.name && imported.seed == world.seed && imported.bounds == QRect(-128, -128, 256, 256) &&
+                imported.spawn == world.spawn && imported.at({-32, -32}).present && !imported.at({-33, -33}).present &&
+                !imported.at({32, 32}).present, "Minecraft metadata round trip");
         require(imported.at({16, 16}).terrain == Terrain::Terracotta, "Minecraft material round trip");
-        require(imported.at({-2, -2}).layers & quint8(Layer::Snow), "Minecraft snow round trip");
+        require(imported.at({-2, -2}).layers & quint8(Layer::Frost), "Minecraft snow round trip");
         require(imported.at({-3, -3}).layers & quint8(Layer::Void), "Minecraft void round trip");
         require(imported.at({-4, -4}).water == 70 && (imported.at({-4, -4}).layers & quint8(Layer::Frost)),
                 "Minecraft frost round trip");
         require(imported.at({-5, -5}).water == 78 && (imported.at({-5, -5}).layers & quint8(Layer::Lava)),
                 "Minecraft lava round trip");
-        require(importAnvil(minecraft, QRect(-16, 0, 32, 16)).bounds == QRect(-16, 0, 32, 16), "Minecraft crop");
+        const auto croppedImport = importAnvil(minecraft, QRect(-16, 0, 32, 16));
+        require(croppedImport.at({-16, 0}).present && croppedImport.at({15, 15}).present && !croppedImport.at({-17, 0}).present &&
+                !croppedImport.at({0, 16}).present, "Minecraft crop");
         const auto newMinecraft = dir.filePath("java26");
         exportAnvil(world, newMinecraft, {.edition = ExportSettings::Edition::Java261});
         const auto imported26 = importAnvil(newMinecraft);
-        require(imported26.name == world.name && imported26.seed == world.seed && imported26.bounds == world.bounds &&
+        require(imported26.name == world.name && imported26.seed == world.seed && imported26.bounds == imported.bounds &&
                 imported26.spawn == world.spawn && imported26.at({16, 16}).terrain == Terrain::Terracotta,
                 "Java Edition 26.1 metadata and terrain round trip");
         Document dimensional;
@@ -2008,7 +2060,8 @@ int main(int argc, char **argv) {
         exportAnvil(Project{{{Overworld, world}, {DimensionKey{.role = DimensionKey::Role::Master}, master}}}, masterExport,
             {.layout = ExportSettings::Layout::WorldPainter});
         const auto fromMaster = importAnvil(masterExport);
-        require(fromMaster.at({64, 64}).height == 77 && fromMaster.at({64, 64}).terrain == Terrain::Stone &&
+        // JavaMapImporter keeps a block's height as y - 0.4375.
+        require(fromMaster.at({64, 64}).height == 76.5625f && fromMaster.at({64, 64}).terrain == Terrain::Stone &&
                 fromMaster.at({16, 16}).terrain == world.at({16, 16}).terrain,
                 "Minecraft export combines Master coverage with detail terrain");
         auto mergedTerrain = importAnvilProject(minecraft);
@@ -2019,7 +2072,7 @@ int main(int argc, char **argv) {
         const auto edits = mergeAnvil(mergedTerrain, minecraft, mergeTarget);
         require(edits.changedChunks == 1 && edits.changedRegions == 1, "merge edits only a single chunk");
         const auto afterMerge = importAnvil(mergeTarget);
-        require(afterMerge.at({18, 20}).height == 72 && afterMerge.at({18, 20}).terrain == Terrain::Sand,
+        require(std::round(afterMerge.at({18, 20}).height) == 72 && afterMerge.at({18, 20}).terrain == Terrain::Sand,
                 "merged terrain round trip");
         require(importAnvil(minecraft).at({18, 20}).height != 72, "merge preserves source world");
         Document protectedTerrain;

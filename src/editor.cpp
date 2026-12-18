@@ -2374,15 +2374,35 @@ void Editor::importMinecraft() {
         field->setEnabled(false);
         connect(crop, &QCheckBox::toggled, field, &QWidget::setEnabled);
     }
+    // WorldPainter's Minecraft import options: which dimensions, and which chunks to protect from later merges.
+    auto *readOnly = new QComboBox(&dialog);
+    readOnly->setObjectName("ImportReadOnly");
+    readOnly->addItem("Nothing", int(MinecraftImportOptions::ReadOnly::None));
+    readOnly->addItem("Chunks with man-made blocks", int(MinecraftImportOptions::ReadOnly::ManMade));
+    readOnly->addItem("Chunks with man-made blocks above ground", int(MinecraftImportOptions::ReadOnly::ManMadeAboveGround));
+    readOnly->addItem("Every chunk", int(MinecraftImportOptions::ReadOnly::All));
+    readOnly->setCurrentIndex(2);
+    auto *nether = new QCheckBox("Import the Nether", &dialog);
+    auto *end = new QCheckBox("Import the End", &dialog);
+    nether->setChecked(true);
+    end->setChecked(true);
+    layout->addRow("Mark read-only", readOnly);
+    layout->addRow(nether);
+    layout->addRow(end);
     layout->addRow(crop);
     layout->addRow("Start X", x);
     layout->addRow("Start Z", z);
     layout->addRow("Width", w);
     layout->addRow("Length", h);
     if (!accept(dialog, layout, "Import terrain")) { return; }
-    const QRect selection = crop->isChecked() ? QRect(x->value(), z->value(), w->value(), h->value()) : QRect{};
+    const MinecraftImportOptions options{.readOnly = MinecraftImportOptions::ReadOnly(readOnly->currentData().toInt()),
+        .nether = nether->isChecked(), .end = end->isChecked(),
+        .selection = crop->isChecked() ? QRect(x->value(), z->value(), w->value(), h->value()) : QRect{}};
     runTask("Reading Minecraft regions", [=](const Progress &progress) {
-        return Result{importAnvilProject(path, selection, progress), {}, false};
+        auto imported = importMinecraftMap(path, options, progress);
+        const auto message = imported.warnings.isEmpty() ? QString()
+            : QStringLiteral("The import generated warnings:\n") + imported.warnings.join('\n');
+        return Result{std::move(imported.project), message, !message.isEmpty()};
     });
 }
 

@@ -238,6 +238,19 @@ if(BUILD_TESTING)
     add_test(NAME export_settings_E_112 COMMAND worldpainter_checks --export-region
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/export-settings-E-112.world" 112L "${CMAKE_CURRENT_BINARY_DIR}/export-settings-E-112"
         95d4cf59d76331a4eac882fd9654e2af3d069e3b7caa45db7ef1f328c67d5210)
+    # JavaMapImporter: each digest is of an import that matches Java's on every column (ProjectReference import-map, compare-tiles).
+    foreach(case IN ITEMS "bench-512;12111;MAN_MADE;1;da8d53efd24d5384957ab5c36a955356975d498863ef7e258bc5f5e5107fa360"
+                          "terrains-1.12;112;NONE;0;fa276b3c0fde5f7703ee409f0c3a80e93d067b619b9b58e7567ecce613bd20ec"
+                          "terrains-1.17;117;ALL;0;a3086e2db7703bb21919c9947024454d94b25cd744c5d6ca4bfe068f2489196c"
+                          "objects-1.21.11;12111;MAN_MADE_ABOVE_GROUND;0;ab6e25152d2bcc5db2b75cbae3d79eb53b49f6145ca3784ed0124ab154ad983b")
+        list(GET case 0 fixture)
+        list(GET case 1 edition)
+        list(GET case 2 mode)
+        list(GET case 3 holes)
+        list(GET case 4 digest)
+        add_test(NAME import_map_${fixture}_${mode} COMMAND worldpainter_checks --import-check
+            "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/${fixture}.world" ${edition} ${mode} ${holes} ${digest})
+    endforeach()
     add_test(NAME export_settings_saves COMMAND worldpainter_checks --export-settings
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/export-settings-B-12111.world" "${CMAKE_CURRENT_BINARY_DIR}/export-settings-saves")
     add_test(NAME custom_annotations COMMAND worldpainter_checks --custom-annotations

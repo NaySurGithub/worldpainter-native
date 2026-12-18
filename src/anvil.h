@@ -65,6 +65,20 @@ struct MergeResult {
 };
 MergeResult mergeAnvil(const Project &project, const QString &source, const QString &destination,
                        const Progress &progress = {});
+// JavaMapImporter: the options of WorldPainter's Minecraft import dialog.
+struct MinecraftImportOptions {
+    enum class ReadOnly : quint8 { None, ManMade, ManMadeAboveGround, All };
+    ReadOnly readOnly = ReadOnly::ManMadeAboveGround;
+    bool nether = true, end = true;
+    // Chunks outside it are skipped, like the importer's chunks to skip.
+    QRect selection;
+};
+struct MinecraftImport {
+    Project project;
+    QStringList warnings;
+};
+MinecraftImport importMinecraftMap(const QString &directory, const MinecraftImportOptions &options = {},
+                                   const Progress &progress = {});
 Project importAnvilProject(const QString &directory, QRect selection = {}, const Progress &progress = {});
 World importAnvil(const QString &directory, QRect selection = {}, const Progress &progress = {});
 
