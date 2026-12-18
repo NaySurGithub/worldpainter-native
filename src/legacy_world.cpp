@@ -1655,8 +1655,17 @@ void writeLegacyCopy(QByteArrayView source, const Project &project, const QStrin
                 for (auto &layer : layers) { layer.painted.clear(); }
                 return layers;
             };
-            require(definitions(world.objectLayers) == definitions(initial.objectLayers),
-                    "Changed Custom Objects layers can only be saved in a native project for now.");
+            // Changed, added and removed Custom Objects layers are written like the other custom layers.
+            const auto after = definitions(world.objectLayers), before = definitions(initial.objectLayers);
+            for (auto layer = after.cbegin(); layer != after.cend(); ++layer) {
+                const auto old = before.constFind(layer.key());
+                if (old == before.cend() || old.value() != layer.value()) {
+                    customLayerEdits.emplace_back(key, &world, layer.key(), old == before.cend() ? std::optional<CustomObjectLayer>() : std::optional(old.value()));
+                }
+            }
+            for (auto old = before.cbegin(); old != before.cend(); ++old) {
+                if (!after.contains(old.key())) { customLayerEdits.emplace_back(key, &world, old.key(), std::optional(old.value())); }
+            }
             const auto tunnels = [](QMap<QString, TunnelLayer> layers) {
                 for (auto &layer : layers) { layer.painted.clear(); }
                 return layers;

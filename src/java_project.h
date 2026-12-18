@@ -118,7 +118,8 @@ struct JavaCavePatchEdit {
     std::array<bool, 2> changes;
 };
 
-using JavaLayerDefinition = std::variant<std::optional<GroundCoverSettings>, std::optional<UndergroundPockets>, std::optional<PlantLayer>>;
+using JavaLayerDefinition = std::variant<std::optional<GroundCoverSettings>, std::optional<UndergroundPockets>, std::optional<PlantLayer>,
+                                         std::optional<CustomObjectLayer>>;
 
 struct JavaCustomLayerEdit {
     const java::Object *dimension;

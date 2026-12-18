@@ -2,6 +2,7 @@
 #include <QUuid>
 #include <climits>
 #include "custom_terrain.h"
+#include "custom_objects.h"
 #include "java_serialization.h"
 #include "nbt.h"
 #include "perlin_noise.h"
@@ -281,7 +282,36 @@ public:
         auto &tube = clone(tubePrototype);
         tube.fields["name"] = &string(layer.providerName.isEmpty() ? layer.name : layer.providerName);
         std::vector<const Object *> objects;
-        for (const auto &object : layer.objects) { objects.push_back(&bo2Object(*objectPrototype, object)); }
+        for (const auto &object : layer.objects) {
+            if (object.kind == CustomObject::Kind::Bo2 && !object.source.isEmpty()) {
+                objects.push_back(&bo2Object(*objectPrototype, object));
+            } else if (!object.java.isEmpty()) {
+                // An object read from Java keeps its serialized form, class graph included; edited attributes and names
+                // replace the stored ones.
+                const auto &stored = foreignObject(object.java);
+                const auto decoded = readJavaCustomObject(stored);
+                if (!decoded) { throw std::runtime_error("An object read from Java can no longer be read."); }
+                auto unchanged = *decoded;
+                unchanged.name = object.name;
+                unchanged.attributes = object.attributes;
+                unchanged.java = object.java;
+                unchanged.source = object.source;
+                if (!(unchanged == object)) {
+                    throw std::runtime_error(QStringLiteral("%1 changed in a way a Java project can't store yet.").arg(object.name).toStdString());
+                }
+                if (decoded->name == object.name && decoded->attributes == object.attributes) {
+                    objects.push_back(&stored);
+                } else {
+                    auto &copy = clone(stored);
+                    copy.fields["name"] = &string(object.name);
+                    copy.fields["attributes"] = objectAttributes(*objectPrototype, object.attributes);
+                    objects.push_back(&copy);
+                }
+            } else {
+                throw std::runtime_error(QStringLiteral("%1 can't be written to a Java project yet: only bo2 files and objects read from "
+                                                        "Java projects are supported.").arg(object.name).toStdString());
+            }
+        }
         auto &list = clone(objectsPrototype);
         setArrayList(list, objects);
         auto &wrapper = clone(wrapperPrototype);
@@ -290,6 +320,15 @@ public:
         tube.fields["objects"] = &wrapper;
         value.fields["objectProvider"] = &tube;
         return value;
+    }
+
+    // The root of a separately serialized Java object; its stream stays alive with this writer.
+    const Object &foreignObject(const QByteArray &bytes) {
+        auto stream = std::make_unique<java::Stream>(java::read(bytes));
+        if (stream->roots.size() != 1 || !stream->roots.front()) { throw std::runtime_error("Invalid serialized Java object."); }
+        const auto *root = stream->roots.front();
+        foreign_.push_back(std::move(stream));
+        return *root;
     }
 
     Object &point3i(const Object &prototype, int x, int y, int z) {
@@ -1553,11 +1592,6 @@ private:
         }
         QMap<QString, const Object *> objects;
         for (auto it = world.objectLayers.cbegin(); it != world.objectLayers.cend(); ++it) {
-            // Layers read from Java keep objects only in their Java form, which a new project can't take over yet.
-            const bool rebuildable = std::all_of(it->objects.cbegin(), it->objects.cend(), [](const CustomObject &object) {
-                return object.kind == CustomObject::Kind::Bo2 && !object.source.isEmpty();
-            });
-            if (!rebuildable && !it->java.isEmpty()) { continue; }
             const auto *definition = &objectLayer(it.key(), it.value());
             objects.insert(it.key(), definition);
             customLayers.push_back(definition);
@@ -1602,6 +1636,7 @@ private:
     }
 
     java::Stream schema_;
+    std::vector<std::unique_ptr<java::Stream>> foreign_;
     std::vector<std::pair<TerrainMaterial, const Object *>> materials_;
     QHash<QUuid, std::pair<CustomTerrain, const Object *>> layerMaterials_;
     QMap<QUuid, std::pair<CustomTerrain, const Object *>> mixes_;
@@ -1716,10 +1751,14 @@ public:
         auto &dimension = edit(*update.dimension);
         const auto *cover = std::get_if<std::optional<GroundCoverSettings>>(&update.original);
         const auto *plants = std::get_if<std::optional<PlantLayer>>(&update.original);
+        const auto *objectLayer = std::get_if<std::optional<CustomObjectLayer>>(&update.original);
         const bool bitLayer = cover != nullptr || plants != nullptr;
         const auto *original = findCustomLayer(&dimension, update.id, bitLayer);
         const Object *replacement = nullptr;
-        if (plants) {
+        if (objectLayer) {
+            const auto edited = update.world->objectLayers.constFind(update.id);
+            if (edited != update.world->objectLayers.cend()) { replacement = transplant(&builder_.objectLayer(update.id, edited.value())); }
+        } else if (plants) {
             const auto edited = update.world->plantLayers.constFind(update.id);
             if (edited != update.world->plantLayers.cend()) { replacement = transplant(&builder_.plantLayer(update.id, edited.value())); }
         } else if (cover) {
@@ -2210,7 +2249,7 @@ private:
             if (entry != existingEnums_.end()) { return entry->second; }
         } else if (value->kind == Object::Kind::Instance &&
                    value->descriptor->text.startsWith("org.pepsoft.worldpainter.layers.") &&
-                   !value->is(GroundCoverClass) && !value->is(UndergroundPocketsClass) && !value->is(CombinedLayerClass) && !value->is(PlantLayerClass) && !value->is(TunnelLayerClass) && !value->is(AnnotationLayerClass) &&
+                   !value->is(GroundCoverClass) && !value->is(UndergroundPocketsClass) && !value->is(CombinedLayerClass) && !value->is(PlantLayerClass) && !value->is(TunnelLayerClass) && !value->is(AnnotationLayerClass) && !value->is(ObjectLayerClass) &&
                    value->get("id") && value->get("id")->kind == Object::Kind::String) {
             layerName = value->descriptor->text.section('.', -1);
             const auto entry = existingLayers_.find(layerName);

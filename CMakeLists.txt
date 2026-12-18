@@ -98,6 +98,19 @@ if(BUILD_TESTING)
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/blend-selection.world")
     add_executable(object_checks tests/object_checks.cpp)
     target_link_libraries(object_checks PRIVATE worldpainter_core)
+    # New Java projects keep Custom Objects layers read from Java (Java's export of them matches the fixture digests), and
+    # edited Java copies keep changed and added layers: Java's export of the copy gave this digest.
+    add_test(NAME objects_new_project COMMAND object_checks --new-project
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/objects-1.21.11.world" "${CMAKE_CURRENT_BINARY_DIR}/objects-new.world")
+    add_test(NAME object_files_new_project COMMAND object_checks --new-project
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/object-files-1.21.11.world" "${CMAKE_CURRENT_BINARY_DIR}/object-files-new.world")
+    add_test(NAME object_entities_new_project COMMAND object_checks --new-project
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/object-entities-12111.world" "${CMAKE_CURRENT_BINARY_DIR}/object-entities-new.world")
+    add_test(NAME objects_edited_definitions COMMAND object_checks --edit-definitions
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/objects-1.21.11.world" "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/objects"
+        "${CMAKE_CURRENT_BINARY_DIR}/objects-edited-definitions")
+    set_tests_properties(objects_edited_definitions PROPERTIES
+        PASS_REGULAR_EXPRESSION "8788c534e9b3d0cfcd5b9b6fd99de6c3e5b5a8ad67440623a646d7e9334e734e")
     add_test(NAME objects_export_1_21_11 COMMAND object_checks --export
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/objects-1.21.11.world" 12111 "${CMAKE_CURRENT_BINARY_DIR}/objects-1.21.11"
         94acd7b4883f609661a0aff7679bf573c342c8fe3bd8b633c2b5f1f7fb618c8c)
