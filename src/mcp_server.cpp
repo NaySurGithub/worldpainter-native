@@ -1,6 +1,7 @@
 #include <limits>
 #include "mcp_server.h"
 #include "plants.h"
+#include "biome_studio.h"
 #include "anvil.h"
 #include "legacy_world.h"
 #include "upstream_terrain.h"
@@ -331,6 +332,20 @@ private:
                         {"createNewTiles", flag}, {"blendEdges", flag}}, {"x", "z"}), false),
             tool("combined_layer_apply", "Convert a Combined Layer's paint into its terrain, biome and component layers as one undoable edit.",
                 schema({{"layerId", QJsonObject{{"type", "string"}, {"description", "A Combined Layer ID from world_info."}}}}, {"layerId"}), false),
+            tool("studio_presets", "List the Biome Studio's ready-made biomes as JSON descriptions to start from.", schema(), true),
+            tool("studio_list", "List the Biome Studio biomes in the open dimension with their JSON descriptions.", schema(), true),
+            tool("studio_save",
+                 "Create or update a Biome Studio biome from a JSON description, as one undoable edit. The biome is saved as a "
+                 "Combined Layer that WorldPainter reads; paint it with terrain_stamp (tool layer, layerId). Description fields: "
+                 "name, description, color (#rrggbb), ground [{block, weight}], cover {blocks, thickness, density}, "
+                 "plants {density 0-100, list [{plant, weight, growthFrom, growthTo}]}, trees {deciduous, pine, swamp, jungle: 0-100}, "
+                 "objects {density, spacing, list [{file, frequency, randomRotation}]}, minecraftBiome (for example forest).",
+                 schema({{"biome", QJsonObject{{"type", "object"}}},
+                         {"id", QJsonObject{{"type", "string"}, {"description", "A biome id from studio_list to update it."}}},
+                         {"objectsDirectory", QJsonObject{{"type", "string"}, {"description", "Folder for relative object file paths."}}}},
+                        {"biome"}), false),
+            tool("studio_remove", "Remove a Biome Studio biome and its parts as one undoable edit.",
+                 schema({{"id", QJsonObject{{"type", "string"}}}}, {"id"}), false),
             tool("dimension_select", "Switch to a playable dimension in the open project.",
                 schema({{"dimension", QJsonObject{{"type", "string"}, {"enum", QJsonArray{"overworld", "nether", "end"}}}}},
                        {"dimension"}), false),
@@ -466,6 +481,30 @@ private:
                 .annotations = boolean(arguments, "annotations"), .createNewTiles = boolean(arguments, "createNewTiles"),
                 .blendEdges = boolean(arguments, "blendEdges")};
             return {{"changed", document_.copySelection(point, options)}};
+        }
+        if (tool == "studio_presets") {
+            QJsonArray presets;
+            for (const auto &preset : builtInStudioBiomes()) { presets.append(studioBiomeToJson(preset)); }
+            return {{"presets", presets}};
+        }
+        if (tool == "studio_list") {
+            QJsonArray biomes;
+            for (const auto &id : studioBiomeIds(document_.world())) {
+                biomes.append(QJsonObject{{"id", id}, {"biome", studioBiomeToJson(*readStudioBiome(document_.world(), id))}});
+            }
+            return {{"biomes", biomes}};
+        }
+        if (tool == "studio_save") {
+            const auto id = arguments.value("id").toString();
+            if (!id.isEmpty() && !readStudioBiome(document_.world(), id)) { throw std::invalid_argument("Choose a biome id from studio_list."); }
+            auto biome = studioBiomeFromJson(arguments.value("biome").toObject(), arguments.value("objectsDirectory").toString());
+            return {{"id", applyStudioBiome(document_, std::move(biome), id)}};
+        }
+        if (tool == "studio_remove") {
+            const auto id = arguments.value("id").toString();
+            if (!readStudioBiome(document_.world(), id)) { throw std::invalid_argument("Choose a biome id from studio_list."); }
+            removeStudioBiome(document_, id);
+            return {{"changed", true}};
         }
         if (tool == "combined_layer_apply") {
             const auto area = document_.applyCombinedLayer(arguments.value("layerId").toString());
