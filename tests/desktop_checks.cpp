@@ -1,4 +1,5 @@
 #include "editor.h"
+#include "block_picker.h"
 #include "biome_studio_dialog.h"
 #include <QListWidget>
 #include <QLabel>
@@ -49,6 +50,7 @@ private slots:
     void paintConnectedFill();
     void editCavePatches();
     void biomeStudio();
+    void blockPicker();
 };
 
 void DesktopChecks::paintUndoAndOpenMcp() {
@@ -644,6 +646,27 @@ void DesktopChecks::placeText() {
                        [](const auto &a, const auto &b) { return a.annotation == b.annotation; }));
 }
 } // namespace
+
+void DesktopChecks::blockPicker() {
+    // The search matches every word against ids and readable names.
+    const auto moss = wp::searchBlocks("moss");
+    QVERIFY(!moss.isEmpty());
+    for (const auto &choice : moss) { QVERIFY(choice.id.contains("moss")); }
+    const auto oakLog = wp::searchBlocks("oak log");
+    QVERIFY(std::any_of(oakLog.cbegin(), oakLog.cend(), [](const auto &choice) { return choice.id == "minecraft:oak_log"; }));
+    QVERIFY(wp::searchBlocks("no such block anywhere").isEmpty());
+    QVERIFY(wp::blockChoices().size() > 500);
+    // Typing filters the list and Enter picks the first match.
+    QTimer::singleShot(0, [] {
+        auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+        QVERIFY(dialog);
+        auto *search = dialog->findChild<QLineEdit *>("BlockSearch");
+        QVERIFY(search);
+        QTest::keyClicks(search, "polished deepslate");
+        QTest::keyClick(search, Qt::Key_Return);
+    });
+    QCOMPARE(wp::pickBlock(nullptr).left(30), QString("minecraft:polished_deepslate").left(30));
+}
 
 int main(int argc, char **argv) {
     QApplication app(argc, argv);

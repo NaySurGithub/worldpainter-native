@@ -31,6 +31,7 @@
 #include <QVBoxLayout>
 #include <cmath>
 
+#include "block_picker.h"
 #include "custom_objects.h"
 #include "custom_terrain.h"
 #include "java_project.h"
@@ -75,44 +76,6 @@ QWidget *section(const QString &title, const QString &hint, QLayout *content, QW
     }
     layout->addLayout(content);
     return box;
-}
-
-// A searchable list of every block, with its map colour.
-QString pickBlock(QWidget *parent) {
-    QDialog dialog(parent);
-    dialog.setObjectName("BlockPicker");
-    dialog.setWindowTitle("Choose a block");
-    auto *layout = new QVBoxLayout(&dialog);
-    auto *search = new QLineEdit(&dialog);
-    search->setObjectName("BlockSearch");
-    search->setPlaceholderText("Search blocks, for example moss or terracotta");
-    search->setClearButtonEnabled(true);
-    auto *list = new QListWidget(&dialog);
-    list->setObjectName("BlockList");
-    for (const auto &id : knownBlockIds()) {
-        auto *item = new QListWidgetItem(swatch(terrainMaterialInfo(studioMaterial(id)).color), QString(id).remove("minecraft:").replace('_', ' '), list);
-        item->setData(Qt::UserRole, id);
-    }
-    QObject::connect(search, &QLineEdit::textChanged, list, [list](const QString &text) {
-        const auto words = text.simplified().split(' ', Qt::SkipEmptyParts);
-        for (int i = 0; i < list->count(); ++i) {
-            auto *item = list->item(i);
-            const auto haystack = item->data(Qt::UserRole).toString();
-            item->setHidden(!std::all_of(words.cbegin(), words.cend(), [&](const QString &word) {
-                return haystack.contains(QString(word).replace(' ', '_'), Qt::CaseInsensitive);
-            }));
-        }
-    });
-    auto *buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog);
-    QObject::connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
-    QObject::connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
-    QObject::connect(list, &QListWidget::itemDoubleClicked, &dialog, &QDialog::accept);
-    layout->addWidget(search);
-    layout->addWidget(list, 1);
-    layout->addWidget(buttons);
-    dialog.resize(380, 520);
-    if (dialog.exec() != QDialog::Accepted || !list->currentItem() || list->currentItem()->isHidden()) { return {}; }
-    return list->currentItem()->data(Qt::UserRole).toString();
 }
 
 } // namespace

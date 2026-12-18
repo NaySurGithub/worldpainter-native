@@ -3,6 +3,7 @@
 
 #include <QCheckBox>
 #include <QComboBox>
+#include "block_picker.h"
 #include <QDialog>
 #include <QDialogButtonBox>
 #include <QDoubleSpinBox>
@@ -117,11 +118,23 @@ std::optional<CustomTerrain> editCustomTerrain(QWidget *parent, CustomTerrain te
     for (auto *button : {add, remove, up, down}) { rowButtons->addWidget(button); }
     rowButtons->addStretch();
     layout->addRow(rowButtons);
+    // Blocks come from the searchable picker; the id stays editable for custom or modded blocks.
     QObject::connect(add, &QPushButton::clicked, &dialog, [&] {
         if (rows->rowCount() >= 1024) { return; }
-        append(empty);
+        const auto block = pickBlock(&dialog);
+        if (block.isEmpty()) { return; }
+        auto row = empty;
+        row.material = TerrainMaterial{.id = block};
+        if (const auto known = materialFromText(block, {})) { row.material = *known; }
+        append(row);
         rows->selectRow(rows->rowCount() - 1);
     });
+    QObject::connect(rows, &QTableWidget::cellDoubleClicked, &dialog, [&](int row, int column) {
+        if (column != 0) { return; }
+        const auto block = pickBlock(&dialog, rows->item(row, 0)->text());
+        if (!block.isEmpty()) { rows->item(row, 0)->setText(block); }
+    });
+    rows->horizontalHeaderItem(0)->setToolTip("Double-click a block to choose it from the list of every Minecraft block");
     QObject::connect(remove, &QPushButton::clicked, &dialog, [&] {
         if (rows->rowCount() > 1 && rows->currentRow() >= 0) { rows->removeRow(rows->currentRow()); }
     });
