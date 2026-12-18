@@ -91,7 +91,7 @@ This is a work in progress. These features are not ported yet:
 
 - bo3 objects with `RandomBlock` lines save only in `.wpnative` (WorldPainter itself can't save them in a Java project)
 - floor and roof layers of Custom Cave/Tunnel layers other than Plants, Ground Cover and Custom Objects
-- merging into Minecraft 1.12 and Beta (McRegion) saves
+- merging into Minecraft Beta (McRegion) saves
 - changing the build limits or target platform in Change height
 - Java scripts and plugins
 

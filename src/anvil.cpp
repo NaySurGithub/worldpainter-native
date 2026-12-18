@@ -2520,6 +2520,12 @@ private:
     std::pair<int, int> chunkFirstPass(Chunk &chunk) {
         bool daylight[16][16];
         for (auto &row : daylight) { std::fill(std::begin(row), std::end(row), true); }
+        // The height map, for chunk formats that keep one (MC12AnvilChunk).
+        constexpr bool heightMap = requires(Chunk &c) { Access::setHeight(c, 0, 0, 0); };
+        int heights[16][16];
+        if constexpr (heightMap) {
+            for (auto &row : heights) { std::fill(std::begin(row), std::end(row), std::clamp(highestNonAir(chunk), minHeight_, maxHeight_ - 1)); }
+        }
         int high = minHeight_, low = maxHeight_ - 1;
         int maxY = std::clamp(highestNonAir(chunk), minHeight_ - 1, maxHeight_ - 1);
         maxY = (((maxY >> 4) + 1) << 4) - 1;
@@ -2543,7 +2549,10 @@ private:
                         if (t.opacity != 15) {
                             low = std::min(low, y);
                             const int transparency = opacityOf(block);
-                            if (transparency == 0 && daylight[xi][zi]) { sky = 15; }
+                            if (transparency == 0 && daylight[xi][zi]) {
+                                sky = 15;
+                                if constexpr (heightMap) { heights[xi][zi] = y; }
+                            }
                             else {
                                 if (transparency > 0) { high = std::max(high, y); }
                                 daylight[xi][zi] = false;
@@ -2563,6 +2572,15 @@ private:
                             blockLight = t.light;
                         }
                         if (blockLight != currentBlock) { Access::setBlock(chunk, x, y, z, quint8(blockLight)); }
+                    }
+                }
+            }
+        }
+        if constexpr (heightMap) {
+            if (sky_) {
+                for (int xi = 0; xi < 16; ++xi) {
+                    for (int zi = 0; zi < 16; ++zi) {
+                        if (Access::height(chunk, xi, zi) != heights[xi][zi]) { Access::setHeight(chunk, xi, zi, heights[xi][zi]); }
                     }
                 }
             }
@@ -8139,6 +8157,9 @@ public:
     virtual QuartBiome quartBiome(int x, int y, int z) const { Q_UNUSED(x) Q_UNUSED(y) Q_UNUSED(z) return {}; }
     virtual void setQuartBiome(int x, int y, int z, const QuartBiome &biome) { Q_UNUSED(x) Q_UNUSED(y) Q_UNUSED(z) Q_UNUSED(biome) }
     virtual void setTerrainPopulated(bool populated) { Q_UNUSED(populated) }
+    // The height map, which only MC12AnvilChunk keeps (the others answer the default water level).
+    virtual int height(int x, int z) const { Q_UNUSED(x) Q_UNUSED(z) return 62; }
+    virtual void setHeight(int x, int z, int height) { Q_UNUSED(x) Q_UNUSED(z) Q_UNUSED(height) }
 };
 
 // MC118AnvilChunk, holding a chunk read from the existing map or created by WorldPainter's chunk factory (fresh).
@@ -8888,6 +8909,261 @@ private:
     bool lightOn_ = false;
 };
 
+// A legacy block as MC12AnvilChunk holds it: flowing water and lava (ids 8 and 10) stay apart from the still blocks they
+// share a name and properties with.
+Block legacyMergeBlock(MergeMaterials &materials, int type, int data) {
+    if ((type == 8 || type == 10) && data == 0) { return materials.catalog().addFlowing(type == 8); }
+    return materials.block(legacyTerrainMaterial(type, data));
+}
+
+// MC12AnvilChunk (Minecraft 1.2 to 1.12): numeric block ids, data values and light per section under "Level", flat
+// biomes and a height map. Like WorldPainter, the written chunk has no DataVersion.
+class Chunk112 final : public MergeChunk {
+public:
+    struct Section {
+        int level = 0;
+        bool fresh = true;
+        Tag tag = compound({});
+        QByteArray blocks, add, data, sky, light;
+        bool hadAdd = false;
+        bool isEmpty() const {
+            const auto all = [](const QByteArray &array, char value) {
+                return std::all_of(array.cbegin(), array.cend(), [&](char entry) { return entry == value; });
+            };
+            return all(blocks, 0) && (add.isEmpty() || all(add, 0)) && all(sky, char(0xff)) && all(light, 0) && all(data, 0);
+        }
+    };
+
+    Chunk112(const Tag &root, int maxHeight, MergeMaterials &materials, bool fresh)
+        : materials_(materials), fresh_(fresh), maxHeight_(maxHeight), sections_(std::size_t(maxHeight >> 4)) {
+        level_ = root.get("Level");
+        levelKeys_ = fresh ? JavaKeys{} : JavaKeys::reread(fileOrder(level_));
+        if (level_.fields.contains("Sections")) {
+            for (const auto &tag : level_.get("Sections").children) {
+                Section section;
+                section.fresh = fresh;
+                section.tag = tag;
+                section.level = int(tag.get("Y").number);
+                section.blocks = tag.get("Blocks").bytes;
+                if (tag.fields.contains("Add")) {
+                    section.add = tag.get("Add").bytes;
+                    section.hadAdd = true;
+                }
+                section.data = tag.get("Data").bytes;
+                section.sky = tag.get("SkyLight").bytes;
+                section.light = tag.get("BlockLight").bytes;
+                require(section.blocks.size() == 4096 && section.data.size() == 2048 && section.sky.size() == 2048 &&
+                        section.light.size() == 2048 && (section.add.isEmpty() || section.add.size() == 2048),
+                        "A Minecraft 1.12 chunk section has invalid arrays.");
+                if (section.level >= 0 && section.level < int(sections_.size())) { sections_[std::size_t(section.level)] = std::move(section); }
+            }
+        }
+        if (level_.fields.contains("Biomes")) {
+            hasBiomes_ = true;
+            biomes_ = level_.get("Biomes").bytes;
+        }
+        if (level_.fields.contains("HeightMap")) { heightMap_ = level_.get("HeightMap").ints; }
+        else { heightMap_ = QVector<qint32>(256, 0); }
+        if (level_.fields.contains("Entities")) {
+            for (const auto &entity : level_.get("Entities").children) { entities_.push_back(fresh ? entity : rereadTag(entity)); }
+        }
+        if (level_.fields.contains("TileEntities")) {
+            for (const auto &entity : level_.get("TileEntities").children) { blockEntities_.push_back(fresh ? entity : rereadTag(entity)); }
+        }
+        lastUpdate_ = level_.get("LastUpdate").number;
+        x_ = int(level_.get("xPos").number);
+        z_ = int(level_.get("zPos").number);
+        terrainPopulated_ = level_.fields.contains("TerrainPopulated") && level_.get("TerrainPopulated").number != 0;
+        lightPopulated_ = level_.fields.contains("LightPopulated") && level_.get("LightPopulated").number != 0;
+        inhabited_ = level_.get("InhabitedTime").number;
+    }
+
+    int x() const override { return x_; }
+    int z() const override { return z_; }
+    bool holds(int y) const override { return y >= 0 && y < maxHeight_; }
+    int minHeight() const override { return 0; }
+    int maxHeight() const override { return maxHeight_; }
+    bool fresh() const override { return fresh_; }
+    Tag::List &blockEntities() override { return blockEntities_; }
+    Tag::List &entities() override { return entities_; }
+
+    Block block(int x, int y, int z) const override {
+        if (y < 0 || y >= maxHeight_) { return Block::Air; }
+        const auto &section = sections_[std::size_t(y >> 4)];
+        if (!section) { return Block::Air; }
+        const int offset = blockOffset(x, y, z);
+        int type = quint8(section->blocks[offset]);
+        if (!section->add.isEmpty()) { type |= nibble(section->add, offset) << 8; }
+        if (type == 0) { return Block::Air; }
+        return legacyBlock(type, nibble(section->data, offset));
+    }
+    void setBlock(int x, int y, int z, Block block) override {
+        if (y < 0 || y >= maxHeight_) { return; }
+        auto &section = sectionFor(y, block == Block::Air);
+        if (!section) { return; }
+        const auto legacy = block == Block::Air ? LegacyBlock{0} : numericBlock(block, false, materials_.catalog());
+        const int offset = blockOffset(x, y, z);
+        section->blocks[offset] = char(legacy.id & 0xff);
+        if (legacy.id > 255) {
+            if (section->add.isEmpty()) { section->add = QByteArray(2048, '\0'); }
+            setNibble(section->add, offset, legacy.id >> 8);
+        } else if (!section->add.isEmpty()) {
+            setNibble(section->add, offset, 0);
+        }
+        setNibble(section->data, offset, legacy.data);
+    }
+    int skyLight(int x, int y, int z) const override {
+        if (y < 0 || y >= maxHeight_) { return 15; }
+        const auto &section = sections_[std::size_t(y >> 4)];
+        return section ? nibble(section->sky, blockOffset(x, y, z)) : 15;
+    }
+    void setSkyLight(int x, int y, int z, int value) override {
+        if (y < 0 || y >= maxHeight_) { return; }
+        auto &section = sectionFor(y, value == 15);
+        if (section) { setNibble(section->sky, blockOffset(x, y, z), value); }
+    }
+    int blockLight(int x, int y, int z) const override {
+        if (y < 0 || y >= maxHeight_) { return 0; }
+        const auto &section = sections_[std::size_t(y >> 4)];
+        return section ? nibble(section->light, blockOffset(x, y, z)) : 0;
+    }
+    void setBlockLight(int x, int y, int z, int value) override {
+        if (y < 0 || y >= maxHeight_) { return; }
+        auto &section = sectionFor(y, value == 0);
+        if (section) { setNibble(section->light, blockOffset(x, y, z), value); }
+    }
+    // Like MC12AnvilChunk, these look at the low eight bits of the block ids only.
+    int highestNonAir(int x, int z) const override {
+        for (int index = int(sections_.size()) - 1; index >= 0; --index) {
+            const auto &section = sections_[std::size_t(index)];
+            if (!section) { continue; }
+            for (int y = 15; y >= 0; --y) {
+                if (section->blocks[blockOffset(x, y, z)] != 0) { return (index << 4) | y; }
+            }
+        }
+        return std::numeric_limits<int>::min();
+    }
+    int highestNonAir() const override {
+        for (int index = int(sections_.size()) - 1; index >= 0; --index) {
+            const auto &section = sections_[std::size_t(index)];
+            if (!section) { continue; }
+            for (int i = 4095; i >= 0; --i) {
+                if (section->blocks[i] != 0) { return (index << 4) | (i >> 8); }
+            }
+        }
+        return std::numeric_limits<int>::min();
+    }
+    void addFluidTick(int, int, int, const MergeMaterial &, JavaRandom &) override {}
+
+    Biomes biomeSupport() const override { return Biomes::Flat; }
+    bool biomesAvailable() const override { return hasBiomes_; }
+    int flatBiome(int x, int z) const override { return quint8(biomes_[x + z * 16]); }
+    void setFlatBiome(int x, int z, int biome) override {
+        if (!hasBiomes_) {
+            biomes_ = QByteArray(256, '\0');
+            hasBiomes_ = true;
+        }
+        biomes_[x + z * 16] = char(biome);
+    }
+    void setTerrainPopulated(bool populated) override { terrainPopulated_ = populated; }
+    int height(int x, int z) const override { return heightMap_[x + z * 16]; }
+    void setHeight(int x, int z, int height) override { heightMap_[x + z * 16] = height; }
+
+    // MC12AnvilChunk.toNBT.
+    std::pair<Tag, std::optional<Tag>> write(MergeMaterials &) override {
+        Tag::List sections;
+        for (auto &section : sections_) {
+            if (section && !section->isEmpty()) { sections.push_back(writeSection(*section)); }
+        }
+        const auto set = [&](const QString &name, Tag value) {
+            level_.fields[name] = std::move(value);
+            levelKeys_.put(name);
+        };
+        set("Sections", list(Type::Compound, std::move(sections)));
+        if (hasBiomes_) { set("Biomes", byteArray(biomes_)); }
+        set("HeightMap", intArray(heightMap_));
+        set("Entities", list(Type::Compound, entities_));
+        set("TileEntities", list(Type::Compound, blockEntities_));
+        set("LastUpdate", longInt(lastUpdate_));
+        set("xPos", integer(x_));
+        set("zPos", integer(z_));
+        set("TerrainPopulated", byte(terrainPopulated_ ? 1 : 0));
+        set("LightPopulated", byte(lightPopulated_ ? 1 : 0));
+        set("InhabitedTime", longInt(inhabited_));
+        level_.keyOrder = levelKeys_.keys;
+        return {compound({{"Level", level_}}), std::nullopt};
+    }
+
+private:
+    static int blockOffset(int x, int y, int z) { return x | ((z | ((y & 15) << 4)) << 4); }
+    static int nibble(const QByteArray &array, int offset) {
+        const auto value = quint8(array[offset / 2]);
+        return offset % 2 == 0 ? value & 0x0f : value >> 4;
+    }
+    static void setNibble(QByteArray &array, int offset, int value) {
+        auto current = quint8(array[offset / 2]);
+        current = offset % 2 == 0 ? quint8((current & 0xf0) | (value & 0x0f)) : quint8((current & 0x0f) | ((value & 0x0f) << 4));
+        array[offset / 2] = char(current);
+    }
+    // A missing section is created for any value but the implied one, like MC12AnvilChunk's setters.
+    std::optional<Section> &sectionFor(int y, bool implied) {
+        auto &section = sections_[std::size_t(y >> 4)];
+        if (!section && !implied) {
+            section.emplace();
+            section->level = y >> 4;
+            section->blocks = QByteArray(4096, '\0');
+            section->data = QByteArray(2048, '\0');
+            section->sky = QByteArray(2048, char(0xff));
+            section->light = QByteArray(2048, '\0');
+        }
+        return section;
+    }
+    Block legacyBlock(int type, int data) const {
+        const int key = (type << 4) | data;
+        if (const auto found = legacyBlocks_.find(key); found != legacyBlocks_.end()) { return found->second; }
+        const auto block = legacyMergeBlock(materials_, type, data);
+        legacyBlocks_.emplace(key, block);
+        return block;
+    }
+
+    // MC12AnvilChunk.Section.toNBT: "Add" is written when any block id needs it.
+    Tag writeSection(Section &section) {
+        auto keys = section.fresh ? JavaKeys{} : JavaKeys::reread(fileOrder(section.tag));
+        auto &tag = section.tag;
+        const auto set = [&](const QString &name, Tag value) {
+            tag.fields[name] = std::move(value);
+            keys.put(name);
+        };
+        set("Y", byte(qint8(section.level)));
+        set("Blocks", byteArray(section.blocks));
+        if (!section.add.isEmpty() && std::any_of(section.add.cbegin(), section.add.cend(), [](char value) { return value != 0; })) {
+            set("Add", byteArray(section.add));
+        } else if (section.hadAdd) {
+            tag.fields["Add"] = byteArray(section.add);
+        }
+        set("Data", byteArray(section.data));
+        set("SkyLight", byteArray(section.sky));
+        set("BlockLight", byteArray(section.light));
+        tag.keyOrder = keys.keys;
+        return tag;
+    }
+
+    MergeMaterials &materials_;
+    bool fresh_;
+    int maxHeight_;
+    std::vector<std::optional<Section>> sections_;
+    mutable std::unordered_map<int, Block> legacyBlocks_;
+    Tag level_;
+    JavaKeys levelKeys_;
+    bool hasBiomes_ = false;
+    QByteArray biomes_;
+    QVector<qint32> heightMap_;
+    Tag::List entities_, blockEntities_;
+    int x_ = 0, z_ = 0;
+    qint64 lastUpdate_ = 0, inhabited_ = 0;
+    bool terrainPopulated_ = false, lightPopulated_ = false;
+};
+
 // The chunk class JavaWorldMerger's platform uses for the existing map (AnvilPlatformProvider.createChunk).
 enum class MergeFormat { Anvil118, Anvil115, Anvil112, McRegion };
 
@@ -8896,6 +9172,7 @@ std::unique_ptr<MergeChunk> makeMergeChunk(MergeFormat format, const Tag &tag, c
     switch (format) {
         case MergeFormat::Anvil118: return std::make_unique<Chunk118>(tag, entities, minHeight, maxHeight, materials, fresh);
         case MergeFormat::Anvil115: return std::make_unique<Chunk115>(tag, maxHeight, materials, fresh);
+        case MergeFormat::Anvil112: return std::make_unique<Chunk112>(tag, maxHeight, materials, fresh);
         default: throw std::runtime_error("This Minecraft chunk format cannot be merged yet.");
     }
 }
@@ -8955,6 +9232,8 @@ struct MergeChunkAccess {
     static quint8 block(const Chunk &chunk, int x, int y, int z) { return quint8(chunk.blockLight(x & 15, y, z & 15)); }
     static void setSky(Chunk &chunk, int x, int y, int z, quint8 value) { chunk.setSkyLight(x & 15, y, z & 15, value); }
     static void setBlock(Chunk &chunk, int x, int y, int z, quint8 value) { chunk.setBlockLight(x & 15, y, z & 15, value); }
+    static int height(const Chunk &chunk, int x, int z) { return chunk.height(x, z); }
+    static void setHeight(Chunk &chunk, int x, int z, int value) { chunk.setHeight(x, z, value); }
 };
 
 // Java1_15PostProcessor with WorldPainter's default Java export settings (blocks left floating, fluids dropped and
@@ -9146,6 +9425,170 @@ void javaPostProcess(MergeRegion &world, MergeMaterials &materials, QRect area, 
     }
 }
 
+// Java1_2PostProcessor with WorldPainter's default Java export settings (sand, gravel and concrete powder left floating,
+// water and lava dropped and flowing, plants removed where they cannot stand). It works on block ids, like Java.
+void javaPostProcess12(MergeRegion &world, MergeMaterials &materials, QRect area, bool persistentLeaves) {
+    const int worldMinZ = world.minHeight(), worldMaxZ = world.maxHeight() - 1;
+    const int minZ = worldMinZ, maxZ = worldMaxZ;
+    auto &catalog = materials.catalog();
+    std::unordered_map<int, LegacyBlock> numbers;
+    const auto number = [&](Block block) -> LegacyBlock {
+        if (block == Block::Air) { return {0}; }
+        const int key = int(block);
+        if (const auto found = numbers.find(key); found != numbers.end()) { return found->second; }
+        const auto value = numericBlock(block, false, catalog);
+        numbers.emplace(key, value);
+        return value;
+    };
+    // Block.BLOCKS and BLOCK_TRANSPARENCY are by block id.
+    std::unordered_map<int, TerrainMaterialInfo> idInfo;
+    const auto info = [&](int id) -> const TerrainMaterialInfo & {
+        auto found = idInfo.find(id);
+        if (found == idInfo.end()) { found = idInfo.emplace(id, describeBlock(legacyTerrainMaterial(id, 0)).info).first; }
+        return found->second;
+    };
+    const Block dirt = materials.named("minecraft:dirt");
+    // Material.FALLING_WATER and FALLING_LAVA are the legacy materials 9:9 and 11:10.
+    const Block fallingWater = legacyMergeBlock(materials, 9, 9);
+    const Block fallingLava = legacyMergeBlock(materials, 11, 10);
+    const auto at = [&](int x, int y, int z) { return world.blockOf(x, y, z); };
+    const auto dropFluid = [&](int x, int y, int z) {
+        const bool lava = world.materialAt(x, y, z).block.named(u"minecraft:lava");
+        int floor = z - 1;
+        for (; floor > worldMinZ; --floor) {
+            const auto &material = world.materialAt(x, y, floor);
+            const bool sameFluid = material.block.named(lava ? u"minecraft:lava" : u"minecraft:water");
+            if (material.block.empty || (material.block.info.insubstantial && !sameFluid)) {
+                world.setBlockOf(x, y, floor, lava ? fallingLava : fallingWater);
+            } else {
+                break;
+            }
+        }
+        if (floor >= worldMinZ && floor < z - 1) {
+            const auto &material = world.materialAt(x, y, floor);
+            if (material.block.named(u"minecraft:grass_block") || material.block.named(u"minecraft:mycelium") || material.block.named(u"minecraft:farmland")) {
+                world.setBlockOf(x, y, floor, dirt);
+            }
+        }
+    };
+    const auto remove = [&](int x, int y, int z, int &type, int &data) {
+        world.setBlockOf(x, y, z, Block::Air);
+        type = 0;
+        data = 0;
+    };
+    for (int x = area.left(); x <= area.right(); ++x) {
+        for (int y = area.top(); y <= area.bottom(); ++y) {
+            LegacyBlock below = minZ <= 0 ? LegacyBlock{0} : number(at(x, y, minZ - 1));
+            int typeBelow = below.id, dataBelow = below.data;
+            LegacyBlock above = number(at(x, y, minZ));
+            int typeAbove = above.id, dataAbove = above.data;
+            const int columnMaxZ = std::min(world.highestNonAirBlock(x, y), maxZ);
+            for (int z = minZ; z <= columnMaxZ; ++z) {
+                int type = typeAbove, data = dataAbove;
+                above = z < worldMaxZ ? number(at(x, y, z + 1)) : LegacyBlock{0};
+                typeAbove = above.id;
+                dataAbove = above.data;
+                if ((typeBelow == 2 || typeBelow == 110 || typeBelow == 60) &&
+                    (type == 8 || type == 9 || type == 79 || (type <= 255 && info(type).opacity == 15))) {
+                    world.setBlockOf(x, y, z - 1, dirt);
+                    typeBelow = 3;
+                    dataBelow = 0;
+                }
+                switch (type) {
+                    case 8: case 9:
+                        if (typeBelow != 8 && typeBelow != 9 && info(typeBelow).veryInsubstantial) { dropFluid(x, y, z); }
+                        break;
+                    case 10: case 11:
+                        if (typeBelow != 10 && typeBelow != 11 && info(typeBelow).veryInsubstantial) { dropFluid(x, y, z); }
+                        break;
+                    case 78:
+                        if (typeBelow == 79 || typeBelow == 78 || typeBelow == 0 || typeBelow == 174) { remove(x, y, z, type, data); }
+                        break;
+                    case 51:
+                        if (typeBelow == 0 && typeAbove == 0 && number(at(x - 1, y, z)).id == 0 && number(at(x + 1, y, z)).id == 0 &&
+                            number(at(x, y - 1, z)).id == 0 && number(at(x, y + 1, z)).id == 0) { remove(x, y, z, type, data); }
+                        break;
+                    case 18: case 161:
+                        if (persistentLeaves && (data & 4) == 0) {
+                            world.setBlockOf(x, y, z, legacyMergeBlock(materials, type, data | 4));
+                        }
+                        break;
+                    default: break;
+                }
+                // Plants that cannot stand on the block below (leavePlants is off by default).
+                switch (type) {
+                    case 32:
+                        if (typeBelow != 12 && typeBelow != 3 && typeBelow != 159 && typeBelow != 172) { remove(x, y, z, type, data); }
+                        break;
+                    case 31: case 38: case 37:
+                        if (typeBelow != 2 && typeBelow != 3) { remove(x, y, z, type, data); }
+                        break;
+                    case 40: case 39:
+                        if (typeBelow != 2 && typeBelow != 3 && typeBelow != 110 && typeBelow != 1) { remove(x, y, z, type, data); }
+                        break;
+                    case 59:
+                        if (typeBelow != 60) { remove(x, y, z, type, data); }
+                        break;
+                    case 175:
+                        if ((data & 8) == 0 && typeBelow != 2 && typeBelow != 3) { remove(x, y, z, type, data); }
+                        break;
+                    case 81:
+                        if (typeBelow != 12 && typeBelow != 81) { remove(x, y, z, type, data); }
+                        break;
+                    case 83:
+                        if (typeBelow != 2 && typeBelow != 3 && typeBelow != 12 && typeBelow != 83) { remove(x, y, z, type, data); }
+                        break;
+                    case 115:
+                        if (typeBelow != 88) { remove(x, y, z, type, data); }
+                        break;
+                    case 200: case 199:
+                        if (typeBelow != 121 && typeBelow != 199) { remove(x, y, z, type, data); }
+                        break;
+                    case 111:
+                        if (!materials.describe(materials.block(legacyTerrainMaterial(typeBelow, dataBelow))).block.containsWater) {
+                            remove(x, y, z, type, data);
+                        }
+                        break;
+                    default: break;
+                }
+                if (type == 175) {
+                    if ((data & 8) == 8) {
+                        if (typeBelow != 175) { remove(x, y, z, type, data); }
+                    } else if (typeAbove == 175) {
+                        if ((number(at(x, y, z + 1)).data & 8) == 0) { remove(x, y, z, type, data); }
+                    } else {
+                        remove(x, y, z, type, data);
+                    }
+                }
+                typeBelow = type;
+                dataBelow = data;
+            }
+        }
+    }
+    // The fluids pass: stationary water and lava that can flow become flowing.
+    const auto anyWater = [&](const MergeMaterial &material) { return material.block.containsWater || material.block.named(u"minecraft:water"); };
+    for (int x = area.left(); x <= area.right(); ++x) {
+        for (int y = area.top(); y <= area.bottom(); ++y) {
+            const int columnMaxZ = std::min(world.highestNonAirBlock(x, y), maxZ);
+            for (int z = minZ + 1; z <= columnMaxZ; ++z) {
+                const auto current = number(at(x, y, z));
+                if (current.id != 9 && current.id != 11) { continue; }
+                const bool water = current.id == 9;
+                const auto &below = world.materialAt(x, y, z - 1);
+                const auto matches = [&](const MergeMaterial &material) { return water ? anyWater(material) : material.block.named(u"minecraft:lava"); };
+                bool contained;
+                if (matches(below)) { contained = true; }
+                else if ((water ? !below.block.containsWater : true) && !below.block.solid()) { contained = false; }
+                else {
+                    const auto side = [&](int sx, int sy) { const auto &other = world.materialAt(sx, sy, z); return matches(other) || other.block.solid(); };
+                    contained = side(x, y - 1) && side(x + 1, y) && side(x, y + 1) && side(x - 1, y);
+                }
+                if (!contained) { world.setBlockOf(x, y, z, legacyMergeBlock(materials, water ? 8 : 10, current.data)); }
+            }
+        }
+    }
+}
+
 // The block-level rules of JavaWorldMerger.
 class ChunkMerger {
 public:
@@ -9272,6 +9715,7 @@ public:
                     if (o.mergeBlocksUnderground) {
                         for (int y = mergeLimit; y >= minHeight; --y) { mergeUnderground(existing, fresh, x, y, z); }
                     }
+                    existing.setHeight(x, z, std::min(std::max(existing.height(x, z) + dy, fresh.height(x, z)), maxHeight - 1));
                     moveEntities(existing, chunkX + x, chunkZ + z, [&](double height) {
                         return height > oldHeight ? std::min(height + dy, double(maxHeight - 1)) : height;
                     });
@@ -9285,6 +9729,7 @@ public:
                         const int maxY = std::min(std::max(oldMaxY, newMaxY), maxHeight - 1);
                         for (int y = newHeight + 1; y <= maxY; ++y) { mergeAboveGround(existing, fresh, x, y, z, dy, frost); }
                     }
+                    existing.setHeight(x, z, std::min(std::max(existing.height(x, z) + dy, fresh.height(x, z)), maxHeight - 1));
                     moveEntities(existing, chunkX + x, chunkZ + z, [&](double height) {
                         return height > newHeight ? std::min(std::max(height + dy, double(newHeight)), double(maxHeight - 1)) : height;
                     });
@@ -9693,6 +10138,8 @@ struct DiskChunkAccess {
     static quint8 block(const Chunk &chunk, int x, int y, int z) { return quint8(chunk.blockLight(x & 15, y, z & 15)); }
     static void setSky(Chunk &chunk, int x, int y, int z, quint8 value) { chunk.setSkyLight(x & 15, y, z & 15, value); }
     static void setBlock(Chunk &chunk, int x, int y, int z, quint8 value) { chunk.setBlockLight(x & 15, y, z & 15, value); }
+    static int height(const Chunk &chunk, int x, int z) { return chunk.height(x, z); }
+    static void setHeight(Chunk &chunk, int x, int z, int value) { chunk.setHeight(x, z, value); }
 };
 
 ExportSettings::Edition editionFor(int dataVersion) {
@@ -9742,8 +10189,7 @@ MergeResult mergeAnvil(const Project &project, const QString &source, const QStr
     // AnvilPlatformProvider.createChunk picks the chunk class from the data version.
     const MergeFormat format = levelVersion == 19132 ? MergeFormat::McRegion : !hasDataVersion || dataVersion <= 1343 ? MergeFormat::Anvil112
         : dataVersion <= 2730 ? MergeFormat::Anvil115 : MergeFormat::Anvil118;
-    require(format == MergeFormat::Anvil118 || format == MergeFormat::Anvil115 || dataVersion >= 2225,
-            "Merging currently supports Minecraft Java Edition 1.15 and later saves.");
+    require(format != MergeFormat::McRegion, "Merging currently supports Minecraft Java Edition 1.2 and later saves.");
     const bool modern = format == MergeFormat::Anvil118;
     const QString extension = format == MergeFormat::McRegion ? QStringLiteral("mcr") : QStringLiteral("mca");
     const QFileInfo target(destination);
@@ -9779,6 +10225,10 @@ MergeResult mergeAnvil(const Project &project, const QString &source, const QStr
     const bool platform3DBiomes = settings.edition != Edition::Java115 && settings.edition != Edition::Java112 && settings.edition != Edition::McRegion;
     require(!options.mergeBiomesAboveGround || settings.edition != Edition::McRegion, "Minecraft Beta maps do not support biomes.");
     require(!options.mergeBiomesUnderground || platform3DBiomes, "This Minecraft version does not support 3D biomes.");
+    // The post processors make leaves persistent when the leaves step is skipped; leaf distances themselves exist from
+    // Minecraft 1.13 (the LEAF_DISTANCES capability).
+    const bool persistentLeaves = !settings.calculateLeafDistances;
+    if (settings.edition == Edition::Java112 || settings.edition == Edition::McRegion) { settings.calculateLeafDistances = false; }
 
     std::vector<DimensionKey> keys;
     for (const auto key : {Overworld, Nether, End}) {
@@ -9927,7 +10377,7 @@ MergeResult mergeAnvil(const Project &project, const QString &source, const QStr
             if (settings.includeLighting || settings.calculateLeafDistances) {
                 properties.emplace(DiskChunkAccess{&target}, materials.catalog(), minHeight, maxHeight,
                                    settings.includeLighting && settings.dimension.skyLight, settings.includeLighting && settings.dimension.blockLight,
-                                   settings.calculateLeafDistances, 1, settings.dimension.removeFloatingLeaves);
+                                   settings.calculateLeafDistances, format == MergeFormat::Anvil112 ? 3 : 1, settings.dimension.removeFloatingLeaves);
             }
             JavaRandom fixupFrostRandom(now);
             for (const auto &[regionPoint, fixups] : batches) {
@@ -9941,7 +10391,7 @@ MergeResult mergeAnvil(const Project &project, const QString &source, const QStr
                         frostColumns(target, world, x1, x2, y1, y2, *world.frostSettings, fixupFrostRandom);
                     }
                     const int minZ = std::max(fixup.z1() - 1, minHeight), maxZ = std::min(fixup.z2() + 1, maxHeight) - 1;
-                    postProcessObjects(target, x1, x2, y1, y2, minZ, maxZ, !settings.calculateLeafDistances);
+                    postProcessObjects(target, x1, x2, y1, y2, minZ, maxZ, persistentLeaves);
                     removeUnsupportedPlants(target, x1, x2, y1, y2, minZ, maxZ, settings.dimension);
                     if (fixupFluids) {
                         markFluidUpdates(target, x1, x2, y1, y2, minZ, maxZ, fluidRandom, settings.dimension.flowWater, settings.dimension.flowLava);
@@ -10047,13 +10497,18 @@ MergeResult mergeAnvil(const Project &project, const QString &source, const QStr
                 }
             }
             if (blockMerge) {
-                javaPostProcess(region, materials, QRect(rx * 512, rz * 512, 512, 512), !settings.calculateLeafDistances, fluidRandom);
+                if (format == MergeFormat::Anvil112) {
+                    javaPostProcess12(region, materials, QRect(rx * 512, rz * 512, 512, 512), persistentLeaves);
+                } else {
+                    javaPostProcess(region, materials, QRect(rx * 512, rz * 512, 512, 512), !settings.calculateLeafDistances, fluidRandom);
+                }
                 // AbstractWorldExporter.blockPropertiesPass: lighting and leaf distances over the merged region.
                 if (settings.includeLighting || settings.calculateLeafDistances) {
                     BlockPropertiesCalculator<MergeChunkAccess>(MergeChunkAccess{&region}, materials.catalog(), minHeight, maxHeight,
                                                                 settings.includeLighting && settings.dimension.skyLight,
                                                                 settings.includeLighting && settings.dimension.blockLight,
-                                                                settings.calculateLeafDistances, 1, settings.dimension.removeFloatingLeaves)
+                                                                settings.calculateLeafDistances, format == MergeFormat::Anvil112 ? 3 : 1,
+                                                                settings.dimension.removeFloatingLeaves)
                         .runRegion(rx, rz);
                 }
             }

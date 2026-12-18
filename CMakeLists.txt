@@ -470,6 +470,16 @@ if(BUILD_TESTING)
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/merge-existing-117" "${CMAKE_CURRENT_BINARY_DIR}/merge_117_clear" clear ac24dbd25f46e0144da3a92bf570634908d1e5e2dd21c4c017108199b2840bf4)
     add_test(NAME merge_117_clear_lit COMMAND worldpainter_checks --merge "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/merge-117-edited.world"
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/merge-existing-117" "${CMAKE_CURRENT_BINARY_DIR}/merge_117_clear_lit" clear-lit e91099e85c8534027e240e8889796655afbde10bde9a61768aa9fc3e063eaa82)
+    add_test(NAME merge_112_default COMMAND worldpainter_checks --merge "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/merge-112-edited.world"
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/merge-existing-112" "${CMAKE_CURRENT_BINARY_DIR}/merge_112_default" default b8e4d8a1e105cce44a34de43234ed6d472af27f67a116ca07dae0d5487949ed9)
+    add_test(NAME merge_112_default_lit COMMAND worldpainter_checks --merge "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/merge-112-edited.world"
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/merge-existing-112" "${CMAKE_CURRENT_BINARY_DIR}/merge_112_default_lit" default-lit ce7036d489b65c0894ecf51d987fa774d64066f8bfc40c95eae43790ce273dc3)
+    add_test(NAME merge_112_replace COMMAND worldpainter_checks --merge "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/merge-112-edited.world"
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/merge-existing-112" "${CMAKE_CURRENT_BINARY_DIR}/merge_112_replace" replace e3d1fedd7f45e05e8144b6f839136e3bc3b0e2e0c8f94172b7b4b81cf92eaec2)
+    add_test(NAME merge_112_trees_default COMMAND worldpainter_checks --merge "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/merge-112-trees-edited.world"
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/merge-existing-112-trees" "${CMAKE_CURRENT_BINARY_DIR}/merge_112_trees_default" default 9b2364778f63f1a3fbd9b8e2d03d278614ad72801efb77ad3ea3b6f6f4029f50)
+    add_test(NAME merge_112_trees_default_lit COMMAND worldpainter_checks --merge "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/merge-112-trees-edited.world"
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/merge-existing-112-trees" "${CMAKE_CURRENT_BINARY_DIR}/merge_112_trees_default_lit" default-lit 2c406ef05aa2d130154c83083f56495ff6c22716f0b30a1d777f24dac3126da7)
     add_test(NAME merge_default COMMAND worldpainter_checks --merge "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/merge-edited.world"
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/merge-existing" "${CMAKE_CURRENT_BINARY_DIR}/merge-default" default 4decf610d37ada29a430a81d64cc788df8fa13b2a39e36b6d95e58ac8bbeae8d)
     add_test(NAME merge_replace COMMAND worldpainter_checks --merge "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/merge-edited.world"
