@@ -1714,6 +1714,8 @@ public:
                 }
             }
         }
+        lowestChanged_ = lowestChanged;
+        highestChanged_ = highestChanged;
         if (mcregion) { spreadMcRegion(lowestChanged, highestChanged); }
         else {
             spread(sky_);
@@ -1726,6 +1728,51 @@ public:
             const int fromAbove = y == height_ - 1 ? 15 : sky_[pos + plane_];
             sky_[pos] = fromAbove == 15 ? 15 : std::max(fromAbove - 1, 0);
         }
+    }
+
+    // BlockPropertiesCalculator.finalise for one chunk: removes the floating leaves (returning their block indices) and
+    // patches only their own light from their neighbours, as Java does after lighting; skylight receivers below a removed
+    // leaf take their light from above again, since Java's loop reaches them after the leaf.
+    template <class Floating, class Receives>
+    std::vector<std::pair<int, int>> removeFloatingLeaves(int cx, int cz, const RenderedChunk &chunk, Floating &&floating, Receives &&receives) {
+        std::vector<std::pair<int, int>> removed;
+        const auto origin = (QPoint(cx, cz) - chunks_.topLeft()) * ChunkSize;
+        const int top = std::min(height_, int(chunk.blocks.size()) * ChunkSize) - 1;
+        const auto levelAt = [&](const std::vector<quint8> &light, int pos, int y, int dy) -> int {
+            if (y + dy >= height_) { return 15; }
+            if (y + dy < 0) { return 0; }
+            return light[pos + dy * plane_];
+        };
+        for (int x = 0; x < ChunkSize; ++x) {
+            for (int z = 0; z < ChunkSize; ++z) {
+                bool changed = false;
+                for (int y = top; y >= 0; --y) {
+                    const int index = (y % ChunkSize) * ChunkColumns + z * ChunkSize + x;
+                    const auto block = chunk.blocks[y / ChunkSize][index];
+                    const int pos = location(origin.x() + x, y, origin.y() + z);
+                    if (floating(block)) {
+                        removed.emplace_back(y / ChunkSize, index);
+                        changed = true;
+                        opacity_[pos] = 0;
+                        const auto patch = [&](std::vector<quint8> &light) {
+                            int highest = levelAt(light, pos, y, 1);
+                            for (const int neighbor : {pos - 1, pos + 1, pos - width_, pos + width_}) {
+                                if (highest >= 15) { break; }
+                                highest = std::max<int>(highest, light[neighbor]);
+                            }
+                            if (highest < 15) { highest = std::max(highest, levelAt(light, pos, y, -1)); }
+                            return quint8(std::max(highest - 1, 0));
+                        };
+                        if (sky_[pos] < 15) { sky_[pos] = patch(sky_); }
+                        block_[pos] = patch(block_);
+                    } else if (changed && receives(block) && y >= lowestChanged_ && y <= highestChanged_) {
+                        const int fromAbove = levelAt(sky_, pos, y, 1);
+                        sky_[pos] = fromAbove == 15 ? 15 : std::max(fromAbove - 1, 0);
+                    }
+                }
+            }
+        }
+        return removed;
     }
 
     ChunkLight forChunk(int x, int z) const {
@@ -1846,6 +1893,7 @@ private:
 
     QRect chunks_;
     int width_, plane_, height_, fullHeight_;
+    int lowestChanged_ = 0, highestChanged_ = -1;
     Edition edition_;
     std::vector<quint8> opacity_, sky_, block_;
     std::vector<int> tops_;
@@ -2359,9 +2407,10 @@ private:
 class FixupBlockProperties {
 public:
     FixupBlockProperties(FixupWorld &world, BlockCatalog &catalog, int minHeight, int maxHeight, bool skyLight, bool blockLight,
-                         bool leaves, int waterOpacity)
+                         bool leaves, int waterOpacity, bool removeFloatingLeaves = false)
         : world_(world), catalog_(catalog), minHeight_(minHeight), maxHeight_(maxHeight), light_(skyLight || blockLight),
-          sky_(skyLight), block_(blockLight), leaves_(leaves), waterOpacity_(waterOpacity) {}
+          sky_(skyLight), block_(blockLight), leaves_(leaves), removeFloating_(leaves && removeFloatingLeaves),
+          waterOpacity_(waterOpacity) {}
 
     // Box in Minecraft coordinates, upper bounds exclusive.
     void run(int x1, int x2, int y1, int y2, int z1, int z2) {
@@ -2605,7 +2654,7 @@ private:
     }
 
     void finalise(int y1, int y2) {
-        if (!sky_) { return; }
+        if (!(removeFloating_ || sky_)) { return; }
         for (int cx = cx1_; cx <= cx2_; ++cx) {
             for (int cz = cz1_; cz <= cz2_; ++cz) {
                 auto *chunk = world_.editChunk(cx, cz);
@@ -2615,9 +2664,24 @@ private:
                     for (int zi = 0; zi < 16; ++zi) {
                         const int x = cx * 16 + xi, z = cz * 16 + zi;
                         for (int y = maxY; y >= y1; --y) {
-                            if (!traits(material(*chunk, x, y, z)).receives) { continue; }
-                            const int above = y < maxHeight_ - 1 ? FixupLight::sky(*chunk, x, y + 1, z) : 15;
-                            FixupLight::setSky(*chunk, x, y, z, quint8(above == 15 ? 15 : std::max(above - 1, 0)));
+                            const auto block = material(*chunk, x, y, z);
+                            if (removeFloating_ && floating(block)) {
+                                at(*chunk, x, y, z) = Block::Air;
+                                if (sky_) {
+                                    const int current = FixupLight::sky(*chunk, x, y, z);
+                                    const int updated = current < 15 ? surrounding(*chunk, cx, cz, x, y, z, true) : 15;
+                                    // Java's attempt to carry full daylight further down rewrites this same block.
+                                    if (updated != current) { FixupLight::setSky(*chunk, x, y, z, quint8(updated)); }
+                                }
+                                if (block_) {
+                                    const int current = FixupLight::block(*chunk, x, y, z);
+                                    const int updated = surrounding(*chunk, cx, cz, x, y, z, false);
+                                    if (updated != current) { FixupLight::setBlock(*chunk, x, y, z, quint8(updated)); }
+                                }
+                            } else if (sky_ && traits(block).receives) {
+                                const int above = y < maxHeight_ - 1 ? FixupLight::sky(*chunk, x, y + 1, z) : 15;
+                                FixupLight::setSky(*chunk, x, y, z, quint8(above == 15 ? 15 : std::max(above - 1, 0)));
+                            }
                         }
                     }
                 }
@@ -2625,10 +2689,31 @@ private:
         }
     }
 
+    // A leaf block no log sustains (distance 7) that is not persistent.
+    bool floating(Block block) {
+        if (block < Block::Count) { return false; }
+        const auto &material = catalog_.material(block);
+        bool valid = false;
+        const int distance = material.properties.value("distance").toInt(&valid);
+        return valid && distance > 6 && material.id.endsWith(u"_leaves") && material.properties.value("persistent") != u"true";
+    }
+
+    // calculateSkyLightLevel and calculateBlockLightLevel for a block that has just become air.
+    int surrounding(RenderedChunk &chunk, int cx, int cz, int x, int y, int z, bool sky) {
+        const auto level = [&](int nx, int ny, int nz) { return sky ? skyAt(chunk, cx, cz, nx, ny, nz) : blockAt(chunk, cx, cz, nx, ny, nz); };
+        int highest = level(x, y + 1, z);
+        const std::array<std::array<int, 3>, 5> steps{{{-1, 0, 0}, {1, 0, 0}, {0, 0, -1}, {0, 0, 1}, {0, -1, 0}}};
+        for (const auto &[dx, dy, dz] : steps) {
+            if (highest >= 15) { break; }
+            highest = std::max(highest, level(x + dx, y + dy, z + dz));
+        }
+        return std::max(highest - 1, 0);
+    }
+
     FixupWorld &world_;
     BlockCatalog &catalog_;
     const int minHeight_, maxHeight_;
-    const bool light_, sky_, block_, leaves_;
+    const bool light_, sky_, block_, leaves_, removeFloating_;
     const int waterOpacity_;
     int dx1_ = 0, dx2_ = 0, dy1_ = 0, dy2_ = 0, dz1_ = 0, dz2_ = 0;
     int cx1_ = 0, cz1_ = 0, cx2_ = 0, cz2_ = 0;
@@ -5792,9 +5877,6 @@ static void exportDimension(const World &world, const World *ceiling, const QMap
     settings.scheduleFluids = requested.scheduleFluids && (settings.dimension.flowWater || settings.dimension.flowLava);
     // Skipping the leaves step makes every leaf block persistent (AbstractWorldExporter), as does the dimension setting.
     const bool persistentLeaves = !requested.calculateLeafDistances || settings.dimension.persistentLeaves;
-    // BlockPropertiesCalculator.finalise removes them and patches the light around them; that step isn't ported.
-    require(!(settings.calculateLeafDistances && settings.edition <= Edition::Java115 && settings.dimension.removeFloatingLeaves),
-            "Removing floating leaves is not supported yet; turn it off in Edit → Dimension export settings.");
     const auto regionDirectory = regionPath(key, separated);
     require(output.mkpath(regionDirectory), "Could not create the region directory.");
     const auto selected = [&](QRect extent) { return selection ? extent.intersected(*selection) : extent; };
@@ -6304,7 +6386,7 @@ static void exportDimension(const World &world, const World *ceiling, const QMap
         if ((settings.includeLighting || leafDistances) && settings.edition != Edition::McRegion) {
             fixupProperties.emplace(target, catalog, fixupMinHeight, fixupMaxHeight, settings.includeLighting && settings.dimension.skyLight,
                                     settings.includeLighting && settings.dimension.blockLight, leafDistances,
-                                    settings.edition == Edition::Java112 ? 3 : 1);
+                                    settings.edition == Edition::Java112 ? 3 : 1, settings.dimension.removeFloatingLeaves);
         }
         for (const auto &[region, fixups] : batches) {
             for (const auto &fixup : *fixups) {
@@ -6425,6 +6507,29 @@ static void exportDimension(const World &world, const World *ceiling, const QMap
         return prefilled;
     };
     // Lighting, NBT and compression of every chunk, on all cores.
+    // BlockPropertiesCalculator.finalise: leaves no log sustains (distance 7) that are not persistent become air.
+    const bool removeFloating = leafDistances && settings.dimension.removeFloatingLeaves;
+    std::vector<qint8> floatingTraits, receivingTraits;
+    std::mutex traitLock;
+    const auto traitOf = [&](std::vector<qint8> &traits, Block block, auto &&compute) {
+        std::lock_guard guard(traitLock);
+        const auto index = std::size_t(block);
+        if (index >= traits.size()) { traits.resize(index + 1, -1); }
+        if (traits[index] < 0) { traits[index] = compute(block) ? 1 : 0; }
+        return traits[index] == 1;
+    };
+    const auto floatingLeaf = [&](Block block) {
+        if (block < Block::Count) { return false; }
+        return traitOf(floatingTraits, block, [&](Block value) {
+            const auto &material = catalog.material(value);
+            bool valid = false;
+            const int distance = material.properties.value("distance").toInt(&valid);
+            return material.id.endsWith(u"_leaves") && valid && distance > 6 && material.properties.value("persistent") != u"true";
+        });
+    };
+    const auto receivesLight = [&](Block block) {
+        return block >= Block::Count && traitOf(receivingTraits, block, [&](Block value) { return catalog.info(value).receivesLight; });
+    };
     const auto encodeRegion = [&](RegionJob &job) {
         auto &cache = job.cache;
         std::vector<RenderedChunk *> targets;
@@ -6439,6 +6544,37 @@ static void exportDimension(const World &world, const World *ceiling, const QMap
         if (light && settings.edition == Edition::McRegion) {
             const QRect envelope(QPoint(job.minX - 1, job.minZ - 1), QPoint(job.maxX + 1, job.maxZ + 1));
             regionLighting.emplace(envelope, 128 / ChunkSize, settings.edition, catalog, lookup);
+        }
+        if (removeFloating) {
+            // Java removes floating leaves after lighting the whole region, so every chunk is lit (with its leaves) first.
+            std::vector<ChunkLight> lights(job.writeOrder.size());
+            std::vector<std::vector<std::pair<int, int>>> removed(job.writeOrder.size());
+            parallelFor(int(job.writeOrder.size()), [&](int i) {
+                const auto [x, z] = job.writeOrder[i];
+                auto &center = *targets[i];
+                if (center.blocks.empty()) { return; }
+                if (light) {
+                    LightVolume volume(QRect(x - 1, z - 1, 3, 3), int(center.blocks.size()), settings.edition, catalog, lookup);
+                    removed[i] = volume.removeFloatingLeaves(x, z, center, floatingLeaf, receivesLight);
+                    lights[i] = volume.forChunk(x, z);
+                    withoutSkippedLight(lights[i], settings.dimension, settings.edition);
+                } else {
+                    for (int section = 0; section < int(center.blocks.size()); ++section) {
+                        for (int index = 0; index < int(center.blocks[section].size()); ++index) {
+                            if (floatingLeaf(center.blocks[section][index])) { removed[i].emplace_back(section, index); }
+                        }
+                    }
+                }
+            }, true);
+            parallelFor(int(job.writeOrder.size()), [&](int i) {
+                const auto [x, z] = job.writeOrder[i];
+                auto &center = *targets[i];
+                if (center.blocks.empty()) { return; }
+                for (const auto &[section, index] : removed[i]) { center.blocks[section][index] = Block::Air; }
+                job.bytes[i] = chunkData(center, x, z, now, settings, catalog, light ? lights[i] : ChunkLight{}, &job.sections[i]);
+                if (light && objectFixups) { center.light = std::move(lights[i]); }
+            }, true);
+            return;
         }
         parallelFor(int(job.writeOrder.size()), [&](int i) {
             const auto [x, z] = job.writeOrder[i];

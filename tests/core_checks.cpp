@@ -1112,15 +1112,20 @@ int main(int argc, char **argv) {
         }
         if ((arguments.size() == 5 || arguments.size() == 6) && arguments[1] == "--export-region") {
             // --export-region <project.world> <12111|117|115|112> <output> [Java region or SHA-256 digest]
-            // An edition ending in L also calculates light, like a Java export that keeps the lighting step.
+            // An edition ending in L also calculates light, like a Java export that keeps the lighting step, and one ending
+            // in V keeps the leaves step (leaf distances and the removal of floating leaves).
             const auto imported = readLegacyWorld(arguments[2]);
-            const bool lit = arguments[3].endsWith('L');
-            const auto code = lit ? arguments[3].chopped(1) : arguments[3];
+            auto code = arguments[3];
+            const bool leaves = code.endsWith('V');
+            if (leaves) { code.chop(1); }
+            const bool lit = code.endsWith('L');
+            if (lit) { code.chop(1); }
             const auto edition = code == "112" ? ExportSettings::Edition::Java112 : code == "115" ? ExportSettings::Edition::Java115
                                : code == "117" ? ExportSettings::Edition::Java117 : ExportSettings::Edition::Java12111;
             const ExportSettings options{.mode = ExportSettings::Mode::Survival, .allowCommands = false, .edition = edition,
                 .layout = ExportSettings::Layout::WorldPainter, .subsurface = ExportSettings::Subsurface::Project,
-                .includeLighting = lit, .scheduleFluids = true, .clockMillis = 1700000000000LL, .plantSeed = imported.world.seed};
+                .includeLighting = lit, .calculateLeafDistances = leaves, .scheduleFluids = true, .clockMillis = 1700000000000LL,
+                .plantSeed = imported.world.seed};
             QDir(arguments[4]).removeRecursively();
             exportAnvil(imported.project(), arguments[4], options);
             QFile region(QDir(arguments[4]).filePath("region/r.0.0.mca"));

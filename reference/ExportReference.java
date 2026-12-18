@@ -219,7 +219,9 @@ public final class ExportReference {
             // An optional "lit" argument keeps the lighting step.
             final var copySkip = new java.util.HashSet<>(Set.of(WorldExportSettings.Step.CAVES,
                     WorldExportSettings.Step.LIGHTING, WorldExportSettings.Step.LEAVES, WorldExportSettings.Step.RESOURCES));
-            if (args.length > 3 && args[3].equals("lit")) { copySkip.remove(WorldExportSettings.Step.LIGHTING); }
+            if (args.length > 3 && args[3].contains("lit")) { copySkip.remove(WorldExportSettings.Step.LIGHTING); }
+            // "leaves" keeps the leaves step (leaf distances and the removal of floating leaves).
+            if (args.length > 3 && args[3].contains("leaves")) { copySkip.remove(WorldExportSettings.Step.LEAVES); }
             new JavaWorldExporter(world, new WorldExportSettings(null, null, copySkip))
                     .export(folder, world.getName(), null, null);
             normalizeClock(folder.toPath().resolve(world.getName()));
@@ -833,7 +835,9 @@ public final class ExportReference {
             surface.setLayerSettings(Resources.INSTANCE, null);
             world.setCreateGoodiesChest(false);
             final var objects = Path.of(System.getProperty("wp.objects", "tests/fixtures/objects"));
-            final var floater = org.pepsoft.worldpainter.layers.bo2.Bo2Object.load(objects.resolve("floater.bo2").toFile());
+            // F and G remove floating leaves: their object is a log with a long chain of decaying leaves.
+            final boolean leafChain = args[0].startsWith("controlledExportSettingsF") || args[0].startsWith("controlledExportSettingsG");
+            final var floater = org.pepsoft.worldpainter.layers.bo2.Bo2Object.load(objects.resolve(leafChain ? "leaf-chain.bo2" : "floater.bo2").toFile());
             floater.setAttribute(org.pepsoft.worldpainter.objects.WPObject.ATTRIBUTE_FILE, null);
             floater.setAttribute(org.pepsoft.worldpainter.objects.WPObject.ATTRIBUTE_HEIGHT_MODE, org.pepsoft.worldpainter.objects.WPObject.HEIGHT_MODE_FIXED);
             floater.setAttribute(org.pepsoft.worldpainter.objects.WPObject.ATTRIBUTE_VERTICAL_OFFSET, 75);
@@ -870,6 +874,9 @@ public final class ExportReference {
                 case "C" -> new org.pepsoft.worldpainter.platforms.JavaExportSettings(D, D, S, S, S, true, false, true, true, true, false, false, true);
                 case "D" -> new org.pepsoft.worldpainter.platforms.JavaExportSettings(D, D, L, L, L, true, true, false, true, true, false, false, true);
                 case "E" -> new org.pepsoft.worldpainter.platforms.JavaExportSettings(D, D, L, L, L, true, true, true, false, false, false, false, true);
+                // Floating leaves removed, with both lights, and without light.
+                case "F" -> new org.pepsoft.worldpainter.platforms.JavaExportSettings(D, D, L, L, L, true, true, true, true, true, true, false, true);
+                case "G" -> new org.pepsoft.worldpainter.platforms.JavaExportSettings(D, D, L, L, L, true, true, false, false, true, true, false, true);
                 default -> throw new IllegalArgumentException(variant);
             });
         }

@@ -238,6 +238,18 @@ if(BUILD_TESTING)
     add_test(NAME export_settings_E_112 COMMAND worldpainter_checks --export-region
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/export-settings-E-112.world" 112L "${CMAKE_CURRENT_BINARY_DIR}/export-settings-E-112"
         95d4cf59d76331a4eac882fd9654e2af3d069e3b7caa45db7ef1f328c67d5210)
+    add_test(NAME export_settings_F_12111 COMMAND worldpainter_checks --export-region
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/export-settings-F-12111.world" 12111LV "${CMAKE_CURRENT_BINARY_DIR}/export-settings-F-12111"
+        932e873a6ac6609ba3232afcb9926e4f0635fdef7bf7a01117da33f47d376584)
+    add_test(NAME export_settings_F_112 COMMAND worldpainter_checks --export-region
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/export-settings-F-112.world" 112LV "${CMAKE_CURRENT_BINARY_DIR}/export-settings-F-112"
+        6792de06d7c5c15aca00664e70cb16619a8ddb19ee7137d9636d3ba541c28744)
+    add_test(NAME export_settings_G_12111 COMMAND worldpainter_checks --export-region
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/export-settings-G-12111.world" 12111V "${CMAKE_CURRENT_BINARY_DIR}/export-settings-G-12111"
+        90ef8029969d0846b931b6cde58f18e93feca8e4e020b45fe52f0b1c98eedcce)
+    add_test(NAME export_settings_G_112 COMMAND worldpainter_checks --export-region
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/export-settings-G-112.world" 112V "${CMAKE_CURRENT_BINARY_DIR}/export-settings-G-112"
+        c0a8f8c5c9205e44bfe7d8676204b9d1c89d40bb0055d9467e8856b703d37a2c)
     # JavaMapImporter: each digest is of an import that matches Java's on every column (ProjectReference import-map, compare-tiles).
     foreach(case IN ITEMS "bench-512;12111;MAN_MADE;1;da8d53efd24d5384957ab5c36a955356975d498863ef7e258bc5f5e5107fa360"
                           "terrains-1.12;112;NONE;0;fa276b3c0fde5f7703ee409f0c3a80e93d067b619b9b58e7567ecce613bd20ec"
