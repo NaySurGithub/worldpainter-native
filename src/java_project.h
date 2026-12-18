@@ -24,7 +24,11 @@ inline constexpr const char *JavaTerrainNames[]{
     "BROWN_STAINED_CLAY", "GREEN_STAINED_CLAY", "RED_STAINED_CLAY", "BLACK_STAINED_CLAY", "MESA", "RED_DESERT",
     "RED_SANDSTONE", "GRANITE", "DIORITE", "ANDESITE", "GRASS_PATH", "MAGMA", "TUFF", "BASALT", "BLACKSTONE",
     "SOUL_SOIL", "WARPED_NYLIUM", "CRIMSON_NYLIUM", "CALCITE", "BARE_BEACHES", "MOSS", "PALE_MOSS"};
-inline constexpr quint8 JavaBiomeIds[]{1, 4, 2, 0, 12, 5, 37, 21, 6, 8, 9, 7, 10, 11, 24, 30, 127, 174, 175, 16, 14};
+inline constexpr auto JavaBiomeIds = [] {
+    std::array<quint8, std::size_t(Biome::Count)> ids{};
+    for (std::size_t i = 0; i < ids.size(); ++i) { ids[i] = BiomeTable[i].javaId; }
+    return ids;
+}();
 static_assert(std::size(JavaTerrainIds) == BuiltinTerrainCount);
 static_assert(std::size(JavaTerrainNames) == BuiltinTerrainCount);
 static_assert(std::size(JavaBiomeIds) == int(Biome::Count));
@@ -113,6 +117,12 @@ struct JavaFactoryTransformEdit {
     const QVector<HeightMapTransform> *transforms;
 };
 
+struct JavaExportSettingsEdit {
+    const java::Object *dimension;
+    const std::optional<DimensionExportSettings> *settings;  // null leaves the export settings unchanged
+    std::optional<bool> populate;                             // Dimension.populate, when changed
+};
+
 struct JavaCavePatchEdit {
     const java::Object *dimension;
     Layer layer;
@@ -120,7 +130,8 @@ struct JavaCavePatchEdit {
     std::array<bool, 2> changes;
 };
 
-using JavaLayerDefinition = std::variant<std::optional<GroundCoverSettings>, std::optional<UndergroundPockets>, std::optional<PlantLayer>>;
+using JavaLayerDefinition = std::variant<std::optional<GroundCoverSettings>, std::optional<UndergroundPockets>, std::optional<PlantLayer>,
+                                         std::optional<CustomObjectLayer>>;
 
 struct JavaCustomLayerEdit {
     const java::Object *dimension;
@@ -143,6 +154,7 @@ void patchJavaProject(java::Stream &graph, const java::Object &root, std::vector
                       const std::vector<JavaAnnotationEdit> &annotations,
                       const std::vector<JavaCavePatchEdit> &cavePatches,
                       const std::vector<JavaTreeSettingsEdit> &treeSettings = {}, const std::optional<QStringList> &dataPacks = {},
-                      const std::vector<JavaFactoryTransformEdit> &factoryTransforms = {});
+                      const std::vector<JavaFactoryTransformEdit> &factoryTransforms = {},
+                      const std::vector<JavaExportSettingsEdit> &exportSettings = {});
 
 } // namespace wp

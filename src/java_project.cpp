@@ -1,5 +1,8 @@
 #include "java_project.h"
+#include <QUuid>
+#include <climits>
 #include "custom_terrain.h"
+#include "custom_objects.h"
 #include "java_serialization.h"
 #include "nbt.h"
 #include "perlin_noise.h"
@@ -70,6 +73,12 @@ quint32 javaHash(QStringView value) {
 std::optional<quint32> keyHash(const Object &object) {
     if (object.kind == Object::Kind::String) { return javaHash(object.text); }
     if (const auto *id = object.get("id"); id && id->kind == Object::Kind::String) { return javaHash(id->text); }
+    if (object.is("javax.vecmath.Point3i")) {
+        // Tuple3i.hashCode
+        qint64 bits = 1;
+        for (const char *axis : {"x", "y", "z"}) { bits = 31 * bits + qint64(qint32(object.number(axis))); }
+        return quint32(quint64(bits) ^ (quint64(bits) >> 32));
+    }
     if (object.is("java.awt.Point")) {
         const auto x = std::bit_cast<quint64>(double(object.number("x")));
         const auto z = std::bit_cast<quint64>(double(object.number("y")));
@@ -139,6 +148,18 @@ struct TileMask {
     std::vector<quint64> words;
     bool used = false;
 };
+
+QByteArray objectNibbles(const World &world, const CustomObjectLayer &layer, QPoint origin) {
+    if (layer.painted.isEmpty()) { return {}; }
+    QByteArray bytes;
+    for (int i = 0; i < TileArea; ++i) {
+        const auto value = world.objectIntensity(layer, origin + QPoint(i % TileSize, i / TileSize));
+        if (!value) { continue; }
+        if (bytes.isEmpty()) { bytes = QByteArray(TileArea / 2, 0); }
+        bytes[i / 2] = char(quint8(bytes.at(i / 2)) | (value << (i % 2 * 4)));
+    }
+    return bytes;
+}
 
 QByteArray pocketsNibbles(const World &world, const UndergroundPockets &pockets, QPoint origin) {
     if (pockets.painted.isEmpty()) { return {}; }
@@ -224,6 +245,338 @@ public:
             bindComponents(*combined.value(layerId), clone(type("overlays")), clone(field(*dimension_, "layerSettings")), std::move(entries));
         }
         schema_.roots = {combined.value(id)};
+        return java::write(schema_);
+    }
+
+    // A Custom Objects layer (Bo2Layer) whose objects are bo2 files loaded natively, rebuilt the way Bo2Object.load
+    // builds them.
+    Object &objectLayer(const QString &id, const CustomObjectLayer &layer) {
+        if (id.isEmpty() || layer.name.isEmpty()) { throw std::runtime_error("Invalid Custom Objects layer definition."); }
+        const auto &prototype = type("bo2Layer");
+        const auto &tubePrototype = field(prototype, "objectProvider");
+        // Bo2ObjectTube keeps its objects in Collections.unmodifiableList(ArrayList).
+        const auto &wrapperPrototype = field(tubePrototype, "objects");
+        const auto &objectsPrototype = field(wrapperPrototype, "list");
+        const Object *objectPrototype = objectsPrototype.children.empty() ? nullptr : objectsPrototype.children.front();
+        if (!objectPrototype) { throw std::runtime_error("The Java project schema has no custom object."); }
+        auto &value = clone(prototype);
+        value.fields["id"] = &string(id);
+        value.fields["name"] = &string(layer.name);
+        value.fields["description"] = layer.description.isNull() ? nullptr : &string(layer.description);
+        value.fields["palette"] = layerPalette(layer.palette);
+        value.fields["index"] = layer.exportIndex ? &integer(*layer.exportIndex) : nullptr;
+        value.fields["paletteIndex"] = layer.paletteIndex ? &integer(*layer.paletteIndex) : nullptr;
+        const auto &bytes = field(*tallTile_, "terrain");
+        value.fields["storedIcon"] = layer.icon.isEmpty() ? nullptr : &array(bytes, layer.icon);
+        value.fields["storedPattern"] = layer.pattern.isEmpty() ? nullptr : &array(bytes, layer.pattern);
+        value.scalars["colour"] = qint32(layer.color);
+        value.scalars["biome"] = layer.biome;
+        value.scalars["discrete"] = layer.discrete;
+        value.scalars["hide"] = layer.hidden;
+        value.scalars["export"] = layer.exportLayer;
+        value.scalars["opacity"] = std::bit_cast<quint32>(layer.opacity);
+        value.scalars["density"] = layer.density;
+        value.scalars["gridX"] = layer.gridX;
+        value.scalars["gridY"] = layer.gridY;
+        value.scalars["randomDisplacement"] = layer.randomDisplacement;
+        auto &tube = clone(tubePrototype);
+        tube.fields["name"] = &string(layer.providerName.isEmpty() ? layer.name : layer.providerName);
+        std::vector<const Object *> objects;
+        for (const auto &object : layer.objects) {
+            if (object.kind == CustomObject::Kind::Bo2 && !object.source.isEmpty()) {
+                objects.push_back(&bo2Object(*objectPrototype, object));
+            } else if (object.kind == CustomObject::Kind::Bo3 && !object.source.isEmpty() && object.java.isEmpty()) {
+                objects.push_back(&bo3Object(*objectPrototype, object));
+            } else if (!object.java.isEmpty()) {
+                // An object read from Java keeps its serialized form, class graph included; edited attributes and names
+                // replace the stored ones.
+                const auto &stored = foreignObject(object.java);
+                const auto decoded = readJavaCustomObject(stored);
+                if (!decoded) { throw std::runtime_error("An object read from Java can no longer be read."); }
+                auto unchanged = *decoded;
+                unchanged.name = object.name;
+                unchanged.attributes = object.attributes;
+                unchanged.java = object.java;
+                unchanged.source = object.source;
+                if (!(unchanged == object)) {
+                    throw std::runtime_error(QStringLiteral("%1 changed in a way a Java project can't store yet.").arg(object.name).toStdString());
+                }
+                if (decoded->name == object.name && decoded->attributes == object.attributes) {
+                    objects.push_back(&stored);
+                } else {
+                    auto &copy = clone(stored);
+                    copy.fields["name"] = &string(object.name);
+                    copy.fields["attributes"] = objectAttributes(*objectPrototype, object.attributes);
+                    objects.push_back(&copy);
+                }
+            } else {
+                throw std::runtime_error(QStringLiteral("%1 can't be written to a Java project yet: only bo2 files and objects read from "
+                                                        "Java projects are supported.").arg(object.name).toStdString());
+            }
+        }
+        auto &list = clone(objectsPrototype);
+        setArrayList(list, objects);
+        auto &wrapper = clone(wrapperPrototype);
+        wrapper.fields["list"] = &list;
+        wrapper.fields["c"] = &list;
+        tube.fields["objects"] = &wrapper;
+        value.fields["objectProvider"] = &tube;
+        return value;
+    }
+
+    // The root of a separately serialized Java object; its stream stays alive with this writer.
+    const Object &foreignObject(const QByteArray &bytes) {
+        auto stream = std::make_unique<java::Stream>(java::read(bytes));
+        if (stream->roots.size() != 1 || !stream->roots.front()) { throw std::runtime_error("Invalid serialized Java object."); }
+        const auto *root = stream->roots.front();
+        foreign_.push_back(std::move(stream));
+        return *root;
+    }
+
+    Object &point3i(const Object &prototype, int x, int y, int z) {
+        auto &value = clone(prototype);
+        value.scalars["x"] = x;
+        value.scalars["y"] = y;
+        value.scalars["z"] = z;
+        return value;
+    }
+
+    Object &bo2Object(const Object &prototype, const CustomObject &object) {
+        if (object.kind != CustomObject::Kind::Bo2 || object.source.isEmpty()) {
+            throw std::runtime_error(QStringLiteral("%1 can't be written to a Java project yet: only bo2 objects loaded from files are supported.")
+                                         .arg(object.name).toStdString());
+        }
+        const auto &specPrototype = [&]() -> const Object & {
+            const auto &blocks = field(prototype, "blocks");
+            for (std::size_t i = 1; i < blocks.children.size(); i += 2) { if (blocks.children[i]) { return *blocks.children[i]; } }
+            throw std::runtime_error("The Java project schema has no bo2 block.");
+        }();
+        const auto &pointPrototype = field(prototype, "origin");
+        // Bo2Object.load: [META] key=value lines, then [DATA] lines x,y,z:id[.data[#branch@branch]].
+        Entries properties, blocks;
+        QStringList propertyKeys;
+        QList<std::array<int, 3>> blockKeys;
+        int lowX = INT_MAX, highX = INT_MIN, lowY = INT_MAX, highY = INT_MIN, lowZ = INT_MAX, highZ = INT_MIN;
+        bool meta = false, data = false;
+        const auto text = QString::fromLatin1(object.source);
+        QHash<QString, std::size_t> propertyIndex;
+        QHash<qint64, std::size_t> blockIndex;
+        for (auto line : text.split('\n')) {
+            if (line.endsWith('\r')) { line.chop(1); }
+            if (line.trimmed().isEmpty()) { continue; }
+            if (meta) {
+                if (line == "[DATA]") { meta = false; data = true; continue; }
+                const int p = int(line.indexOf('='));
+                if (p < 0) { throw std::runtime_error("Invalid bo2 metadata line."); }
+                const auto name = line.left(p).trimmed();
+                const auto &entryValue = string(line.mid(p + 1).trimmed());
+                if (const auto found = propertyIndex.constFind(name); found != propertyIndex.cend()) {
+                    properties[*found].second = &entryValue;
+                } else {
+                    propertyIndex.insert(name, properties.size());
+                    properties.emplace_back(&string(name), &entryValue);
+                }
+            } else if (data) {
+                const int colon = int(line.indexOf(':'));
+                const auto coordinates = line.left(colon).split(',');
+                const auto spec = line.mid(colon + 1);
+                if (colon < 0 || coordinates.size() != 3) { throw std::runtime_error("Invalid bo2 data line."); }
+                const int x = coordinates[0].toInt(), y = coordinates[1].toInt(), z = coordinates[2].toInt();
+                lowX = std::min(lowX, x); highX = std::max(highX, x);
+                lowY = std::min(lowY, y); highY = std::max(highY, y);
+                lowZ = std::min(lowZ, z); highZ = std::max(highZ, z);
+                int blockId = 0, blockData = 0;
+                std::optional<std::pair<int, int>> branch;
+                const int dot = int(spec.indexOf('.'));
+                if (dot < 0) { blockId = spec.toInt(); }
+                else {
+                    blockId = spec.left(dot).toInt();
+                    const int hash = int(spec.indexOf('#', dot + 1));
+                    if (hash < 0) { blockData = spec.mid(dot + 1).toInt(); }
+                    else {
+                        blockData = spec.mid(dot + 1, hash - dot - 1).toInt();
+                        const int at = int(spec.indexOf('@', hash + 1));
+                        branch = std::pair(spec.mid(hash + 1, at - hash - 1).toInt(), spec.mid(at + 1).toInt());
+                    }
+                }
+                auto &coords = point3i(pointPrototype, x, y, z);
+                auto &block = clone(specPrototype);
+                block.fields["coords"] = &coords;
+                block.scalars["blockId"] = -1;
+                block.scalars["data"] = -1;
+                block.fields["material"] = &gameMaterial(legacyTerrainMaterial(blockId, blockData));
+                if (branch) {
+                    QByteArray ints(8, Qt::Uninitialized);
+                    qToBigEndian<qint32>(branch->first, ints.data());
+                    qToBigEndian<qint32>(branch->second, ints.data() + 4);
+                    block.fields["branch"] = &array(type("decorationRange"), ints);
+                } else {
+                    block.fields["branch"] = nullptr;
+                }
+                const qint64 key = (qint64(x) * 1000003 + y) * 1000003 + z;
+                if (const auto found = blockIndex.constFind(key); found != blockIndex.cend()) {
+                    blocks[*found].second = &block;
+                } else {
+                    blockIndex.insert(key, blocks.size());
+                    blocks.emplace_back(&coords, &block);
+                }
+            } else if (line == "[META]") {
+                meta = true;
+            }
+        }
+        if (blocks.empty()) { throw std::runtime_error("No blocks found in a bo2 object."); }
+        auto &value = clone(prototype);
+        value.fields["name"] = &string(object.name);
+        value.fields["properties"] = &hashMap(field(prototype, "properties"), std::move(properties));
+        value.fields["blocks"] = &hashMap(field(prototype, "blocks"), std::move(blocks));
+        value.fields["origin"] = &point3i(pointPrototype, -lowX, -lowY, -lowZ);
+        value.fields["dimensions"] = &point3i(pointPrototype, highX - lowX + 1, highY - lowY + 1, highZ - lowZ + 1);
+        value.scalars["version"] = 3;
+        value.fields["attributes"] = objectAttributes(prototype, object.attributes);
+        return value;
+    }
+
+    // Bo3Object.load: "key: value" properties, Block(x,z,y,material) lines; blocks keyed by Point3i(x, y, z).
+    Object &bo3Object(const Object &bo2Prototype, const CustomObject &object) {
+        const auto &prototype = type("bo3Object");
+        const auto &blocksPrototype = field(prototype, "blocks");
+        const auto &specPrototype = [&]() -> const Object & {
+            for (std::size_t i = 1; i < blocksPrototype.children.size(); i += 2) {
+                if (blocksPrototype.children[i]) { return *blocksPrototype.children[i]; }
+            }
+            throw std::runtime_error("The Java project schema has no bo3 block.");
+        }();
+        const auto &pointPrototype = field(prototype, "origin");
+        Entries properties, blocks;
+        QHash<QString, std::size_t> propertyIndex;
+        QHash<qint64, std::size_t> blockIndex;
+        int lowX = INT_MAX, highX = INT_MIN, lowY = INT_MAX, highY = INT_MIN, lowZ = INT_MAX, highZ = INT_MIN;
+        const auto unsupported = [&](const char *what) {
+            throw std::runtime_error(QStringLiteral("%1 can't be written to a Java project yet: its bo3 file uses %2.")
+                                         .arg(object.name, QLatin1String(what)).toStdString());
+        };
+        for (auto line : QString::fromLatin1(object.source).split('\n')) {
+            line = line.trimmed();
+            if (line.isEmpty() || line.startsWith('#')) { continue; }
+            // Like Bo3Object.load, which tests for "Block" first: BlockCheck lines become blocks too.
+            if (line.startsWith("Block")) {
+                const int open = int(line.indexOf('(')), close = int(line.lastIndexOf(')'));
+                if (open < 0 || close < 0) { throw std::runtime_error("Invalid bo3 block line."); }
+                const auto args = line.mid(open + 1, close - open - 1).split(',');
+                if (args.size() < 4) { throw std::runtime_error("Invalid bo3 block line."); }
+                if (args.size() > 4) { unsupported("block entity files"); }
+                const int x = args[0].toInt(), z = args[1].toInt(), y = args[2].toInt();
+                lowX = std::min(lowX, x); highX = std::max(highX, x);
+                lowY = std::min(lowY, y); highY = std::max(highY, y);
+                lowZ = std::min(lowZ, z); highZ = std::max(highZ, z);
+                auto &coords = point3i(pointPrototype, x, y, z);
+                auto &block = clone(specPrototype);
+                block.fields["coords"] = &coords;
+                block.scalars["blockId"] = -1;
+                block.scalars["data"] = -1;
+                block.fields["branch"] = nullptr;
+                block.fields["material"] = nullptr;
+                block.fields["tileEntity"] = nullptr;
+                block.fields["randomBlocks"] = nullptr;
+                const qint64 key = (qint64(x) * 1000003 + y) * 1000003 + z;
+                if (const auto found = blockIndex.constFind(key); found != blockIndex.cend()) {
+                    blocks[*found].second = &block;
+                } else {
+                    blockIndex.insert(key, blocks.size());
+                    blocks.emplace_back(&coords, &block);
+                }
+            } else if (line.startsWith("RandomBlock")) {
+                unsupported("RandomBlock lines");
+            } else if (line.startsWith("LightCheck") || line.startsWith("Branch") || line.startsWith("WeightedBranch")) {
+                continue;
+            } else if (const int p = int(line.indexOf(':')); p >= 0) {
+                const auto name = line.left(p).trimmed();
+                const auto &entryValue = string(line.mid(p + 1).trimmed());
+                if (const auto found = propertyIndex.constFind(name); found != propertyIndex.cend()) {
+                    properties[*found].second = &entryValue;
+                } else {
+                    propertyIndex.insert(name, properties.size());
+                    properties.emplace_back(&string(name), &entryValue);
+                }
+            }
+        }
+        if (blocks.empty()) { throw std::runtime_error("No blocks found in a bo3 object."); }
+        // The materials as the native loader resolved them (Material.get of the file's id and data).
+        if (object.size != ObjectVector{highX - lowX + 1, highY - lowY + 1, highZ - lowZ + 1}) {
+            throw std::runtime_error("The bo3 file no longer matches the loaded object.");
+        }
+        for (auto &[key, spec] : blocks) {
+            const auto &coords = *key;
+            const int x = int(coords.number("x")) - lowX, y = int(coords.number("y")) - lowY, z = int(coords.number("z")) - lowZ;
+            const auto index = object.blockAt(x, y, z);
+            if (index < 0) { throw std::runtime_error("The bo3 file no longer matches the loaded object."); }
+            const_cast<Object *>(spec)->fields["material"] = &gameMaterial(object.palette[object.firstChoice(index)]);
+        }
+        auto &value = clone(prototype);
+        value.fields["name"] = &string(object.name);
+        value.fields["properties"] = &hashMap(field(prototype, "properties"), std::move(properties));
+        value.fields["blocks"] = &hashMap(blocksPrototype, std::move(blocks));
+        value.fields["origin"] = &point3i(pointPrototype, -lowX, -lowY, -lowZ);
+        value.fields["dimensions"] = &point3i(pointPrototype, highX - lowX + 1, highY - lowY + 1, highZ - lowZ + 1);
+        value.scalars["version"] = 2;
+        value.fields["attributes"] = objectAttributes(bo2Prototype, object.attributes);
+        return value;
+    }
+
+    // WPObject attributes that differ from their defaults (WPObject.ATTRIBUTE_*), and the file.
+    const Object *objectAttributes(const Object &prototype, const CustomObjectAttributes &a) {
+        const auto &map = field(prototype, "attributes");
+        const Object *booleanPrototype = nullptr, *filePrototype = nullptr;
+        for (std::size_t i = 1; i < map.children.size(); i += 2) {
+            const auto *item = map.children[i];
+            if (!item) { continue; }
+            if (item->is("java.lang.Boolean")) { booleanPrototype = item; }
+            if (item->is("java.io.File")) { filePrototype = item; }
+        }
+        if (!booleanPrototype || !filePrototype) { throw std::runtime_error("The Java project schema has no object attributes."); }
+        Entries entries;
+        const auto flag = [&](const char *key, bool value, bool fallback) {
+            if (value == fallback) { return; }
+            auto &boxed = clone(*booleanPrototype);
+            boxed.scalars["value"] = value;
+            entries.emplace_back(&string(QLatin1String(key)), &boxed);
+        };
+        const auto number = [&](const char *key, int value, int fallback) {
+            if (value != fallback) { entries.emplace_back(&string(QLatin1String(key)), &integer(value)); }
+        };
+        if (a.offset) { entries.emplace_back(&string("WPObject.offset"), &point3i(field(prototype, "origin"), a.offset->x, a.offset->y, a.offset->z)); }
+        flag("WPObject.randomRotation", a.randomRotation, true);
+        flag("WPObject.needsFoundation", a.needsFoundation, true);
+        flag("WPObject.spawnInWater", a.spawnInWater, false);
+        flag("WPObject.spawnInLava", a.spawnInLava, false);
+        flag("WPObject.spawnOnLand", a.spawnOnLand, true);
+        flag("WPObject.spawnOnWater", a.spawnOnWater, false);
+        flag("WPObject.spawnOnLava", a.spawnOnLava, false);
+        number("WPObject.frequency", a.frequency, 100);
+        flag("WPObject.spawnOnWater.noCollide", a.spawnOnWaterNoCollide, false);
+        number("WPObject.collisionMode", a.collisionMode, CustomObjectAttributes::CollideSolid);
+        number("WPObject.undergroundMode", a.undergroundMode, CustomObjectAttributes::CollideAll);
+        number("WPObject.leafDecay", a.leafDecay, CustomObjectAttributes::LeafDecayUnchanged);
+        if (a.replaceWithAir) { entries.emplace_back(&string("WPObject.replaceWithAirMaterial"), &gameMaterial(*a.replaceWithAir)); }
+        flag("WPObject.extendFoundation", a.extendFoundation, false);
+        flag("WPObject.randomRotationOnly", a.randomRotationOnly, false);
+        flag("WPObject.randomMirroringOnly", a.randomMirroringOnly, false);
+        number("WPObject.heightMode", a.heightMode, CustomObjectAttributes::HeightTerrain);
+        number("WPObject.verticalOffset", a.verticalOffset, 0);
+        number("WPObject.yVariation", a.yVariation, 0);
+        flag("WPObject.connectBlocks", a.connectBlocks, false);
+        flag("WPObject.manageWaterlogged", a.manageWaterlogged, true);
+        if (!a.file.isEmpty()) {
+            auto &file = clone(*filePrototype);
+            file.fields["path"] = &string(a.file);
+            entries.emplace_back(&string("WPObject.file"), &file);
+        }
+        if (entries.empty()) { return nullptr; }
+        return &hashMap(map, std::move(entries));
+    }
+
+    QByteArray writeObjectLayerPreset(const QString &id, const CustomObjectLayer &layer) {
+        schema_.roots = {&objectLayer(id, layer)};
         return java::write(schema_);
     }
 
@@ -787,7 +1140,8 @@ private:
     }
 
     Object *tile(const World &world, int tileX, int tileZ, int minimum, int maximum, const QMap<QString, const Object *> &covers = {},
-                 const QMap<QString, const Object *> &pockets = {}, const QMap<QString, Object *> &combined = {}) {
+                 const QMap<QString, const Object *> &pockets = {}, const QMap<QString, Object *> &combined = {},
+                 const QMap<QString, const Object *> &objects = {}) {
         const QPoint origin(tileX * TileSize, tileZ * TileSize);
         const QRect bounds(origin, QSize(TileSize, TileSize));
         const auto overlap = bounds.intersected(world.bounds);
@@ -805,7 +1159,7 @@ private:
         for (auto &values : intensities) { values = QByteArray(TileArea / 2, 0); }
         bool anyBiome = false, anyPresent = false, anyHidden = false;
         TileMask voids(TileArea), lava(TileArea), frost(TileArea), selected(TileArea), absentBlocks(TileArea);
-        TileMask absentChunks(64), protectedChunks(64);
+        TileMask absentChunks(64), protectedChunks(64), populatedChunks(64);
         std::array<int, 64> presentPerChunk{};
         // Chunks without present columns whose columns all keep their data: Java marks them NotPresent and stores
         // the factory terrain under that flag (Dimension scaling does this), without per-block absence.
@@ -860,6 +1214,7 @@ private:
             if (hasLayer(*cell, Layer::Frost)) { frost.set(i); }
             if (cell->selected) { selected.set(i); }
             if (cell->readOnly) { protectedChunks.set(chunk); }
+            if (cell->populate) { populatedChunks.set(chunk); }
             const std::array<quint8, 9> values{cell->forest[0], cell->resourceLevel, cell->cavernLevel, cell->chasmLevel,
                 cell->caveLevel, cell->annotation, cell->forest[1], cell->forest[2], cell->forest[3]};
             for (int l = 0; l < int(values.size()); ++l) {
@@ -885,7 +1240,7 @@ private:
 
         Entries bitLayers;
         for (const auto &[name, mask] : {std::pair{"Void", &voids}, {"FloodWithLava", &lava}, {"Frost", &frost},
-             {"SelectionBlock", &selected}, {"ReadOnly", &protectedChunks}, {"NotPresent", &absentChunks},
+             {"SelectionBlock", &selected}, {"ReadOnly", &protectedChunks}, {"Populate", &populatedChunks}, {"NotPresent", &absentChunks},
              {"NotPresentBlock", &absentBlocks}}) {
             if (mask->used) { bitLayers.emplace_back(&layer(QLatin1String(name)), &bitset(*mask)); }
         }
@@ -910,6 +1265,10 @@ private:
             auto nibbles = pocketsNibbles(world, *world.undergroundPockets.constFind(it.key()), origin);
             if (!nibbles.isEmpty()) { otherLayers.emplace_back(it.value(), &array(byteArray, std::move(nibbles))); }
         }
+        for (auto it = objects.cbegin(); it != objects.cend(); ++it) {
+            auto nibbles = objectNibbles(world, *world.objectLayers.constFind(it.key()), origin);
+            if (!nibbles.isEmpty()) { otherLayers.emplace_back(it.value(), &array(byteArray, std::move(nibbles))); }
+        }
         for (auto it = combined.cbegin(); it != combined.cend(); ++it) {
             const auto &tiles = world.combinedLayers.constFind(it.key())->tiles;
             const auto paint = tiles.constFind(origin);
@@ -930,6 +1289,28 @@ private:
         value.scalars["mushroomIncidence"] = tree.mushroomIncidence;
         value.scalars["layerStrengthCap"] = tree.layerStrengthCap;
         value.scalars["mushroomChance"] = std::bit_cast<quint32>(tree.mushroomChance);
+        return value;
+    }
+
+    // Dimension.exportSettings: a JavaExportSettings.
+    Object &javaExportSettings(const DimensionExportSettings &settings) {
+        auto &value = clone(type("javaExportSettings"));
+        static constexpr const char *modes[]{"DROP", "SUPPORT", "LEAVE_FLOATING"};
+        const auto mode = [&](DimensionExportSettings::FloatMode floatMode) { return &constant("floatModes", QLatin1String(modes[int(floatMode)])); };
+        value.fields["waterMode"] = mode(settings.water);
+        value.fields["lavaMode"] = mode(settings.lava);
+        value.fields["sandMode"] = mode(settings.sand);
+        value.fields["gravelMode"] = mode(settings.gravel);
+        value.fields["cementMode"] = mode(settings.cement);
+        value.scalars["flowWater"] = settings.flowWater;
+        value.scalars["flowLava"] = settings.flowLava;
+        value.scalars["calculateSkyLight"] = settings.skyLight;
+        value.scalars["calculateBlockLight"] = settings.blockLight;
+        value.scalars["calculateLeafDistance"] = settings.leafDistance;
+        value.scalars["removeFloatingLeaves"] = settings.removeFloatingLeaves;
+        value.scalars["makeAllLeavesPersistent"] = settings.persistentLeaves;
+        value.scalars["leavePlants"] = !settings.removePlants;
+        value.scalars["version"] = 1;
         return value;
     }
 
@@ -1237,6 +1618,7 @@ private:
         dimension.fields["wallType"] = wall(world.edges.wall);
         dimension.fields["roofType"] = wall(world.edges.roof);
         dimension.scalars["overlayEnabled"] = world.showOverlays;
+        dimension.scalars["populate"] = world.populate;
         std::vector<const Object *> overlays;
         for (const auto &overlay : world.overlays) {
             auto &entry = clone(type("overlay"));
@@ -1274,6 +1656,7 @@ private:
             layerSettings.emplace_back(value.get("layer"), &value);
         }
         dimension.fields["layerSettings"] = &hashMap(field(*dimension_, "layerSettings"), std::move(layerSettings));
+        dimension.fields["exportSettings"] = world.exportSettings ? &javaExportSettings(*world.exportSettings) : nullptr;
 
         QMap<QString, const Object *> covers;
         std::vector<const Object *> customLayers;
@@ -1298,6 +1681,12 @@ private:
             pockets.insert(it.key(), definition);
             customLayers.push_back(definition);
         }
+        QMap<QString, const Object *> objects;
+        for (auto it = world.objectLayers.cbegin(); it != world.objectLayers.cend(); ++it) {
+            const auto *definition = &objectLayer(it.key(), it.value());
+            objects.insert(it.key(), definition);
+            customLayers.push_back(definition);
+        }
         QMap<QString, Object *> combined;
         for (auto it = world.combinedLayers.cbegin(); it != world.combinedLayers.cend(); ++it) {
             auto *definition = &combinedLayer(it.key(), it.value(), world);
@@ -1310,6 +1699,7 @@ private:
                 const Object *key = combined.value(component.id);
                 if (!key) { key = covers.value(component.id); }
                 if (!key) { key = pockets.value(component.id); }
+                if (!key) { key = objects.value(component.id); }
                 if (!key) { key = &layer(combinedBuiltinClass(component.id)); }
                 entries.emplace_back(key, &floating(component.factor));
             }
@@ -1321,7 +1711,7 @@ private:
         QRect tileBounds;
         for (int z = world.bounds.top() >> 7; z <= world.bounds.bottom() >> 7; ++z) {
             for (int x = world.bounds.left() >> 7; x <= world.bounds.right() >> 7; ++x) {
-                if (const auto *value = tile(world, x, z, minimum, maximum, covers, pockets, combined)) {
+                if (const auto *value = tile(world, x, z, minimum, maximum, covers, pockets, combined, objects)) {
                     tiles.emplace_back(&point({x, z}), value);
                     tileBounds |= QRect(x, z, 1, 1);
                 }
@@ -1337,6 +1727,7 @@ private:
     }
 
     java::Stream schema_;
+    std::vector<std::unique_ptr<java::Stream>> foreign_;
     std::vector<std::pair<TerrainMaterial, const Object *>> materials_;
     QHash<QUuid, std::pair<CustomTerrain, const Object *>> layerMaterials_;
     QMap<QUuid, std::pair<CustomTerrain, const Object *>> mixes_;
@@ -1451,10 +1842,14 @@ public:
         auto &dimension = edit(*update.dimension);
         const auto *cover = std::get_if<std::optional<GroundCoverSettings>>(&update.original);
         const auto *plants = std::get_if<std::optional<PlantLayer>>(&update.original);
+        const auto *objectLayer = std::get_if<std::optional<CustomObjectLayer>>(&update.original);
         const bool bitLayer = cover != nullptr || plants != nullptr;
         const auto *original = findCustomLayer(&dimension, update.id, bitLayer);
         const Object *replacement = nullptr;
-        if (plants) {
+        if (objectLayer) {
+            const auto edited = update.world->objectLayers.constFind(update.id);
+            if (edited != update.world->objectLayers.cend()) { replacement = transplant(&builder_.objectLayer(update.id, edited.value())); }
+        } else if (plants) {
             const auto edited = update.world->plantLayers.constFind(update.id);
             if (edited != update.world->plantLayers.cend()) { replacement = transplant(&builder_.plantLayer(update.id, edited.value())); }
         } else if (cover) {
@@ -1726,6 +2121,12 @@ public:
         factory.fields["heightMap"] = current;
     }
 
+    void setPopulate(Object &dimension, bool populate) { edit(dimension).scalars["populate"] = populate; }
+
+    void setExportSettings(Object &dimension, const std::optional<DimensionExportSettings> &settings) {
+        edit(dimension).fields["exportSettings"] = settings ? transplant(&builder_.javaExportSettings(*settings)) : nullptr;
+    }
+
     void setTreeSettings(const JavaTreeSettingsEdit &update) {
         static constexpr const char *classes[]{"DeciduousForest", "PineForest", "SwampLand", "Jungle"};
         auto &map = edit(field(*update.dimension, "layerSettings"));
@@ -1982,7 +2383,7 @@ private:
             if (entry != existingEnums_.end()) { return entry->second; }
         } else if (value->kind == Object::Kind::Instance &&
                    value->descriptor->text.startsWith("org.pepsoft.worldpainter.layers.") &&
-                   !value->is(GroundCoverClass) && !value->is(UndergroundPocketsClass) && !value->is(CombinedLayerClass) && !value->is(PlantLayerClass) && !value->is(TunnelLayerClass) && !value->is(AnnotationLayerClass) &&
+                   !value->is(GroundCoverClass) && !value->is(UndergroundPocketsClass) && !value->is(CombinedLayerClass) && !value->is(PlantLayerClass) && !value->is(TunnelLayerClass) && !value->is(AnnotationLayerClass) && !value->is(ObjectLayerClass) &&
                    value->get("id") && value->get("id")->kind == Object::Kind::String) {
             layerName = value->descriptor->text.section('.', -1);
             const auto entry = existingLayers_.find(layerName);
@@ -2075,10 +2476,9 @@ void writeJavaTerrainPreset(const CustomTerrain &terrain, const QString &path) {
 }
 
 void writeJavaObjectLayerPreset(const CustomObjectLayer &layer, const QString &path) {
-    if (layer.java.isEmpty()) {
-        throw std::runtime_error("Only Custom Objects layers read from Java WorldPainter can be exported as .layer presets for now.");
-    }
-    writeJavaFile(layer.java, path);
+    // A layer read from Java keeps its exact Java form; others are rebuilt from their bo2 files.
+    if (!layer.java.isEmpty()) { writeJavaFile(layer.java, path); return; }
+    writeJavaFile(ProjectWriter(projectSchema(), 0).writeObjectLayerPreset(QUuid::createUuid().toString(QUuid::WithoutBraces), layer), path);
 }
 
 void writeJavaTunnelLayerPreset(const QString &id, const TunnelLayer &layer, const QString &path) {
@@ -2109,8 +2509,14 @@ void patchJavaProject(java::Stream &graph, const java::Object &root, std::vector
                       const std::vector<JavaCombinedLayerEdit> &combinedLayers,
                       const std::vector<JavaAnnotationEdit> &annotations, const std::vector<JavaCavePatchEdit> &cavePatches,
                       const std::vector<JavaTreeSettingsEdit> &treeSettings, const std::optional<QStringList> &dataPacks,
-                      const std::vector<JavaFactoryTransformEdit> &factoryTransforms) {
+                      const std::vector<JavaFactoryTransformEdit> &factoryTransforms,
+                      const std::vector<JavaExportSettingsEdit> &exportSettings) {
     ProjectEditor editor(graph);
+    for (const auto &edit : exportSettings) {
+        auto &dimension = *const_cast<java::Object *>(edit.dimension);
+        if (edit.settings) { editor.setExportSettings(dimension, *edit.settings); }
+        if (edit.populate) { editor.setPopulate(dimension, *edit.populate); }
+    }
     if (dataPacks) { editor.setDataPacks(root, *dataPacks); }
     for (const auto &edit : factoryTransforms) { editor.addFactoryTransforms(edit); }
     for (const auto &layer : customLayers) { editor.updateCustomLayer(layer); }

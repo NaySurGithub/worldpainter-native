@@ -262,6 +262,9 @@ void Canvas::rebuild(QRect area) {
             if (layersVisible_ && cell.present && cell.readOnly && ((x + z) & 7) < 3) {
                 pixel = blend(pixel, color(Layer::ReadOnly), 0.6f);
             }
+            if (layersVisible_ && cell.present && cell.populate && ((x - z) & 7) < 2) {
+                pixel = blend(pixel, color(Layer::Populate), 0.5f);
+            }
             if (layersVisible_ && cell.present && cell.annotation) { pixel = annotationColor(cell.annotation); }
             if (cell.present && cell.selected) {
                 const auto selected = [&](QPoint neighbor) { return world.contains(neighbor) && world.at(neighbor).selected; };

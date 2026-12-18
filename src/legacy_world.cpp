@@ -76,30 +76,12 @@ Terrain convertTerrain(int ordinal, bool &converted) {
 }
 
 Biome convertBiome(int value, bool &converted) {
-    switch (value) {
-        case 0: return Biome::Ocean;
-        case 1: case 255: return Biome::Plains;
-        case 2: return Biome::Desert;
-        case 4: return Biome::Forest;
-        case 5: return Biome::Taiga;
-        case 6: return Biome::Swamp;
-        case 7: return Biome::River;
-        case 8: return Biome::NetherWastes;
-        case 9: return Biome::TheEnd;
-        case 10: return Biome::FrozenOcean;
-        case 11: return Biome::FrozenRiver;
-        case 12: return Biome::SnowyPlains;
-        case 21: return Biome::Jungle;
-        case 24: return Biome::DeepOcean;
-        case 30: return Biome::SnowyTaiga;
-        case 37: return Biome::Badlands;
-        case 127: return Biome::TheVoid;
-        case 174: return Biome::DripstoneCaves;
-        case 175: return Biome::LushCaves;
-        case 14: case 15: return Biome::MushroomFields;
-        case 16: return Biome::Beach;
-        default: converted = true; return Biome::Plains;
-    }
+    if (value == 255) { return Biome::Plains; }
+    const auto known = std::find(std::begin(JavaBiomeIds), std::end(JavaBiomeIds), value);
+    if (known != std::end(JavaBiomeIds)) { return Biome(known - std::begin(JavaBiomeIds)); }
+    // Custom biomes (Dimension.customBiomes) have no native counterpart.
+    converted = true;
+    return Biome::Plains;
 }
 
 } // namespace
@@ -557,7 +539,7 @@ int javaTreeLayerIndex(const QString &simpleName) {
 
 struct Masks {
     QByteArrayView lava, frost, empty, absent, biomes, resources, caverns, chasms, caves;
-    QByteArrayView selectedBlocks, selectedChunks, readOnly, absentBlocks, annotations;
+    QByteArrayView selectedBlocks, selectedChunks, readOnly, populate, absentBlocks, annotations;
     // The tree layers in TreeLayers order: DeciduousForest, PineForest, SwampLand and Jungle.
     std::array<QByteArrayView, 4> forests;
     QMap<QString, std::pair<const Object *, QByteArrayView>> groundCover;
@@ -585,6 +567,7 @@ Masks layers(const Object &tile, bool &converted) {
             else if (layer == "SelectionBlock") { masks.selectedBlocks = array(*value, "bits"); }
             else if (layer == "SelectionChunk") { masks.selectedChunks = array(*value, "bits"); }
             else if (layer == "ReadOnly") { masks.readOnly = array(*value, "bits"); }
+            else if (layer == "Populate") { masks.populate = array(*value, "bits"); }
             else if (layer == "Biome") { masks.biomes = value->data; }
             else if (layer == "Resources") { masks.resources = value->data; }
             else if (layer == "Caverns") { masks.caverns = value->data; }
@@ -891,6 +874,35 @@ static LegacyImport decode(const Surface &surface) {
     if (const auto *name = surface.root->get("name")) { world.name = name->text; }
     world.seed = surface.dimension->number("minecraftSeed", surface.dimension->number("seed"));
     world.surfaceSettings = surfaceSettings(*surface.dimension);
+    if (const auto *exportSettings = surface.dimension->get("exportSettings");
+        exportSettings && exportSettings->is("org.pepsoft.worldpainter.platforms.JavaExportSettings")) {
+        using FloatMode = DimensionExportSettings::FloatMode;
+        DimensionExportSettings settings;
+        const auto mode = [&](const char *name, FloatMode fallback) {
+            const auto *value = exportSettings->get(name);
+            if (!value) { return fallback; }
+            if (value->text == "DROP") { return FloatMode::Drop; }
+            if (value->text == "SUPPORT") { return FloatMode::Support; }
+            if (value->text == "LEAVE_FLOATING") { return FloatMode::LeaveFloating; }
+            return fallback;
+        };
+        settings.water = mode("waterMode", settings.water);
+        settings.lava = mode("lavaMode", settings.lava);
+        settings.sand = mode("sandMode", settings.sand);
+        settings.gravel = mode("gravelMode", settings.gravel);
+        settings.cement = mode("cementMode", settings.cement);
+        settings.flowWater = exportSettings->number("flowWater", 1);
+        settings.flowLava = exportSettings->number("flowLava", 1);
+        // JavaExportSettings.readObject: version 0 settings calculate light and leaf distances.
+        const bool current = exportSettings->number("version") >= 1;
+        settings.skyLight = !current || exportSettings->number("calculateSkyLight", 1);
+        settings.blockLight = !current || exportSettings->number("calculateBlockLight", 1);
+        settings.leafDistance = !current || exportSettings->number("calculateLeafDistance", 1);
+        settings.removeFloatingLeaves = exportSettings->number("removeFloatingLeaves");
+        settings.persistentLeaves = exportSettings->number("makeAllLeavesPersistent");
+        settings.removePlants = !exportSettings->number("leavePlants");
+        world.exportSettings = settings;
+    }
     world.customTerrain = customTerrain(*surface.root, result.convertedMaterials);
     world.cavernSettings = caveLayerSettings(*surface.dimension, Layer::Caverns);
     world.chasmSettings = caveLayerSettings(*surface.dimension, Layer::Chasms);
@@ -941,6 +953,7 @@ static LegacyImport decode(const Surface &surface) {
     world.edges.wall = boundary("wallType");
     world.edges.roof = boundary("roofType");
     world.showOverlays = surface.dimension->number("overlayEnabled", 1);
+    world.populate = surface.dimension->number("populate");
     if (const auto *overlays = surface.dimension->get("overlays")) {
         for (const auto *entry : overlays->children) {
             if (!entry || !entry->is("org.pepsoft.worldpainter.Overlay")) { continue; }
@@ -1075,6 +1088,7 @@ static LegacyImport decode(const Surface &surface) {
             cell.present = !bit(masks.absent, chunk) && !bit(masks.absentBlocks, i);
             cell.selected = bit(masks.selectedBlocks, i) || bit(masks.selectedChunks, chunk);
             cell.readOnly = bit(masks.readOnly, chunk);
+            cell.populate = bit(masks.populate, chunk);
             cell.hasHiddenHeightSample = !cell.present;
             cell.annotation = nibble(masks.annotations, i);
             // Floor dimensions keep the data of the columns outside their cave or island: Java's exporters for their
@@ -1496,6 +1510,7 @@ void writeLegacyCopy(QByteArrayView source, const Project &project, const QStrin
     std::vector<std::pair<DimensionKey, const std::optional<AnnotationSettings> *>> annotationEdits;
     std::vector<std::pair<DimensionKey, const std::array<std::optional<TreeLayerSettings>, 4> *>> treeEdits;
     std::vector<std::pair<DimensionKey, const QVector<HeightMapTransform> *>> factoryEdits;
+    std::vector<std::tuple<DimensionKey, const std::optional<DimensionExportSettings> *, std::optional<bool>>> exportSettingsEdits;
     std::vector<std::tuple<DimensionKey, Layer, const CaveLayerSettings *, std::array<bool, 2>>> caveEdits;
     std::vector<std::tuple<DimensionKey, const World *, QString, JavaLayerDefinition>> customLayerEdits;
     std::vector<std::tuple<DimensionKey, const World *, QMap<QString, std::optional<CombinedLayer>>>> combinedLayerEdits;
@@ -1552,6 +1567,11 @@ void writeLegacyCopy(QByteArrayView source, const Project &project, const QStrin
         }
         if (world.factoryTransforms != initial.factoryTransforms) {
             factoryEdits.emplace_back(key, &world.factoryTransforms);
+            altered = true;
+        }
+        if (world.exportSettings != initial.exportSettings || world.populate != initial.populate) {
+            exportSettingsEdits.emplace_back(key, world.exportSettings != initial.exportSettings ? &world.exportSettings : nullptr,
+                                             world.populate != initial.populate ? std::optional(world.populate) : std::nullopt);
             altered = true;
         }
         auto unchangedSettings = world.surfaceSettings;
@@ -1629,8 +1649,17 @@ void writeLegacyCopy(QByteArrayView source, const Project &project, const QStrin
                 for (auto &layer : layers) { layer.painted.clear(); }
                 return layers;
             };
-            require(definitions(world.objectLayers) == definitions(initial.objectLayers),
-                    "Changed Custom Objects layers can only be saved in a native project for now.");
+            // Changed, added and removed Custom Objects layers are written like the other custom layers.
+            const auto after = definitions(world.objectLayers), before = definitions(initial.objectLayers);
+            for (auto layer = after.cbegin(); layer != after.cend(); ++layer) {
+                const auto old = before.constFind(layer.key());
+                if (old == before.cend() || old.value() != layer.value()) {
+                    customLayerEdits.emplace_back(key, &world, layer.key(), old == before.cend() ? std::optional<CustomObjectLayer>() : std::optional(old.value()));
+                }
+            }
+            for (auto old = before.cbegin(); old != before.cend(); ++old) {
+                if (!after.contains(old.key())) { customLayerEdits.emplace_back(key, &world, old.key(), std::optional(old.value())); }
+            }
             const auto tunnels = [](QMap<QString, TunnelLayer> layers) {
                 for (auto &layer : layers) { layer.painted.clear(); }
                 return layers;
@@ -1798,6 +1827,9 @@ void writeLegacyCopy(QByteArrayView source, const Project &project, const QStrin
                 if (edited.present && old.readOnly != edited.readOnly) {
                     patchBit("ReadOnly", masks.readOnly, chunk, edited.readOnly, true);
                 }
+                if (edited.present && old.populate != edited.populate) {
+                    patchBit("Populate", masks.populate, chunk, edited.populate, true);
+                }
                 if (edited.present && old.selected != edited.selected) {
                     if (!bit(masks.selectedChunks, chunk)) {
                         patchBit("SelectionBlock", masks.selectedBlocks, i, edited.selected);
@@ -1882,7 +1914,7 @@ void writeLegacyCopy(QByteArrayView source, const Project &project, const QStrin
     }
     if (!deferred.empty() || !deferredMaps.empty() || !newDimensions.empty() || !materialEdits.empty() ||
         !layerEdits.empty() || !customLayerEdits.empty() || !combinedLayerEdits.empty() || !annotationEdits.empty() || !caveEdits.empty() || !treeEdits.empty() ||
-        !factoryEdits.empty() || optionsChanged) {
+        !factoryEdits.empty() || !exportSettingsEdits.empty() || optionsChanged) {
         auto graph = java::read(std::move(data));
         const auto *structuralRoot = findWorld(graph);
         if (optionsChanged) { patchWorldOptions(graph, const_cast<Object &>(*structuralRoot), project.options); }
@@ -1918,6 +1950,8 @@ void writeLegacyCopy(QByteArrayView source, const Project &project, const QStrin
         for (const auto &[key, settings] : annotationEdits) { annotations.push_back({structuralDimensions.value(key), settings}); }
         std::vector<JavaTreeSettingsEdit> trees;
         for (const auto &[key, settings] : treeEdits) { trees.push_back({structuralDimensions.value(key), settings}); }
+        std::vector<JavaExportSettingsEdit> exportSettings;
+        for (const auto &[key, settings, populate] : exportSettingsEdits) { exportSettings.push_back({structuralDimensions.value(key), settings, populate}); }
         std::vector<JavaCavePatchEdit> cavePatches;
         for (const auto &[key, layer, settings, changes] : caveEdits) {
             cavePatches.push_back({structuralDimensions.value(key), layer, settings, changes});
@@ -1926,7 +1960,7 @@ void writeLegacyCopy(QByteArrayView source, const Project &project, const QStrin
         for (const auto &[key, transforms] : factoryEdits) { factoryTransforms.push_back({structuralDimensions.value(key), transforms}); }
         patchJavaProject(graph, *structuralRoot, std::move(updates), tileMaps, newDimensions, materialEdits, terrainLayers, customLayers, combinedLayers,
                          annotations, cavePatches, trees,
-                         dataPacksChanged ? std::optional(project.options.dataPacks) : std::nullopt, factoryTransforms);
+                         dataPacksChanged ? std::optional(project.options.dataPacks) : std::nullopt, factoryTransforms, exportSettings);
         data = java::write(graph);
     }
     const auto compressed = altered ? nbt::zip(data, true) : QByteArray{};

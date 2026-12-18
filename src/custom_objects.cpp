@@ -1241,10 +1241,13 @@ std::optional<CustomObjectLayer> readCustomObjectLayer(const Object &layer) {
             if (!item) { return std::nullopt; }
             auto object = readJavaCustomObject(*item);
             if (!object) { return std::nullopt; }
+            // Kept so that Java saves can take the object over as Java wrote it.
+            object->java = reserializeJavaLayer(*item);
             result.objects.push_back(std::move(*object));
         }
     } else if (auto object = readJavaCustomObject(*provider)) {
         // A single object acts as its own provider.
+        object->java = reserializeJavaLayer(*provider);
         result.providerName = object->name;
         result.objects.push_back(std::move(*object));
     } else {

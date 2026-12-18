@@ -12,6 +12,7 @@
 #include <QDir>
 #include <QFile>
 #include <QTemporaryDir>
+#include <QtEndian>
 #include <cmath>
 #include <iostream>
 #include <stdexcept>
@@ -803,11 +804,119 @@ static void authorCombinedLayers(const QString &fixture, const QString &authored
     }
 }
 
+// Native project formats 30 to 32: format 30 was written by two branches (tile factory transforms, or export
+// settings), 31 adds every biome, the populate flag and optional export settings, 32 combines 30's transforms with 31.
+static void checkNativeFormatVersions() {
+    using namespace wp;
+    QTemporaryDir directory;
+    require(directory.isValid(), "Could not create a native format test directory");
+    const auto base = generate("Formats", QRect(0, 0, 128, 128), 4242, 62, Landscape::Hills);
+    const auto path = [&](const QString &name) { return directory.filePath(name + ".wpnative"); };
+    const auto bytes = [](const QString &file) {
+        QFile in(file);
+        require(in.open(QIODevice::ReadOnly), "Could not read a native project");
+        return in.readAll();
+    };
+    const auto store = [](const QString &file, const QByteArray &data) {
+        QFile out(file);
+        require(out.open(QIODevice::WriteOnly) && out.write(data) == data.size(), "Could not write a native project");
+    };
+    const auto version = [](const QByteArray &data) { return (quint8(data[8]) << 8) | quint8(data[9]); };
+    const auto sameCells = [](const World &a, const World &b) {
+        if (a.cells.size() != b.cells.size()) { return false; }
+        for (qsizetype i = 0; i < a.cells.size(); ++i) {
+            const auto &x = a.cells[i], &y = b.cells[i];
+            if (x.height != y.height || x.water != y.water || x.terrain != y.terrain || x.biome != y.biome || x.populate != y.populate ||
+                x.annotation != y.annotation || x.forest != y.forest) { return false; }
+        }
+        return true;
+    };
+    // The terrain payload is qCompress output: the uncompressed size, big-endian, then a zlib stream.
+    const auto payloadStart = [](const QByteArray &data, const World &world, int cellBytes) {
+        QByteArray marker(4, Qt::Uninitialized);
+        qToBigEndian(quint32(world.cells.size() * cellBytes), marker.data());
+        marker.append(char(0x78));
+        const auto at = data.lastIndexOf(marker);
+        require(at > 10, "Could not find the terrain payload");
+        return at;
+    };
+
+    auto transformed = base;
+    transformed.factoryTransforms = {HeightMapTransform{.scaleX = 1.5f, .scaleY = 1.5f, .copyName = false},
+                                     HeightMapTransform{.offsetX = -64, .offsetY = 32}};
+    writeProject(transformed, path("v30"));
+    const auto v30 = bytes(path("v30"));
+    require(version(v30) == 30, "A project with only tile factory transforms uses format 30");
+    auto read = readProject(path("v30"));
+    require(read.factoryTransforms == transformed.factoryTransforms && !read.exportSettings && sameCells(read, transformed),
+            "Format 30 keeps tile factory transforms");
+
+    auto exported = base;
+    exported.exportSettings = DimensionExportSettings{.sand = DimensionExportSettings::FloatMode::Drop, .skyLight = false,
+                                                      .removeFloatingLeaves = true};
+    writeProject(exported, path("v31"));
+    const auto v31 = bytes(path("v31"));
+    require(version(v31) == 31, "Export settings alone use format 31");
+    read = readProject(path("v31"));
+    require(read.exportSettings == exported.exportSettings && read.factoryTransforms.isEmpty() && sameCells(read, exported),
+            "Format 31 keeps export settings");
+
+    auto biomes = base;
+    biomes.populate = true;
+    biomes.cells[5].biome = Biome(int(Biome::LegacyCount) + 7);
+    biomes.cells[9].populate = true;
+    writeProject(biomes, path("v31b"));
+    require(version(bytes(path("v31b"))) == 31, "Newer biomes use format 31");
+    read = readProject(path("v31b"));
+    require(read.populate && !read.exportSettings && sameCells(read, biomes), "Format 31 keeps biomes, Populate and the populate flag");
+
+    auto everything = biomes;
+    everything.factoryTransforms = transformed.factoryTransforms;
+    everything.exportSettings = exported.exportSettings;
+    writeProject(everything, path("v32"));
+    require(version(bytes(path("v32"))) == 32, "Transforms with format 31 data use format 32");
+    read = readProject(path("v32"));
+    require(read.factoryTransforms == everything.factoryTransforms && read.exportSettings == everything.exportSettings &&
+            read.populate && sameCells(read, everything), "Format 32 keeps transforms, export settings, biomes and Populate");
+
+    // The export settings branch wrote format 30 with the export settings and no flag bytes before them.
+    auto legacy = v31;
+    const auto settingsEnd = payloadStart(legacy, exported, 19);
+    legacy.remove(settingsEnd - 9, 2);
+    legacy[8] = 0;
+    legacy[9] = 30;
+    store(path("v30-settings"), legacy);
+    read = readProject(path("v30-settings"));
+    require(read.exportSettings == exported.exportSettings && read.factoryTransforms.isEmpty() && !read.populate && sameCells(read, exported),
+            "Format 30 written with export settings still loads");
+
+    // Early transform-only format 30 files stored cells without tree intensities, and without annotations.
+    for (const int cellBytes : {17, 16}) {
+        auto older = v30;
+        const auto start = payloadStart(older, transformed, 19);
+        const auto cells = qUncompress(older.mid(start));
+        require(cells.size() == transformed.cells.size() * 19, "Could not unpack the terrain payload");
+        QByteArray shorter;
+        for (qsizetype i = 0; i < transformed.cells.size(); ++i) { shorter.append(cells.mid(i * 19, cellBytes)); }
+        older.truncate(start);
+        older.append(qCompress(shorter, 5));
+        store(path(QStringLiteral("v30-%1").arg(cellBytes)), older);
+        read = readProject(path(QStringLiteral("v30-%1").arg(cellBytes)));
+        auto expected = transformed;
+        for (auto &cell : expected.cells) {
+            cell.forest = {};
+            if (cellBytes == 16) { cell.annotation = 0; }
+        }
+        require(read.factoryTransforms == transformed.factoryTransforms && sameCells(read, expected),
+                "Early format 30 transform files with shorter cells still load");
+    }
+}
+
 int main(int argc, char **argv) {
     QCoreApplication app(argc, argv);
     try {
         using namespace wp;
-        const auto arguments = app.arguments();
+        auto arguments = app.arguments();
         if (arguments.size() >= 5 && arguments[1] == "--author-combined-layers") {
             authorCombinedLayers(arguments[2], arguments[3], arguments[4], arguments.value(5));
             return 0;
@@ -1130,17 +1239,196 @@ int main(int argc, char **argv) {
             std::cout << "level.dat matches\n";
             return 0;
         }
+        if (arguments.size() == 4 && arguments[1] == "--export-settings") {
+            // --export-settings <export-settings-B fixture> <folder>: Dimension.exportSettings through native and Java saves.
+            using FloatMode = DimensionExportSettings::FloatMode;
+            const auto imported = readLegacyWorld(arguments[2]);
+            const DimensionExportSettings expected{FloatMode::LeaveFloating, FloatMode::LeaveFloating, FloatMode::Drop, FloatMode::Drop,
+                FloatMode::Drop, false, true, true, true, true, false, true, false};
+            require(imported.world.exportSettings == expected, "The Java export settings import");
+            const QDir folder(arguments[3]);
+            require(folder.mkpath("."), "Could not create the export settings folder");
+            auto project = imported.project();
+            const auto workspace = folder.filePath("settings.wpnative");
+            writeWorkspace(project, workspace);
+            require(readWorkspace(workspace).dimensions.value(Overworld).exportSettings == expected, "Native projects keep the export settings");
+            const DimensionExportSettings edited{FloatMode::Drop, FloatMode::LeaveFloating, FloatMode::Support, FloatMode::LeaveFloating,
+                FloatMode::Support, true, false, false, true, false, false, false, true};
+            project.dimensions[Overworld].exportSettings = edited;
+            writeLegacyCopy(imported.sourceBytes, project, folder.filePath("edited.world"));
+            require(readLegacyWorld(folder.filePath("edited.world")).world.exportSettings == edited, "Edited Java copies keep the export settings");
+            writeJavaProject(project, folder.filePath("new.world"), 1700000000000LL);
+            require(readLegacyWorld(folder.filePath("new.world")).world.exportSettings == edited, "New Java projects keep the export settings");
+            project.dimensions[Overworld].exportSettings.reset();
+            writeLegacyCopy(imported.sourceBytes, project, folder.filePath("cleared.world"));
+            require(!readLegacyWorld(folder.filePath("cleared.world")).world.exportSettings, "Clearing the export settings writes null");
+            return 0;
+        }
+        if (arguments.size() == 7 && arguments[1] == "--import-check") {
+            // --import-check <project.world> <12111|117|115|112> <read-only mode> <holes 0|1> <digest>: exports the project,
+            // optionally drops chunks (a missing tile and scattered chunks), and imports the save like JavaMapImporter.
+            // It outlives this branch: the import below reads the save.
+            static QTemporaryDir directory;
+            require(directory.isValid(), "Could not create an import directory");
+            const auto save = directory.filePath("save");
+            const auto imported = readLegacyWorld(arguments[2]);
+            const auto code = arguments[3];
+            const auto edition = code == "112" ? ExportSettings::Edition::Java112 : code == "115" ? ExportSettings::Edition::Java115
+                               : code == "117" ? ExportSettings::Edition::Java117 : ExportSettings::Edition::Java12111;
+            exportAnvil(imported.project(), save, {.mode = ExportSettings::Mode::Survival, .allowCommands = false, .edition = edition,
+                .layout = ExportSettings::Layout::WorldPainter, .subsurface = ExportSettings::Subsurface::Project,
+                .scheduleFluids = true, .clockMillis = 1700000000000LL, .plantSeed = imported.world.seed});
+            if (arguments[5] == "1") {
+                QFile region(QDir(save).filePath("region/r.0.0.mca"));
+                require(region.open(QIODevice::ReadWrite), "The export wrote its region");
+                auto header = region.read(4096);
+                std::vector<std::pair<int, int>> holes{{0, 0}, {3, 5}, {7, 7}, {8, 0}, {15, 9}, {9, 12}};
+                for (int x = 16; x < 24; ++x) { for (int z = 16; z < 24; ++z) { holes.emplace_back(x, z); } }
+                for (const auto &[x, z] : holes) { std::fill_n(header.data() + 4 * (x + z * 32), 4, '\0'); }
+                region.seek(0);
+                region.write(header);
+            }
+            QStringList forwarded{arguments[0], "--import-map", save, arguments[4], directory.filePath("imported.world"), arguments[6]};
+            arguments = forwarded;
+        }
+        if ((arguments.size() == 5 || arguments.size() == 6) && arguments[1] == "--import-map") {
+            // --import-map <save> <NONE|MAN_MADE|MAN_MADE_ABOVE_GROUND|ALL> <project.world> [SHA-256 of the tile data]
+            using ReadOnly = MinecraftImportOptions::ReadOnly;
+            const auto modeName = arguments[3].section('+', 0, 0);
+            const auto mode = modeName == "NONE" ? ReadOnly::None : modeName == "MAN_MADE" ? ReadOnly::ManMade
+                            : modeName == "ALL" ? ReadOnly::All : ReadOnly::ManMadeAboveGround;
+            // A mode suffix +dims also imports the Nether and End, like the Java import dialog's checkboxes.
+            const bool dims = arguments[3].endsWith("+dims");
+            const auto imported = importMinecraftMap(arguments[2], {.readOnly = mode, .nether = dims, .end = dims});
+            for (const auto &warning : imported.warnings) { std::cout << "warning: " << warning.toStdString() << '\n'; }
+            writeJavaProject(imported.project, arguments[4], 1700000000000LL);
+            QCryptographicHash hash(QCryptographicHash::Sha256);
+            for (const auto key : {Overworld, Nether, End}) {
+            if (key != Overworld && !dims) { continue; }
+            require(imported.project.dimensions.contains(key), "The import has every requested dimension");
+            const auto &world = imported.project.dimensions.value(key);
+            if (key != Overworld) { hash.addData(QByteArrayView(reinterpret_cast<const char *>(&world.heightMapBase), sizeof world.heightMapBase)); }
+            for (const auto &cell : world.cells) {
+                hash.addData(QByteArrayView(reinterpret_cast<const char *>(&cell.height), sizeof cell.height));
+                const std::array<qint32, 8> fields{cell.water, int(cell.terrain), int(cell.biome), cell.layers, cell.present,
+                                                    cell.biomeExplicit, cell.readOnly, cell.storedAbsent};
+                hash.addData(QByteArrayView(reinterpret_cast<const char *>(fields.data()), sizeof fields));
+            }
+            }
+            const auto digest = hash.result().toHex();
+            std::cout << digest.constData() << '\n';
+            if (arguments.size() == 6) { require(digest == arguments[5].toLatin1(), "The imported tiles differ from the checked import"); }
+            return 0;
+        }
+        if (arguments.size() == 5 && arguments[1] == "--populate-round-trips") {
+            // The Populate layer and the dimension's populate flag survive workspaces and new Java projects, and an export
+            // imports back with the same unpopulated chunks (JavaMapImporter); Java's importer agrees column by column.
+            using namespace wp;
+            QDir().mkpath(arguments[4]);
+            for (const auto &[fixture, edition, name] : {std::tuple{arguments[2], ExportSettings::Edition::Java112, QStringLiteral("112")},
+                                                          std::tuple{arguments[3], ExportSettings::Edition::McRegion, QStringLiteral("region")}}) {
+                const auto imported = readLegacyWorld(fixture);
+                const auto &world = imported.world;
+                const int painted = int(std::count_if(world.cells.cbegin(), world.cells.cend(), [](const Cell &cell) { return cell.populate; }));
+                require(painted > 0 || world.populate, "The fixture uses the Populate layer");
+                const auto workspace = QDir(arguments[4]).filePath(name + ".wpnative");
+                writeWorkspace(imported.project(), workspace);
+                const auto reread = readWorkspace(workspace).dimensions.constFind(Overworld).value();
+                require(reread.cells == world.cells && reread.populate == world.populate, "The workspace keeps the Populate layer");
+                const auto created = QDir(arguments[4]).filePath(name + "-new.world");
+                writeJavaProject(imported.project(), created, 1700000000000LL);
+                const auto java = readLegacyWorld(created).world;
+                require(java.populate == world.populate, "A new Java project keeps the populate flag");
+                for (qsizetype i = 0; i < java.cells.size(); ++i) {
+                    require(java.cells[i].populate == world.cells[i].populate, "A new Java project keeps the Populate layer");
+                }
+                const auto save = QDir(arguments[4]).filePath(name + "-save");
+                QDir(save).removeRecursively();
+                exportAnvil(imported.project(), save, {.mode = ExportSettings::Mode::Survival, .allowCommands = false, .edition = edition,
+                    .layout = ExportSettings::Layout::WorldPainter, .subsurface = ExportSettings::Subsurface::Project,
+                    .scheduleFluids = true, .clockMillis = 1700000000000LL});
+                // The Populate brush marks whole chunks with undo, and edited Java copies keep the brush and the dimension flag.
+                Document document;
+                document.replace(imported.project());
+                const QPoint target{70, 70};
+                const bool before = document.world().at(target).populate;
+                document.applyBrush({.tool = Tool::Layer, .shape = BrushShape::Square, .radius = 1, .strength = 100, .layer = Layer::Populate}, target, before);
+                for (int z = 64; z < 80; ++z) {
+                    for (int x = 64; x < 80; ++x) {
+                        require(document.world().at({x, z}).populate == !before, "The Populate brush marks the whole chunk");
+                    }
+                }
+                require(document.world().at({63, 70}).populate == world.at({63, 70}).populate, "The Populate brush stays in its chunk");
+                document.history().undo();
+                require(document.world().cells == world.cells, "Undo restores the Populate layer");
+                document.history().redo();
+                document.setDimensionPopulate(!world.populate);
+                const auto edited = QDir(arguments[4]).filePath(name + "-edited.world");
+                writeLegacyCopy(imported.sourceBytes, document.project(), edited);
+                const auto copy = readLegacyWorld(edited).world;
+                require(copy.populate == !world.populate, "An edited Java copy keeps the changed populate flag");
+                for (qsizetype i = 0; i < copy.cells.size(); ++i) {
+                    require(copy.cells[i].populate == document.world().cells[i].populate, "An edited Java copy keeps the Populate brush");
+                }
+                document.history().undo();
+                require(document.world().populate == world.populate, "Undo restores the populate flag");
+                const auto back = importMinecraftMap(save, {.readOnly = MinecraftImportOptions::ReadOnly::None, .nether = false, .end = false});
+                const auto &again = back.project.dimensions.value(Overworld);
+                for (int z = 0; z < 128; z += 16) {
+                    for (int x = 0; x < 128; x += 16) {
+                        const bool expected = world.populate || world.at({x, z}).populate;
+                        require(again.at({x, z}).populate == expected, "The import marks exactly the unpopulated chunks");
+                    }
+                }
+            }
+            return 0;
+        }
+        if (arguments.size() == 4 && arguments[1] == "--biome-saves") {
+            // Every WorldPainter biome survives native workspaces (format 31) and edited Java copies, and paints like any other.
+            using namespace wp;
+            const auto imported = readLegacyWorld(arguments[2]);
+            QDir().mkpath(arguments[3]);
+            QSet<int> seen;
+            for (const auto &cell : imported.world.cells) { if (cell.biomeExplicit) { seen.insert(int(cell.biome)); } }
+            require(seen.size() >= 75, "The fixture paints most WorldPainter biomes");
+            Document document;
+            document.replace(imported.project());
+            Brush brush{.tool = Tool::Biome, .shape = BrushShape::Square, .radius = 2, .strength = 100, .biome = Biome(Biome::Count) };
+            brush.biome = Biome(int(Biome::Count) - 1);
+            document.applyBrush(brush, {40, 40});
+            require(document.world().at({40, 40}).biome == brush.biome && document.world().at({40, 40}).biomeExplicit, "The brush paints a new biome");
+            const auto workspace = QDir(arguments[3]).filePath("biomes.wpnative");
+            writeWorkspace(document.project(), workspace);
+            const auto reread = readWorkspace(workspace).dimensions.constFind(Overworld).value();
+            require(reread.cells == document.world().cells, "The native workspace keeps every biome");
+            const auto copy = QDir(arguments[3]).filePath("biomes-copy.world");
+            writeLegacyCopy(imported.sourceBytes, document.project(), copy);
+            const auto copied = readLegacyWorld(copy).world;
+            for (qsizetype i = 0; i < copied.cells.size(); ++i) {
+                require(copied.cells[i].biome == document.world().cells[i].biome &&
+                        copied.cells[i].biomeExplicit == document.world().cells[i].biomeExplicit, "The Java copy keeps every biome");
+            }
+            return 0;
+        }
         if ((arguments.size() == 5 || arguments.size() == 6) && arguments[1] == "--export-region") {
             // --export-region <project.world> <12111|117|115|112> <output> [Java region or SHA-256 digest]
+            // An edition ending in L also calculates light, like a Java export that keeps the lighting step, and one ending
+            // in V keeps the leaves step (leaf distances and the removal of floating leaves).
             const auto imported = readLegacyWorld(arguments[2]);
-            const auto edition = arguments[3] == "112" ? ExportSettings::Edition::Java112 : arguments[3] == "115" ? ExportSettings::Edition::Java115
-                               : arguments[3] == "117" ? ExportSettings::Edition::Java117 : ExportSettings::Edition::Java12111;
+            auto code = arguments[3];
+            const bool leaves = code.endsWith('V');
+            if (leaves) { code.chop(1); }
+            const bool lit = code.endsWith('L');
+            if (lit) { code.chop(1); }
+            const auto edition = code == "region" ? ExportSettings::Edition::McRegion : code == "112" ? ExportSettings::Edition::Java112 : code == "115" ? ExportSettings::Edition::Java115
+                               : code == "117" ? ExportSettings::Edition::Java117 : ExportSettings::Edition::Java12111;
             const ExportSettings options{.mode = ExportSettings::Mode::Survival, .allowCommands = false, .edition = edition,
                 .layout = ExportSettings::Layout::WorldPainter, .subsurface = ExportSettings::Subsurface::Project,
-                .scheduleFluids = true, .clockMillis = 1700000000000LL, .plantSeed = imported.world.seed};
+                .includeLighting = lit, .calculateLeafDistances = leaves, .scheduleFluids = true, .clockMillis = 1700000000000LL,
+                .plantSeed = imported.world.seed};
             QDir(arguments[4]).removeRecursively();
             exportAnvil(imported.project(), arguments[4], options);
-            QFile region(QDir(arguments[4]).filePath("region/r.0.0.mca"));
+            QFile region(QDir(arguments[4]).filePath(code == "region" ? "region/r.0.0.mcr" : "region/r.0.0.mca"));
             require(region.open(QIODevice::ReadOnly), "The export wrote its region");
             const auto bytes = region.readAll();
             const auto digest = QCryptographicHash::hash(bytes, QCryptographicHash::Sha256).toHex();
@@ -1530,6 +1818,10 @@ int main(int argc, char **argv) {
             writeLegacyCopy(imported.sourceBytes, changed, copy);
             const auto reopened = readLegacyWorld(copy).world;
             require(reopened.treeSettings == changed.treeSettings && reopened.cells == changed.cells, "Edited Java copies keep tree settings and paint");
+            return 0;
+        }
+        if (arguments.size() == 2 && arguments[1] == "--native-format-versions") {
+            checkNativeFormatVersions();
             return 0;
         }
         if (arguments.size() == 6 && arguments[1] == "--apply-combined-layer") {
@@ -2037,7 +2329,7 @@ int main(int argc, char **argv) {
                 } else {
                     const auto imported = importAnvil(path);
                     require(imported.name == "Controlled Flat" && imported.seed == 123 && imported.spawn == QPoint(64, 64) &&
-                            imported.at({12, 12}).height == 58 && imported.at({12, 12}).terrain == Terrain::Stone,
+                            imported.at({12, 12}).height == 57.5625f && imported.at({12, 12}).terrain == Terrain::Stone,
                             "upstream legacy Minecraft export import");
                 }
                 std::cout << "Read reference " << path.toStdString() << '\n';
@@ -2090,20 +2382,24 @@ int main(int argc, char **argv) {
         const auto minecraft = dir.filePath("export");
         exportAnvil(world, minecraft);
         const auto imported = importAnvil(minecraft);
-        require(imported.name == world.name && imported.seed == world.seed && imported.bounds == world.bounds &&
-                imported.spawn == world.spawn, "Minecraft metadata round trip");
+        // Like JavaMapImporter, the import covers whole 128-block tiles; columns the save lacks are not present.
+        require(imported.name == world.name && imported.seed == world.seed && imported.bounds == QRect(-128, -128, 256, 256) &&
+                imported.spawn == world.spawn && imported.at({-32, -32}).present && !imported.at({-33, -33}).present &&
+                !imported.at({32, 32}).present, "Minecraft metadata round trip");
         require(imported.at({16, 16}).terrain == Terrain::Terracotta, "Minecraft material round trip");
-        require(imported.at({-2, -2}).layers & quint8(Layer::Snow), "Minecraft snow round trip");
+        require(imported.at({-2, -2}).layers & quint8(Layer::Frost), "Minecraft snow round trip");
         require(imported.at({-3, -3}).layers & quint8(Layer::Void), "Minecraft void round trip");
         require(imported.at({-4, -4}).water == 70 && (imported.at({-4, -4}).layers & quint8(Layer::Frost)),
                 "Minecraft frost round trip");
         require(imported.at({-5, -5}).water == 78 && (imported.at({-5, -5}).layers & quint8(Layer::Lava)),
                 "Minecraft lava round trip");
-        require(importAnvil(minecraft, QRect(-16, 0, 32, 16)).bounds == QRect(-16, 0, 32, 16), "Minecraft crop");
+        const auto croppedImport = importAnvil(minecraft, QRect(-16, 0, 32, 16));
+        require(croppedImport.at({-16, 0}).present && croppedImport.at({15, 15}).present && !croppedImport.at({-17, 0}).present &&
+                !croppedImport.at({0, 16}).present, "Minecraft crop");
         const auto newMinecraft = dir.filePath("java26");
         exportAnvil(world, newMinecraft, {.edition = ExportSettings::Edition::Java261});
         const auto imported26 = importAnvil(newMinecraft);
-        require(imported26.name == world.name && imported26.seed == world.seed && imported26.bounds == world.bounds &&
+        require(imported26.name == world.name && imported26.seed == world.seed && imported26.bounds == imported.bounds &&
                 imported26.spawn == world.spawn && imported26.at({16, 16}).terrain == Terrain::Terracotta,
                 "Java Edition 26.1 metadata and terrain round trip");
         Document dimensional;
@@ -2140,7 +2436,8 @@ int main(int argc, char **argv) {
         exportAnvil(Project{{{Overworld, world}, {DimensionKey{.role = DimensionKey::Role::Master}, master}}}, masterExport,
             {.layout = ExportSettings::Layout::WorldPainter});
         const auto fromMaster = importAnvil(masterExport);
-        require(fromMaster.at({64, 64}).height == 77 && fromMaster.at({64, 64}).terrain == Terrain::Stone &&
+        // JavaMapImporter keeps a block's height as y - 0.4375.
+        require(fromMaster.at({64, 64}).height == 76.5625f && fromMaster.at({64, 64}).terrain == Terrain::Stone &&
                 fromMaster.at({16, 16}).terrain == world.at({16, 16}).terrain,
                 "Minecraft export combines Master coverage with detail terrain");
         auto mergedTerrain = importAnvilProject(minecraft);
@@ -2152,7 +2449,7 @@ int main(int argc, char **argv) {
         const auto edits = mergeAnvil(mergedTerrain, minecraft, mergeTarget);
         require(edits.changedChunks > 0 && edits.changedRegions > 0, "merge reports the merged chunks");
         const auto afterMerge = importAnvil(mergeTarget);
-        require(afterMerge.at({18, 20}).height == 72 && afterMerge.at({18, 20}).terrain == Terrain::Sand,
+        require(std::round(afterMerge.at({18, 20}).height) == 72 && afterMerge.at({18, 20}).terrain == Terrain::Sand,
                 "merged terrain round trip");
         const auto before = importAnvil(minecraft);
         require(before.at({18, 20}).height != 72, "merge preserves source world");

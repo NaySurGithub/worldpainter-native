@@ -205,6 +205,82 @@ int main(int argc, char **argv) {
     try {
         if (arguments.size() >= 5 && arguments.size() <= 7 && arguments[1] == "--export") { return exportProject(arguments); }
         if (arguments.size() == 4 && arguments[1] == "--edit") { return editProject(arguments); }
+        if (arguments.size() == 5 && arguments[1] == "--edit-definitions") {
+            // --edit-definitions <project.world> <objects directory> <output directory>: changes a layer read from Java (its
+            // settings and an object's attributes), adds a layer made from a bo2 file and paints it, saves a Java copy
+            // and exports it. Java's export of the copy must give the same digest.
+            const auto imported = readLegacyWorld(arguments[2]);
+            QDir directory(arguments[4]);
+            require(directory.mkpath("."), "Could not create the output directory");
+            Document document;
+            document.replace(imported.project());
+            auto world = document.world();
+            require(!world.objectLayers.isEmpty(), "The fixture has Custom Objects layers");
+            auto &changed = world.objectLayers.first();
+            changed.density = changed.density * 2;
+            changed.name += " (edited)";
+            changed.objects.first().attributes.frequency = 50;
+            changed.objects.first().attributes.randomRotation = !changed.objects.first().attributes.randomRotation;
+            changed.java.clear();
+            CustomObjectLayer added{.name = "Native floaters", .description = "Made in C++", .color = 0xff3366cc};
+            added.objects.push_back(loadCustomObject(QDir(arguments[3]).filePath("floater.bo2")));
+            added.density = 30;
+            added.gridX = added.gridY = 8;
+            world.objectLayers.insert("native-floaters", added);
+            for (int z = 70; z < 110; ++z) {
+                for (int x = 70; x < 110; ++x) { world.setNibbleIntensity("native-floaters", {x, z}, 12); }
+            }
+            auto project = imported.project();
+            project.dimensions[Overworld] = world;
+            const auto copy = directory.filePath("edited.world");
+            writeLegacyCopy(imported.sourceBytes, project, copy);
+            const auto reread = readLegacyWorld(copy);
+            const auto definitions = [](QMap<QString, CustomObjectLayer> layers) {
+                for (auto &layer : layers) {
+                    layer.java.clear();
+                    for (auto &object : layer.objects) { object.java.clear(); object.source.clear(); }
+                }
+                return layers;
+            };
+            {
+                auto a = definitions(reread.world.objectLayers), b = definitions(world.objectLayers);
+                // The layer made natively comes back in Java's form: compare what defines its objects.
+                auto &fromJava = a["native-floaters"], &native = b["native-floaters"];
+                require(fromJava.objects.size() == 1 && fromJava.objects[0].attributes == native.objects[0].attributes &&
+                        fromJava.objects[0].name == native.objects[0].name && fromJava.objects[0].size == native.objects[0].size &&
+                        fromJava.painted == native.painted && fromJava.density == native.density && fromJava.gridX == native.gridX,
+                        "The Java copy keeps the added layer");
+                fromJava = native;
+                require(a == b, "The Java copy keeps the changed layers and paint");
+            }
+            const ExportSettings options{.mode = ExportSettings::Mode::Survival, .allowCommands = false, .edition = ExportSettings::Edition::Java12111,
+                .layout = ExportSettings::Layout::WorldPainter, .subsurface = ExportSettings::Subsurface::Project,
+                .scheduleFluids = true, .clockMillis = 1700000000000LL, .plantSeed = imported.world.seed,
+                .objectSeed = 1700000000000LL, .entityUuidSeed = 1700000000000LL};
+            const auto output = directory.filePath("native-export");
+            QDir(output).removeRecursively();
+            exportAnvil(reread.project(), output, options);
+            std::cout << QCryptographicHash::hash(readFile(QDir(output).filePath("region/r.0.0.mca")), QCryptographicHash::Sha256).toHex().constData() << '\n';
+            return 0;
+        }
+        if (arguments.size() == 4 && arguments[1] == "--new-project") {
+            // --new-project <project.world> <output.world>: a new Java project keeps the Custom Objects layers read from Java.
+            const auto imported = readLegacyWorld(arguments[2]);
+            require(!imported.world.objectLayers.isEmpty(), "The fixture has Custom Objects layers");
+            writeJavaProject(imported.project(), arguments[3], 1700000000000LL);
+            const auto reread = readLegacyWorld(arguments[3]);
+            const auto definitions = [](QMap<QString, CustomObjectLayer> layers) {
+                for (auto &layer : layers) {
+                    layer.java.clear();
+                    for (auto &object : layer.objects) { object.java.clear(); }
+                }
+                return layers;
+            };
+            require(definitions(reread.world.objectLayers) == definitions(imported.world.objectLayers),
+                    "The new Java project keeps the Custom Objects layers and their paint");
+            std::cout << imported.world.objectLayers.size() << " layers kept\n";
+            return 0;
+        }
         if (arguments.size() == 5 && arguments[1] == "--random-bo3") { return randomBo3(arguments); }
         if (arguments.size() == 4 && arguments[1] == "--files") {
             // --files <project.world> <directory>: object files load like the objects Java stored in the project.
@@ -252,6 +328,90 @@ int main(int argc, char **argv) {
             }
             require(checked > 0, "No object files were checked");
             std::cout << checked << " objects match\n";
+            return 0;
+        }
+        if (arguments.size() >= 5 && arguments[1] == "--native-file-preset") {
+            // --native-file-preset <objects folder> <output.layer> <file>...: a layer of natively loaded object files,
+            // written as a Java preset and read back.
+            const QDir folder(arguments[2]);
+            CustomObjectLayer layer{.name = "Native files", .description = "Made in C++", .color = 0xff663333};
+            for (int i = 4; i < arguments.size(); ++i) { layer.objects.append(loadCustomObject(folder.filePath(arguments[i]))); }
+            writeJavaObjectLayerPreset(layer, arguments[3]);
+            auto [id, preset] = readJavaLayerPreset(arguments[3]);
+            const auto *objects = std::get_if<CustomObjectLayer>(&preset);
+            require(objects && objects->objects.size() == layer.objects.size(), "The preset reads back as a Custom Objects layer");
+            for (int i = 0; i < layer.objects.size(); ++i) {
+                const auto &read = objects->objects[i], &written = layer.objects[i];
+                require(read.name == written.name && read.size == written.size && read.attributes == written.attributes &&
+                        read.blockEntities.size() == written.blockEntities.size() && read.entities.size() == written.entities.size(),
+                        "The preset keeps each object's shape, attributes and entities");
+                for (int x = 0; x < read.size.x; ++x) {
+                    for (int y = 0; y < read.size.y; ++y) {
+                        for (int z = 0; z < read.size.z; ++z) {
+                            const auto a = read.blockAt(x, y, z), b = written.blockAt(x, y, z);
+                            // Java resolves a deserialized material to its canonical legacy form, so compare block states.
+                            require((a < 0) == (b < 0) && (a < 0 || (read.palette[read.firstChoice(a)].id == written.palette[written.firstChoice(b)].id &&
+                                    read.palette[read.firstChoice(a)].properties == written.palette[written.firstChoice(b)].properties)),
+                                    "The preset keeps each object's blocks");
+                        }
+                    }
+                }
+            }
+            return 0;
+        }
+        if (arguments.size() == 4 && arguments[1] == "--native-preset") {
+            // --native-preset <objects folder> <output.layer>: a layer made in the native editor from bo2 files.
+            const QDir folder(arguments[2]);
+            CustomObjectLayer layer{.name = "Native grove", .description = "Made in C++", .color = 0xff336633};
+            layer.density = 7;
+            layer.gridX = 3;
+            layer.gridY = 2;
+            layer.randomDisplacement = 1;
+            auto candelabra = loadCustomObject(folder.filePath("candelabra.bo2"));
+            candelabra.attributes.frequency = 40;
+            candelabra.attributes.randomRotation = false;
+            candelabra.attributes.leafDecay = CustomObjectAttributes::LeafDecayOff;
+            candelabra.attributes.verticalOffset = 2;
+            auto cedar = loadCustomObject(folder.filePath("cedar.bo2"));
+            cedar.attributes.heightMode = CustomObjectAttributes::HeightFixed;
+            cedar.attributes.replaceWithAir = legacyTerrainMaterial(81, 0);
+            layer.objects = {candelabra, cedar};
+            writeJavaObjectLayerPreset(layer, arguments[3]);
+            auto [id, preset] = readJavaLayerPreset(arguments[3]);
+            const auto *objects = std::get_if<CustomObjectLayer>(&preset);
+            require(objects && objects->name == layer.name && objects->density == 7 && objects->gridX == 3 && objects->objects.size() == 2,
+                    "The native preset reads back as a Custom Objects layer");
+            for (int i = 0; i < 2; ++i) {
+                const auto &read = objects->objects[i], &written = layer.objects[i];
+                require(read.name == written.name && read.size == written.size && read.attributes == written.attributes,
+                        "The native preset keeps each object's shape and attributes");
+                for (int x = 0; x < read.size.x; ++x) {
+                    for (int y = 0; y < read.size.y; ++y) {
+                        for (int z = 0; z < read.size.z; ++z) {
+                            const auto a = read.blockAt(x, y, z), b = written.blockAt(x, y, z);
+                            require((a < 0) == (b < 0) && (a < 0 || read.palette[a].id == written.palette[b].id),
+                                    "The native preset keeps each object's blocks");
+                        }
+                    }
+                }
+            }
+            // A new Java project with the layer painted on it.
+            if (arguments.size() == 4) {
+                auto project = readLegacyWorld(folder.filePath("../objects-1.21.11.world")).project();
+                auto &world = project.dimensions[Overworld];
+                world.objectLayers.clear();
+                auto painted = layer;
+                world.setObjectIntensity(painted, {40, 50}, 12);
+                world.setObjectIntensity(painted, {41, 50}, 5);
+                world.objectLayers.insert("native-grove", painted);
+                const auto path = QFileInfo(arguments[3]).dir().filePath("objects-native.world");
+                writeJavaProject(project, path, 1700000000000LL);
+                const auto reread = readLegacyWorld(path).world;
+                const auto found = reread.objectLayers.constFind("native-grove");
+                require(found != reread.objectLayers.cend() && reread.objectIntensity(*found, {40, 50}) == 12 &&
+                        reread.objectIntensity(*found, {41, 50}) == 5 && found->objects.size() == 2,
+                        "A new Java project keeps the native Custom Objects layer and its paint");
+            }
             return 0;
         }
         if ((arguments.size() == 5 || arguments.size() == 6) && arguments[1] == "--preset") {

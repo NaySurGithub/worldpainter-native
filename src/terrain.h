@@ -55,12 +55,26 @@ inline Terrain builtinTerrain(int index) {
 }
 enum class Biome : quint8 {
     Plains, Forest, Desert, Ocean, SnowyPlains, Taiga, Badlands, Jungle, Swamp, NetherWastes, TheEnd,
-    River, FrozenOcean, FrozenRiver, DeepOcean, SnowyTaiga, TheVoid, DripstoneCaves, LushCaves, Beach, MushroomFields, Count
+    River, FrozenOcean, FrozenRiver, DeepOcean, SnowyTaiga, TheVoid, DripstoneCaves, LushCaves, Beach, MushroomFields,
+    // Every other WorldPainter biome follows, in Java id order (see BiomeTable); format 30 and earlier stored only the 21 above.
+    LegacyCount = 21, Count = 91
 };
+struct BiomeInfo {
+    quint8 javaId;
+    const char *modernId;
+    const char *label;
+    quint32 colour;
+};
+inline constexpr BiomeInfo BiomeTable[]{
+#include "data/biomes.inc"
+};
+static_assert(std::size(BiomeTable) == std::size_t(Biome::Count));
+inline const BiomeInfo &biomeInfo(Biome biome) { return BiomeTable[int(biome)]; }
 // Trees is the bit of an old native layer that projects before format 28 stored; it now loads as Deciduous.
-enum class Layer : quint16 {
+enum class Layer : quint32 {
     Trees = 1, Snow = 2, Frost = 4, Sand = 8, Void = 16, Lava = 32, Resources = 64, Caverns = 128, Chasms = 256, Caves = 512,
-    ReadOnly = 1024, Annotations = 2048, Deciduous = 4096, Pine = 8192, Swamp = 16384, Jungle = 32768
+    ReadOnly = 1024, Annotations = 2048, Deciduous = 4096, Pine = 8192, Swamp = 16384, Jungle = 32768,
+    Populate = 65536
 };
 // WorldPainter's built-in tree layers (DeciduousForest, PineForest, SwampLand and Jungle), in export priority order.
 inline constexpr std::array<Layer, 4> TreeLayers{Layer::Deciduous, Layer::Pine, Layer::Swamp, Layer::Jungle};
@@ -104,6 +118,8 @@ struct Cell {
     bool biomeExplicit = false;
     bool selected = false;
     bool readOnly = false;
+    // WorldPainter's Populate layer (a bit per chunk): let Minecraft populate the chunk.
+    bool populate = false;
     static constexpr qint32 NoRawOverride = std::numeric_limits<qint32>::max();
     qint32 rawHeightOverride = NoRawOverride;
     quint8 annotation = 0;
@@ -613,6 +629,18 @@ struct HeightMapTransform {
     bool operator==(const HeightMapTransform &) const = default;
 };
 
+// WorldPainter's per-dimension JavaExportSettings: what the post processor and block properties pass do.
+struct DimensionExportSettings {
+    // JavaExportSettings.FloatMode
+    enum class FloatMode : quint8 { Drop, Support, LeaveFloating };
+    FloatMode water = FloatMode::Drop, lava = FloatMode::Drop;
+    FloatMode sand = FloatMode::LeaveFloating, gravel = FloatMode::LeaveFloating, cement = FloatMode::LeaveFloating;
+    bool flowWater = true, flowLava = true;
+    bool skyLight = true, blockLight = true, leafDistance = true;
+    bool removeFloatingLeaves = false, persistentLeaves = false, removePlants = true;
+    bool operator==(const DimensionExportSettings &) const = default;
+};
+
 struct World {
     QString name;
     qint64 seed = 0;
@@ -645,6 +673,8 @@ struct World {
     std::optional<AnnotationSettings> annotationSettings;
     // Settings of the tree layers in TreeLayers order; none means the layer's defaults.
     std::array<std::optional<TreeLayerSettings>, 4> treeSettings;
+    // Dimension.exportSettings; none means the platform defaults.
+    std::optional<DimensionExportSettings> exportSettings;
 
     qsizetype index(QPoint point) const;
     const Cell &at(QPoint point) const;
@@ -667,6 +697,8 @@ struct World {
     quint8 nibbleIntensity(const QString &id, QPoint point) const;
     void setNibbleIntensity(const QString &id, QPoint point, quint8 value);
     void setObjectIntensity(CustomObjectLayer &layer, QPoint point, quint8 value) const;
+    // Dimension.isPopulate: every chunk of the dimension, including border chunks, is left for Minecraft to populate.
+    bool populate = false;
 };
 
 struct DimensionKey {
@@ -798,6 +830,9 @@ public:
     World factoryWorld(QRect bounds, std::optional<HeightMapTransform> extra = {}) const;
     // Replaces the settings of a built-in tree layer; none restores the layer's defaults.
     void setTreeLayerSettings(Layer layer, std::optional<TreeLayerSettings> settings);
+    // The active dimension's export settings (WorldPainter's Dimension.exportSettings); none means the defaults.
+    void setDimensionExportSettings(std::optional<DimensionExportSettings> settings);
+    void setDimensionPopulate(bool populate);
     void importGroundCoverPresets(QMap<QString, GroundCoverSettings> presets);
     void importLayerPresets(QMap<QString, CustomLayerPreset> presets);
     QList<Terrain> importCustomTerrains(QVector<CustomTerrain> definitions, bool duplicateIdentities);

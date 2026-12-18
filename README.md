@@ -89,7 +89,7 @@ layer. Caveats:
 
 This is a work in progress. These features are not ported yet:
 
-- creating and editing Custom Objects layers is saved in `.wpnative`; Java `.world` copies keep only the paint of Custom Objects layers that came from Java
+- Custom Objects layers made in the editor from schematic, schem or nbt files, or from bo3 files with block-entity files or `RandomBlock` lines, save only in `.wpnative`
 - floor and roof layers of Custom Cave/Tunnel layers other than Plants, Ground Cover and Custom Objects
 - merging into saves older than 1.18
 - changing the build limits or target platform in Change height

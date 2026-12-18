@@ -681,6 +681,7 @@ void Editor::buildMenus() {
     edit->addAction("Underground Pockets…", this, &Editor::manageUndergroundPockets)->setObjectName("UndergroundPocketsAction");
     edit->addAction("Combined Layers…", this, &Editor::manageCombinedLayers)->setObjectName("CombinedLayersAction");
     edit->addAction("Tree layers…", this, &Editor::manageTreeLayers)->setObjectName("TreeLayersAction");
+    edit->addAction("Dimension export settings…", this, &Editor::editDimensionExportSettings)->setObjectName("DimensionExportSettingsAction");
     edit->addAction("Custom annotations…", this, &Editor::manageAnnotationLayers)->setObjectName("CustomAnnotationsAction");
     edit->addAction("Rotate dimension…", this, [this] { transformDimension(true); })->setObjectName("RotateDimensionAction");
     edit->addAction("Shift dimension…", this, [this] { transformDimension(false); })->setObjectName("ShiftDimensionAction");
@@ -822,7 +823,7 @@ void Editor::updateDocumentLabels() {
         auto &brush = canvas_->brush();
         layers_->clear();
         for (auto layer : {Layer::Deciduous, Layer::Pine, Layer::Swamp, Layer::Jungle, Layer::Snow, Layer::Frost, Layer::Sand, Layer::Void, Layer::Lava, Layer::Resources,
-                           Layer::Caverns, Layer::Chasms, Layer::Caves, Layer::ReadOnly, Layer::Annotations}) {
+                           Layer::Caverns, Layer::Chasms, Layer::Caves, Layer::ReadOnly, Layer::Populate, Layer::Annotations}) {
             layers_->addItem(swatch(color(layer)), QString::fromLatin1(name(layer)), int(layer));
         }
         for (auto it = world.groundCover.cbegin(); it != world.groundCover.cend(); ++it) {
@@ -2376,15 +2377,35 @@ void Editor::importMinecraft() {
         field->setEnabled(false);
         connect(crop, &QCheckBox::toggled, field, &QWidget::setEnabled);
     }
+    // WorldPainter's Minecraft import options: which dimensions, and which chunks to protect from later merges.
+    auto *readOnly = new QComboBox(&dialog);
+    readOnly->setObjectName("ImportReadOnly");
+    readOnly->addItem("Nothing", int(MinecraftImportOptions::ReadOnly::None));
+    readOnly->addItem("Chunks with man-made blocks", int(MinecraftImportOptions::ReadOnly::ManMade));
+    readOnly->addItem("Chunks with man-made blocks above ground", int(MinecraftImportOptions::ReadOnly::ManMadeAboveGround));
+    readOnly->addItem("Every chunk", int(MinecraftImportOptions::ReadOnly::All));
+    readOnly->setCurrentIndex(2);
+    auto *nether = new QCheckBox("Import the Nether", &dialog);
+    auto *end = new QCheckBox("Import the End", &dialog);
+    nether->setChecked(true);
+    end->setChecked(true);
+    layout->addRow("Mark read-only", readOnly);
+    layout->addRow(nether);
+    layout->addRow(end);
     layout->addRow(crop);
     layout->addRow("Start X", x);
     layout->addRow("Start Z", z);
     layout->addRow("Width", w);
     layout->addRow("Length", h);
     if (!accept(dialog, layout, "Import terrain")) { return; }
-    const QRect selection = crop->isChecked() ? QRect(x->value(), z->value(), w->value(), h->value()) : QRect{};
+    const MinecraftImportOptions options{.readOnly = MinecraftImportOptions::ReadOnly(readOnly->currentData().toInt()),
+        .nether = nether->isChecked(), .end = end->isChecked(),
+        .selection = crop->isChecked() ? QRect(x->value(), z->value(), w->value(), h->value()) : QRect{}};
     runTask("Reading Minecraft regions", [=](const Progress &progress) {
-        return Result{importAnvilProject(path, selection, progress), {}, false};
+        auto imported = importMinecraftMap(path, options, progress);
+        const auto message = imported.warnings.isEmpty() ? QString()
+            : QStringLiteral("The import generated warnings:\n") + imported.warnings.join('\n');
+        return Result{std::move(imported.project), message, !message.isEmpty()};
     });
 }
 
@@ -2558,6 +2579,62 @@ void Editor::exportMinecraftArea(std::optional<QRect> selectedTiles) {
         exportAnvil(project, path, options, progress);
         return Result{std::nullopt, QStringLiteral("Minecraft save exported to\n%1").arg(path), true};
     });
+}
+
+// WorldPainter's per-dimension export settings (the Export tab of the dimension properties).
+void Editor::editDimensionExportSettings() {
+    if (busy_) { return; }
+    using FloatMode = DimensionExportSettings::FloatMode;
+    const auto current = document_.world().exportSettings.value_or(DimensionExportSettings{});
+    QDialog dialog(this);
+    auto *layout = form(dialog, "Dimension export settings");
+    const auto floatChoice = [&](FloatMode value, bool support) {
+        auto *box = new QComboBox(&dialog);
+        box->addItem("Drop", int(FloatMode::Drop));
+        if (support) { box->addItem("Support", int(FloatMode::Support)); }
+        box->addItem("Leave floating", int(FloatMode::LeaveFloating));
+        box->setCurrentIndex(std::max(0, box->findData(int(value))));
+        return box;
+    };
+    auto *sand = floatChoice(current.sand, true), *gravel = floatChoice(current.gravel, true), *cement = floatChoice(current.cement, true);
+    auto *water = floatChoice(current.water, false), *lava = floatChoice(current.lava, false);
+    const auto check = [&](const char *label, bool value) {
+        auto *box = new QCheckBox(label, &dialog);
+        box->setChecked(value);
+        return box;
+    };
+    auto *flowWater = check("Let water flow", current.flowWater), *flowLava = check("Let lava flow", current.flowLava);
+    auto *sky = check("Calculate sky light", current.skyLight), *block = check("Calculate block light", current.blockLight);
+    auto *leaves = check("Calculate leaf distances", current.leafDistance);
+    auto *floating = check("Remove floating leaves", current.removeFloatingLeaves);
+    auto *persistent = check("Make all leaves persistent", current.persistentLeaves);
+    auto *plants = check("Remove plants on blocks that can't hold them", current.removePlants);
+    auto *populate = check("Let Minecraft populate the whole dimension", document_.world().populate);
+    populate->setObjectName("DimensionPopulate");
+    populate->setToolTip("Minecraft adds its own trees, ores and structures to every chunk. Paint the Populate layer to choose chunks instead.");
+    floating->setEnabled(leaves->isChecked());
+    connect(leaves, &QCheckBox::toggled, floating, [floating](bool on) { floating->setEnabled(on); if (!on) { floating->setChecked(false); } });
+    layout->addRow("Floating sand", sand);
+    layout->addRow("Floating gravel", gravel);
+    layout->addRow("Floating concrete powder", cement);
+    layout->addRow("Floating water", water);
+    layout->addRow("Floating lava", lava);
+    for (auto *box : {flowWater, flowLava, sky, block, leaves, floating, persistent, plants, populate}) { layout->addRow(box); }
+    if (!accept(dialog, layout, "Apply")) { return; }
+    const auto mode = [](QComboBox *box) { return FloatMode(box->currentData().toInt()); };
+    const DimensionExportSettings chosen{mode(water), mode(lava), mode(sand), mode(gravel), mode(cement), flowWater->isChecked(),
+        flowLava->isChecked(), sky->isChecked(), block->isChecked(), leaves->isChecked(), floating->isChecked(), persistent->isChecked(),
+        plants->isChecked()};
+    try {
+        document_.history().beginMacro("Edit export settings");
+        document_.setDimensionExportSettings(chosen == DimensionExportSettings{} && !document_.world().exportSettings
+                                                 ? std::nullopt : std::optional(chosen));
+        document_.setDimensionPopulate(populate->isChecked());
+        document_.history().endMacro();
+    } catch (const std::exception &error) {
+        document_.history().endMacro();
+        showError(QString::fromUtf8(error.what()));
+    }
 }
 
 void Editor::mergeMinecraft() {
@@ -2955,7 +3032,7 @@ void Editor::manageBrushFilters() {
         names.append(QStringLiteral("Biome · %1").arg(QString::fromLatin1(name(Biome(i)))));
     }
     for (const auto layer : {Layer::Deciduous, Layer::Pine, Layer::Swamp, Layer::Jungle, Layer::Snow, Layer::Frost, Layer::Sand, Layer::Void, Layer::Lava, Layer::Resources,
-                            Layer::Caverns, Layer::Chasms, Layer::Caves, Layer::ReadOnly, Layer::Annotations}) {
+                            Layer::Caverns, Layer::Chasms, Layer::Caves, Layer::ReadOnly, Layer::Populate, Layer::Annotations}) {
         targets.append(layer);
         names.append(QStringLiteral("Layer · %1").arg(QString::fromLatin1(name(layer))));
     }

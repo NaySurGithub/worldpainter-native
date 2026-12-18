@@ -52,6 +52,9 @@ struct ExportSettings {
     std::optional<qint64> objectSeed;
     // Seed for the UUIDs of entities placed from objects (java.util.Random filling UUID.randomUUID's bytes).
     std::optional<qint64> entityUuidSeed;
+    // The exported dimension's JavaExportSettings. exportAnvil sets it from each dimension's own settings, falling back
+    // to this value (WorldPainter's defaults) for dimensions without any.
+    DimensionExportSettings dimension;
 };
 
 // The export settings a project asks for (WorldPainter's export dialog defaults).
@@ -91,6 +94,20 @@ MergeResult mergeAnvil(const Project &project, const QString &source, const QStr
                        std::optional<ExportSettings> settings, const Progress &progress = {});
 MergeResult mergeAnvil(const Project &project, const QString &source, const QString &destination,
                        const Progress &progress = {});
+// JavaMapImporter: the options of WorldPainter's Minecraft import dialog.
+struct MinecraftImportOptions {
+    enum class ReadOnly : quint8 { None, ManMade, ManMadeAboveGround, All };
+    ReadOnly readOnly = ReadOnly::ManMadeAboveGround;
+    bool nether = true, end = true;
+    // Chunks outside it are skipped, like the importer's chunks to skip.
+    QRect selection;
+};
+struct MinecraftImport {
+    Project project;
+    QStringList warnings;
+};
+MinecraftImport importMinecraftMap(const QString &directory, const MinecraftImportOptions &options = {},
+                                   const Progress &progress = {});
 Project importAnvilProject(const QString &directory, QRect selection = {}, const Progress &progress = {});
 World importAnvil(const QString &directory, QRect selection = {}, const Progress &progress = {});
 

@@ -116,10 +116,12 @@ void fillUpstreamTileFactory(World &world, QRect retained) {
                         exact += (noise.sample(sx / double(LargeBlobs) / settings.scale,
                                                sy / double(LargeBlobs) / settings.scale) + 0.5) * settings.range;
                     }
-                    const float limited = std::clamp(float(exact), float(MinY), float(MaxY));
-                    const int raw = int((limited - MinY) * 256);
+                    // Java stores tile heights from the dimension's lowest level: 0 for a Nether or End imported from a save.
+                    const int base = world.heightMapBase;
+                    const float limited = std::clamp(float(exact), float(base), float(base < 0 ? MaxY : 255));
+                    const int raw = int((limited - base) * 256);
                     Cell cell;
-                    cell.height = raw / 256.0f + MinY;
+                    cell.height = raw / 256.0f + base;
                     cell.water = settings.waterLevel;
                     const int rounded = int(std::floor(double(cell.height) + 0.5));
                     cell.terrain = chooseTerrain(x, z, rounded, settings, noise);

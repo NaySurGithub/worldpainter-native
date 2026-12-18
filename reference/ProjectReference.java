@@ -620,7 +620,7 @@ public final class ProjectReference {
                 DeciduousForest.INSTANCE, FloodWithLava.INSTANCE, Frost.INSTANCE, NotPresent.INSTANCE, NotPresentBlock.INSTANCE,
                 ReadOnly.INSTANCE, Resources.INSTANCE, SelectionBlock.INSTANCE, Void.INSTANCE,
                 org.pepsoft.worldpainter.layers.PineForest.INSTANCE, org.pepsoft.worldpainter.layers.SwampLand.INSTANCE,
-                org.pepsoft.worldpainter.layers.Jungle.INSTANCE});
+                org.pepsoft.worldpainter.layers.Jungle.INSTANCE, org.pepsoft.worldpainter.layers.Populate.INSTANCE});
         types.put("cavernsSettings", new CavernsSettings());
         types.put("chasmsSettings", new ChasmsSettings());
         types.put("cavesSettings", new CavesSettings());
@@ -628,6 +628,30 @@ public final class ProjectReference {
         types.put("customAnnotationLayer", new org.pepsoft.worldpainter.layers.CustomAnnotationLayer("Schema annotation", "", java.awt.Color.YELLOW));
         types.put("treeLayerSettings", new org.pepsoft.worldpainter.layers.exporters.TreesExporter.TreeLayerSettings<>(DeciduousForest.INSTANCE));
         types.put("annotationSettings", new AnnotationsSettings());
+        types.put("javaExportSettings", new org.pepsoft.worldpainter.platforms.JavaExportSettings(
+                org.pepsoft.worldpainter.platforms.JavaExportSettings.FloatMode.DROP, org.pepsoft.worldpainter.platforms.JavaExportSettings.FloatMode.SUPPORT,
+                org.pepsoft.worldpainter.platforms.JavaExportSettings.FloatMode.LEAVE_FLOATING, org.pepsoft.worldpainter.platforms.JavaExportSettings.FloatMode.DROP,
+                org.pepsoft.worldpainter.platforms.JavaExportSettings.FloatMode.DROP, true, true, true, true, true, false, false, true));
+        types.put("floatModes", org.pepsoft.worldpainter.platforms.JavaExportSettings.FloatMode.values());
+        try {
+            // A Custom Objects layer with a bo2 object and one attribute of every value type the native writer uses.
+            final var bo2 = org.pepsoft.worldpainter.layers.bo2.Bo2Object.load(
+                    Path.of(System.getProperty("wp.objects", "tests/fixtures/objects")).resolve("candelabra.bo2").toFile());
+            bo2.setAttribute(org.pepsoft.worldpainter.objects.WPObject.ATTRIBUTE_FILE, new File("candelabra.bo2"));
+            bo2.setAttribute(org.pepsoft.worldpainter.objects.WPObject.ATTRIBUTE_FREQUENCY, 50);
+            bo2.setAttribute(org.pepsoft.worldpainter.objects.WPObject.ATTRIBUTE_RANDOM_ROTATION, false);
+            bo2.setAttribute(org.pepsoft.worldpainter.objects.WPObject.ATTRIBUTE_OFFSET, new javax.vecmath.Point3i(1, 2, 3));
+            bo2.setAttribute(org.pepsoft.worldpainter.objects.WPObject.ATTRIBUTE_REPLACE_WITH_AIR_MATERIAL, org.pepsoft.minecraft.Material.get(81, 0));
+            final var bo2Layer = new org.pepsoft.worldpainter.layers.Bo2Layer(
+                    new org.pepsoft.worldpainter.layers.bo2.Bo2ObjectTube("Schema objects", new java.util.ArrayList<>(List.of(bo2))),
+                    "Schema objects", java.awt.Color.GREEN);
+            types.put("bo2Layer", bo2Layer);
+            // A bo3 object without block entities or random blocks: the Bo3Object and Bo3BlockSpec classes.
+            types.put("bo3Object", org.pepsoft.worldpainter.layers.bo2.Bo3Object.load(
+                    Path.of(System.getProperty("wp.objects", "tests/fixtures/objects")).resolve("shrine.bo3").toFile()));
+        } catch (java.io.IOException e) {
+            throw new java.io.UncheckedIOException(e);
+        }
         types.put("decorationSettings", new CaveDecorationSettings());
         types.put("dripstoneSettings", new CaveDecorationSettings(false, false, false, true));
         types.put("lushCaveSettings", new CaveDecorationSettings(false, false, true, false));
@@ -911,6 +935,84 @@ public final class ProjectReference {
                 }
                 System.out.println("Java read " + layer.getName() + " with " + layer.getLayers().size() + " components");
             }
+            case "check-object-preset" -> {
+                // Prints what Java reads from a Custom Objects .layer preset.
+                final org.pepsoft.worldpainter.layers.Bo2Layer layer;
+                try (var in = new java.io.ObjectInputStream(new java.util.zip.GZIPInputStream(Files.newInputStream(Path.of(args[1]))))) {
+                    layer = (org.pepsoft.worldpainter.layers.Bo2Layer) in.readObject();
+                }
+                System.out.println(layer.getName() + " density " + layer.getDensity() + " grid " + layer.getGridX() + "x" + layer.getGridY()
+                        + " displacement " + layer.getRandomDisplacement());
+                final var provider = layer.getObjectProvider();
+                for (final var object : provider.getAllObjects()) {
+                    int blocks = 0;
+                    final var size = object.getDimensions();
+                    for (int x = 0; x < size.x; x++) { for (int y = 0; y < size.y; y++) { for (int z = 0; z < size.z; z++) {
+                        if (object.getMask(x, y, z)) { blocks++; }
+                    } } }
+                    System.out.println("  " + object.getName() + " " + size + " blocks " + blocks + " attributes " + new java.util.TreeMap<>(object.getAttributes()));
+                }
+            }
+            case "compare-object-preset" -> {
+                // Compares every object of a native Custom Objects preset with Java's own load of the file it names:
+                // dimensions, offset, every block's material and the attributes other than the file.
+                final org.pepsoft.worldpainter.layers.Bo2Layer layer;
+                try (var in = new java.io.ObjectInputStream(new java.util.zip.GZIPInputStream(Files.newInputStream(Path.of(args[1]))))) {
+                    layer = (org.pepsoft.worldpainter.layers.Bo2Layer) in.readObject();
+                }
+                int checked = 0;
+                for (final var object : layer.getObjectProvider().getAllObjects()) {
+                    final var file = Path.of(args[2]).resolve(object.getAttribute(org.pepsoft.worldpainter.objects.WPObject.ATTRIBUTE_FILE).getName()).toFile();
+                    final var name = file.getName().toLowerCase();
+                    final org.pepsoft.worldpainter.objects.WPObject loaded = name.endsWith(".bo3") ? org.pepsoft.worldpainter.layers.bo2.Bo3Object.load(file)
+                            : name.endsWith(".schematic") ? org.pepsoft.worldpainter.layers.bo2.Schematic.load(file)
+                            : name.endsWith(".schem") ? org.pepsoft.worldpainter.layers.bo2.Schem.load(file)
+                            : name.endsWith(".nbt") ? org.pepsoft.worldpainter.layers.bo2.Structure.load(file)
+                            : org.pepsoft.worldpainter.layers.bo2.Bo2Object.load(file);
+                    // Java's own save and reload of the object: deserialized materials resolve to their canonical form.
+                    final var buffer = new java.io.ByteArrayOutputStream();
+                    try (var out = new java.io.ObjectOutputStream(buffer)) { out.writeObject(loaded); }
+                    final org.pepsoft.worldpainter.objects.WPObject expected;
+                    try (var in = new java.io.ObjectInputStream(new java.io.ByteArrayInputStream(buffer.toByteArray()))) {
+                        expected = (org.pepsoft.worldpainter.objects.WPObject) in.readObject();
+                    }
+                    if (!object.getDimensions().equals(expected.getDimensions()) || !object.getOffset().equals(expected.getOffset())
+                            || !object.getName().equals(expected.getName()) || object.getClass() != expected.getClass()) {
+                        throw new IllegalStateException(object.getName() + " differs: " + object.getDimensions() + "/" + expected.getDimensions() + " " + object.getOffset() + "/" + expected.getOffset() + " " + object.getName() + "/" + expected.getName() + " " + object.getClass() + "/" + expected.getClass());
+                    }
+                    final var size = object.getDimensions();
+                    for (int x = 0; x < size.x; x++) { for (int y = 0; y < size.y; y++) { for (int z = 0; z < size.z; z++) {
+                        if (object.getMask(x, y, z) != expected.getMask(x, y, z)
+                                || (object.getMask(x, y, z) && !object.getMaterial(x, y, z).equals(expected.getMaterial(x, y, z)))) {
+                            throw new IllegalStateException(object.getName() + " differs at " + x + "," + y + "," + z + ": " + (object.getMask(x, y, z) ? object.getMaterial(x, y, z).blockType + ":" + object.getMaterial(x, y, z).data + " " + object.getMaterial(x, y, z).identity : null) + " / " + (expected.getMask(x, y, z) ? expected.getMaterial(x, y, z).blockType + ":" + expected.getMaterial(x, y, z).data + " " + expected.getMaterial(x, y, z).identity : null));
+                        }
+                    } } }
+                    final var a = new java.util.TreeMap<>(object.getAttributes() == null ? Map.of() : object.getAttributes());
+                    a.remove(org.pepsoft.worldpainter.objects.WPObject.ATTRIBUTE_FILE.key);
+                    final var b = new java.util.TreeMap<>(expected.getAttributes() == null ? Map.of() : expected.getAttributes());
+                    b.remove(org.pepsoft.worldpainter.objects.WPObject.ATTRIBUTE_FILE.key);
+                    if (!a.equals(b)) { throw new IllegalStateException(object.getName() + " attributes " + a + " != " + b); }
+                    final var entities = object.getEntities() == null ? 0 : object.getEntities().size();
+                    final var expectedEntities = expected.getEntities() == null ? 0 : expected.getEntities().size();
+                    final var tiles = object.getTileEntities() == null ? 0 : object.getTileEntities().size();
+                    final var expectedTiles = expected.getTileEntities() == null ? 0 : expected.getTileEntities().size();
+                    if (entities != expectedEntities || tiles != expectedTiles) { throw new IllegalStateException(object.getName() + " entity counts differ"); }
+                    checked++;
+                }
+                System.out.println("identical objects: " + checked);
+            }
+            case "check-export-settings" -> {
+                // Prints the JavaExportSettings Java reads from a project, or null.
+                final var settings = load(args[1]).getDimension(Dimension.Anchor.NORMAL_DETAIL).getExportSettings();
+                if (settings instanceof org.pepsoft.worldpainter.platforms.JavaExportSettings java) {
+                    System.out.println(java.getWaterMode() + " " + java.getLavaMode() + " " + java.getSandMode() + " " + java.getGravelMode() + " "
+                            + java.getCementMode() + " " + java.isFlowWater() + " " + java.isFlowLava() + " " + java.isCalculateSkyLight() + " "
+                            + java.isCalculateBlockLight() + " " + java.isCalculateLeafDistance() + " " + java.isRemoveFloatingLeaves() + " "
+                            + java.isMakeAllLeavesPersistent() + " " + java.isRemovePlants());
+                } else {
+                    System.out.println(settings);
+                }
+            }
             case "apply-combined" -> {
                 final var world = load(args[1]);
                 final var surface = world.getDimension(Dimension.Anchor.NORMAL_DETAIL);
@@ -920,10 +1022,32 @@ public final class ProjectReference {
                 combinedLayer(surface, args[3]).apply(surface);
                 write(args[2], world, null);
             }
+            case "import-map" -> {
+                // MapImportDialog.importWorld: the noise tile factory from the save's build limits, then JavaMapImporter.
+                final var dir = new java.io.File(args[1]);
+                org.pepsoft.worldpainter.plugins.WPPluginManager.initialise(UUID.fromString("315a64a1-1458-4b13-8a01-f4d95eae057c"), org.pepsoft.worldpainter.WPContext.INSTANCE);
+                final var info = org.pepsoft.worldpainter.plugins.PlatformManager.getInstance().identifyMap(dir);
+                final var levelDat = org.pepsoft.minecraft.JavaLevel.load(new java.io.File(dir, "level.dat"));
+                final int minHeight = levelDat.getMinHeight(), maxHeight = levelDat.getMaxHeight();
+                final int waterLevel = levelDat.getVersion() == org.pepsoft.minecraft.Constants.VERSION_MCREGION ? maxHeight / 2 - 2 : 62;
+                final var tileFactory = TileFactoryFactory.createNoiseTileFactory(0, Terrain.GRASS, minHeight, maxHeight, waterLevel - 4, waterLevel, false, true, 20, 1.0);
+                final var dims = new java.util.HashSet<Integer>();
+                dims.add(org.pepsoft.worldpainter.Constants.DIM_NORMAL);
+                if (args.length > 4 && args[4].contains("nether")) { dims.add(org.pepsoft.worldpainter.Constants.DIM_NETHER); }
+                if (args.length > 4 && args[4].contains("end")) { dims.add(org.pepsoft.worldpainter.Constants.DIM_END); }
+                final var importer = new org.pepsoft.worldpainter.importing.JavaMapImporter(info.platform, tileFactory, new java.io.File(dir, "level.dat"),
+                        null, org.pepsoft.worldpainter.importing.MapImporter.ReadOnlyOption.valueOf(args[3]), dims);
+                final var world = importer.doImport(null);
+                if (importer.getWarnings() != null) { System.out.println("warnings: " + importer.getWarnings()); }
+                write(args[2], world, null);
+            }
             case "compare-tiles" -> {
-                final var a = load(args[1]).getDimension(Dimension.Anchor.NORMAL_DETAIL);
-                final var b = load(args[2]).getDimension(Dimension.Anchor.NORMAL_DETAIL);
+                final var anchor = args.length > 3 && args[3].equals("nether") ? Dimension.Anchor.NETHER_DETAIL
+                        : args.length > 3 && args[3].equals("end") ? Dimension.Anchor.END_DETAIL : Dimension.Anchor.NORMAL_DETAIL;
+                final var a = load(args[1]).getDimension(anchor);
+                final var b = load(args[2]).getDimension(anchor);
                 int differences = 0;
+                if (a.getTileCount() != b.getTileCount()) { System.out.println("tile count " + a.getTileCount() + "/" + b.getTileCount()); differences++; }
                 for (final var tile : a.getTiles()) {
                     final var other = b.getTile(tile.getX(), tile.getY());
                     if (other == null) { System.out.println("missing tile " + tile.getX() + "," + tile.getY()); differences++; continue; }
@@ -935,7 +1059,11 @@ public final class ProjectReference {
                             final java.util.List<String> diff = new java.util.ArrayList<>();
                             if (tile.getTerrain(x, z) != other.getTerrain(x, z)) { diff.add("terrain " + tile.getTerrain(x, z) + "/" + other.getTerrain(x, z)); }
                             if (tile.getWaterLevel(x, z) != other.getWaterLevel(x, z)) { diff.add("water " + tile.getWaterLevel(x, z) + "/" + other.getWaterLevel(x, z)); }
-                            if (tile.getRawHeight(x, z) != other.getRawHeight(x, z)) { diff.add("height " + tile.getRawHeight(x, z) + "/" + other.getRawHeight(x, z)); }
+                            // Projects with different build limits store heights from different bases: compare the elevations then.
+                            if (a.getMinHeight() == b.getMinHeight() ? tile.getRawHeight(x, z) != other.getRawHeight(x, z)
+                                                                     : tile.getHeight(x, z) != other.getHeight(x, z)) {
+                                diff.add("height " + tile.getHeight(x, z) + "/" + other.getHeight(x, z));
+                            }
                             for (final var layer : layers.values()) {
                                 final var left = layer.getDataSize().maxValue == 1 ? (tile.getBitLayerValue(layer, x, z) ? 1 : 0) : tile.getLayerValue(layer, x, z);
                                 final var otherLayer = other.getLayers().stream().filter(l -> l.getId().equals(layer.getId())).findFirst().orElse(layer);
@@ -1120,6 +1248,13 @@ public final class ProjectReference {
                     }
                 }
                 write(args[1], world, null);
+            }
+            case "check-populate" -> {
+                // check-populate <project.world> <x> <z>: Dimension.isPopulate and the Populate layer at one column.
+                final var surface = load(args[1]).getDimension(Dimension.Anchor.NORMAL_DETAIL);
+                final int x = Integer.parseInt(args[2]), z = Integer.parseInt(args[3]);
+                System.out.println("populate=" + surface.isPopulate() + " layer=" +
+                        surface.getBitLayerValueAt(org.pepsoft.worldpainter.layers.Populate.INSTANCE, x, z));
             }
             case "read" -> {
                 final var world = load(args[1]);
