@@ -10477,6 +10477,8 @@ MergeResult mergeAnvil(const Project &project, const QString &source, const QStr
                 }
             }
         }
+        // JavaLevel.load reads the level into jnbt compounds (hash maps), so the saved file has their key order.
+        applyJavaReread(root);
         QFile written(save.filePath("level.dat"));
         require(written.open(QIODevice::WriteOnly) && written.write(zip(write(root), true)) >= 0, written.errorString());
         QFile lock(save.filePath("session.lock"));

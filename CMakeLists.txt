@@ -485,19 +485,22 @@ if(BUILD_TESTING)
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/plants-1.21.11.world" "Reference plants anywhere"
         "${CMAKE_CURRENT_BINARY_DIR}/plants-anywhere.layer" "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/plants-anywhere.layer")
     add_test(NAME merge_115_default COMMAND worldpainter_checks --merge "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/merge-115-edited.world"
-        "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/merge-existing-115" "${CMAKE_CURRENT_BINARY_DIR}/merge_115_default" default 4693858a8fd6285351eaff37076dcb54334430968e80004b154ec64bcd189f5a)
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/merge-existing-115" "${CMAKE_CURRENT_BINARY_DIR}/merge_115_default" default 4693858a8fd6285351eaff37076dcb54334430968e80004b154ec64bcd189f5a
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/merge-level-115.nbt")
     add_test(NAME merge_115_default_lit COMMAND worldpainter_checks --merge "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/merge-115-edited.world"
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/merge-existing-115" "${CMAKE_CURRENT_BINARY_DIR}/merge_115_default_lit" default-lit f3b12a7c061dba3e441dc795465dddf08d3f5d9890272f9b81e4c6bca2e77346)
     add_test(NAME merge_115_replace COMMAND worldpainter_checks --merge "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/merge-115-edited.world"
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/merge-existing-115" "${CMAKE_CURRENT_BINARY_DIR}/merge_115_replace" replace 8e116f7cb232ffd8e68324b20da5d55d0ddc45d3bfbb8413d85f1470a0304027)
     add_test(NAME merge_117_default COMMAND worldpainter_checks --merge "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/merge-117-edited.world"
-        "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/merge-existing-117" "${CMAKE_CURRENT_BINARY_DIR}/merge_117_default" default c25ef6b918a5653ee1c37b09a56dffe6d09b74c809dd3fcf5f00d56ef44c3a10)
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/merge-existing-117" "${CMAKE_CURRENT_BINARY_DIR}/merge_117_default" default c25ef6b918a5653ee1c37b09a56dffe6d09b74c809dd3fcf5f00d56ef44c3a10
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/merge-level-117.nbt")
     add_test(NAME merge_117_clear COMMAND worldpainter_checks --merge "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/merge-117-edited.world"
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/merge-existing-117" "${CMAKE_CURRENT_BINARY_DIR}/merge_117_clear" clear ac24dbd25f46e0144da3a92bf570634908d1e5e2dd21c4c017108199b2840bf4)
     add_test(NAME merge_117_clear_lit COMMAND worldpainter_checks --merge "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/merge-117-edited.world"
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/merge-existing-117" "${CMAKE_CURRENT_BINARY_DIR}/merge_117_clear_lit" clear-lit e91099e85c8534027e240e8889796655afbde10bde9a61768aa9fc3e063eaa82)
     add_test(NAME merge_112_default COMMAND worldpainter_checks --merge "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/merge-112-edited.world"
-        "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/merge-existing-112" "${CMAKE_CURRENT_BINARY_DIR}/merge_112_default" default b8e4d8a1e105cce44a34de43234ed6d472af27f67a116ca07dae0d5487949ed9)
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/merge-existing-112" "${CMAKE_CURRENT_BINARY_DIR}/merge_112_default" default b8e4d8a1e105cce44a34de43234ed6d472af27f67a116ca07dae0d5487949ed9
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/merge-level-112.nbt")
     add_test(NAME merge_112_default_lit COMMAND worldpainter_checks --merge "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/merge-112-edited.world"
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/merge-existing-112" "${CMAKE_CURRENT_BINARY_DIR}/merge_112_default_lit" default-lit ce7036d489b65c0894ecf51d987fa774d64066f8bfc40c95eae43790ce273dc3)
     add_test(NAME merge_112_replace COMMAND worldpainter_checks --merge "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/merge-112-edited.world"
@@ -507,13 +510,15 @@ if(BUILD_TESTING)
     add_test(NAME merge_112_trees_default_lit COMMAND worldpainter_checks --merge "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/merge-112-trees-edited.world"
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/merge-existing-112-trees" "${CMAKE_CURRENT_BINARY_DIR}/merge_112_trees_default_lit" default-lit 2c406ef05aa2d130154c83083f56495ff6c22716f0b30a1d777f24dac3126da7)
     add_test(NAME merge_beta_blocks COMMAND worldpainter_checks --merge "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/merge-beta-edited.world"
-        "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/merge-existing-beta" "${CMAKE_CURRENT_BINARY_DIR}/merge_beta_blocks" blocks e7968763686b7a83207ebd343b4b05390617ef6e40ed6249244c2836ddd1e2ab)
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/merge-existing-beta" "${CMAKE_CURRENT_BINARY_DIR}/merge_beta_blocks" blocks e7968763686b7a83207ebd343b4b05390617ef6e40ed6249244c2836ddd1e2ab
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/merge-level-beta.nbt")
     add_test(NAME merge_beta_blocks_lit COMMAND worldpainter_checks --merge "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/merge-beta-edited.world"
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/merge-existing-beta" "${CMAKE_CURRENT_BINARY_DIR}/merge_beta_blocks_lit" blocks-lit 0c517962345b22889417f09a60de746c52aa990803cf787ab31b72821de4649b)
     add_test(NAME merge_beta_replace COMMAND worldpainter_checks --merge "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/merge-beta-edited.world"
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/merge-existing-beta" "${CMAKE_CURRENT_BINARY_DIR}/merge_beta_replace" replace 784632284c592bd2b200030d7965b306eaefe990aa8bfcf108a8779d462880b6)
     add_test(NAME merge_default COMMAND worldpainter_checks --merge "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/merge-edited.world"
-        "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/merge-existing" "${CMAKE_CURRENT_BINARY_DIR}/merge-default" default 4decf610d37ada29a430a81d64cc788df8fa13b2a39e36b6d95e58ac8bbeae8d)
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/merge-existing" "${CMAKE_CURRENT_BINARY_DIR}/merge-default" default 4decf610d37ada29a430a81d64cc788df8fa13b2a39e36b6d95e58ac8bbeae8d
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/merge-level-12111.nbt")
     add_test(NAME merge_replace COMMAND worldpainter_checks --merge "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/merge-edited.world"
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/merge-existing" "${CMAKE_CURRENT_BINARY_DIR}/merge-replace" replace 53a01ce7e323ec8eada4bbf78615002f80cd2d5b7fb1554fac02b1a0b39af391)
     add_test(NAME merge_clear COMMAND worldpainter_checks --merge "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/merge-edited.world"

@@ -1064,8 +1064,9 @@ int main(int argc, char **argv) {
             }
             return 0;
         }
-        if ((arguments.size() == 6 || arguments.size() == 7) && arguments[1] == "--merge") {
+        if (arguments.size() >= 6 && arguments.size() <= 8 && arguments[1] == "--merge") {
             // --merge <project.world> <existing save> <output> <default|replace|clear|underground> [SHA-256 digest of the region]
+            // [Java's merged level.dat, uncompressed]
             const auto imported = readLegacyWorld(arguments[2]);
             MergeOptions options;
             const bool lit = arguments[5].endsWith("-lit");
@@ -1163,10 +1164,15 @@ int main(int argc, char **argv) {
                 }
             }
             const auto digest = hash.result().toHex();
-            if (arguments.size() == 7) { require(digest == arguments[6].toLatin1(), "The merged region differs from Java's merge"); }
+            if (arguments.size() >= 7) { require(digest == arguments[6].toLatin1(), "The merged region differs from Java's merge"); }
             QFile level(QDir(arguments[4]).filePath("level.dat"));
             require(level.open(QIODevice::ReadOnly), "The merge wrote its level");
-            const auto levelRoot = nbt::read(nbt::unzip(level.readAll(), 32 * 1024 * 1024));
+            const auto levelBytes = nbt::unzip(level.readAll(), 32 * 1024 * 1024);
+            if (arguments.size() == 8) {
+                QFile expected(arguments[7]);
+                require(expected.open(QIODevice::ReadOnly) && expected.readAll() == levelBytes, "The merged level.dat differs from Java's merge");
+            }
+            const auto levelRoot = nbt::read(levelBytes);
             const auto &levelData = levelRoot.get("Data");
             require((levelData.fields.contains("WorldGenSettings") ? levelData.get("WorldGenSettings").get("seed") : levelData.get("RandomSeed")).number ==
                         imported.world.seed,
