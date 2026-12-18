@@ -1070,7 +1070,7 @@ private:
         for (auto &values : intensities) { values = QByteArray(TileArea / 2, 0); }
         bool anyBiome = false, anyPresent = false, anyHidden = false;
         TileMask voids(TileArea), lava(TileArea), frost(TileArea), selected(TileArea), absentBlocks(TileArea);
-        TileMask absentChunks(64), protectedChunks(64);
+        TileMask absentChunks(64), protectedChunks(64), populatedChunks(64);
         std::array<int, 64> presentPerChunk{};
         // Chunks without present columns whose columns all keep their data: Java marks them NotPresent and stores
         // the factory terrain under that flag (Dimension scaling does this), without per-block absence.
@@ -1125,6 +1125,7 @@ private:
             if (hasLayer(*cell, Layer::Frost)) { frost.set(i); }
             if (cell->selected) { selected.set(i); }
             if (cell->readOnly) { protectedChunks.set(chunk); }
+            if (cell->populate) { populatedChunks.set(chunk); }
             const std::array<quint8, 9> values{cell->forest[0], cell->resourceLevel, cell->cavernLevel, cell->chasmLevel,
                 cell->caveLevel, cell->annotation, cell->forest[1], cell->forest[2], cell->forest[3]};
             for (int l = 0; l < int(values.size()); ++l) {
@@ -1150,7 +1151,7 @@ private:
 
         Entries bitLayers;
         for (const auto &[name, mask] : {std::pair{"Void", &voids}, {"FloodWithLava", &lava}, {"Frost", &frost},
-             {"SelectionBlock", &selected}, {"ReadOnly", &protectedChunks}, {"NotPresent", &absentChunks},
+             {"SelectionBlock", &selected}, {"ReadOnly", &protectedChunks}, {"Populate", &populatedChunks}, {"NotPresent", &absentChunks},
              {"NotPresentBlock", &absentBlocks}}) {
             if (mask->used) { bitLayers.emplace_back(&layer(QLatin1String(name)), &bitset(*mask)); }
         }
@@ -1528,6 +1529,7 @@ private:
         dimension.fields["wallType"] = wall(world.edges.wall);
         dimension.fields["roofType"] = wall(world.edges.roof);
         dimension.scalars["overlayEnabled"] = world.showOverlays;
+        dimension.scalars["populate"] = world.populate;
         std::vector<const Object *> overlays;
         for (const auto &overlay : world.overlays) {
             auto &entry = clone(type("overlay"));

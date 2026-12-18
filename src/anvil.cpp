@@ -1137,7 +1137,7 @@ QByteArray legacyChunkData(int x, int z, Edition edition, qint64 now, const std:
                            const std::array<int, ChunkColumns> &ground, std::span<SectionBlocks> sections, Tag::List blockEntities,
                            bool covered, std::optional<Biome> undergroundBiome, int undergroundTop, const BlockCatalog &catalog,
                            const ChunkLight &lighting, const std::vector<BiomeSection> &caveBiomes, Tag::List liquidTicks,
-                           const std::vector<int> *rereadSections = nullptr, Tag::List entityList = {}) {
+                           const std::vector<int> *rereadSections = nullptr, Tag::List entityList = {}, bool populate = false) {
     const int top = lastBuildHeight(edition);
     // A fixup rewrites the sections that Java read back into hash maps; sections it added keep their own order.
     const auto reread = [&](int level) {
@@ -1182,7 +1182,7 @@ QByteArray legacyChunkData(int x, int z, Edition edition, qint64 now, const std:
             {"zPos", integer(z)}, {"Blocks", byteArray(std::move(blocks))}, {"SkyLight", byteArray(std::move(skyLight))},
             {"HeightMap", byteArray(std::move(heightBytes))}, {"LastUpdate", longInt(now)}, {"BlockLight", byteArray(std::move(blockLight))},
             {"Data", byteArray(std::move(data))}, {"xPos", integer(x)}, {"TileEntities", tileEntities},
-            {"TerrainPopulated", byte(1)}, {"Entities", entities}})}})));
+            {"TerrainPopulated", byte(!populate)}, {"Entities", entities}})}})));
     }
     Tag::List sectionTags;
     for (int y = 0; y < int(sections.size()); ++y) {
@@ -1236,7 +1236,7 @@ QByteArray legacyChunkData(int x, int z, Edition edition, qint64 now, const std:
         return zip(write(compound({{"Level", ordered({
             {"LightPopulated", byte(1)}, {"zPos", integer(z)}, {"HeightMap", intArray(std::move(heights))},
             {"Sections", list(Type::Compound, std::move(sectionTags))}, {"LastUpdate", longInt(0)}, {"Biomes", byteArray(std::move(biomes2D))},
-            {"InhabitedTime", longInt(0)}, {"xPos", integer(x)}, {"TileEntities", tileEntities}, {"TerrainPopulated", byte(1)}, {"Entities", entities}})}})));
+            {"InhabitedTime", longInt(0)}, {"xPos", integer(x)}, {"TileEntities", tileEntities}, {"TerrainPopulated", byte(!populate)}, {"Entities", entities}})}})));
     }
     QVector<qint32> biomes3D(64 * 16);
     for (int i = 0; i < biomes3D.size(); ++i) {
@@ -1401,6 +1401,9 @@ struct RenderedChunk {
     bool grassFinished = false;
     std::optional<Biome> undergroundBiome;
     int undergroundTop = MinY;
+    // WorldPainter's Populate layer or the dimension's populate flag: Minecraft populates the chunk (TerrainPopulated 0
+    // in McRegion and 1.12, status liquid_carvers from 1.18; Java 1.15 to 1.17 cannot leave chunks unpopulated).
+    bool populate = false;
     // The chunk as last written to its region file, for WorldPainter's fixups, which read chunks back from disk.
     // reread: written by a fixup, so its compounds have the key order of Java's NBT reader.
     bool reread = false;
@@ -4883,7 +4886,7 @@ QByteArray chunkData(RenderedChunk &chunk, int chunkX, int chunkZ, qint64 now, c
         return legacyChunkData(chunkX, chunkZ, settings.edition, now, chunk.columns, chunk.ground, chunk.blocks,
                               std::move(blockEntities), chunk.covered, chunk.undergroundBiome, chunk.undergroundTop, catalog, lighting,
                               chunk.caveBiomes, Tag::List(chunk.fluidTicks),
-                              chunk.reread ? &chunk.diskSections : nullptr, std::move(entities));
+                              chunk.reread ? &chunk.diskSections : nullptr, std::move(entities), chunk.populate);
     }
     const int firstSection = chunk.firstSection;
     const bool referenceFormat = usesWorldPainterCodec(settings);
@@ -4981,7 +4984,7 @@ QByteArray chunkData(RenderedChunk &chunk, int chunkX, int chunkZ, qint64 now, c
     }
     if (referenceFormat) {
         auto root = ordered({
-            {"Status", string("full")}, {"isLightOn", byte(1)}, {"block_entities", list(Type::Compound, std::move(blockEntities))},
+            {"Status", string(chunk.populate ? "liquid_carvers" : "full")}, {"isLightOn", byte(1)}, {"block_entities", list(Type::Compound, std::move(blockEntities))},
             {"zPos", integer(chunkZ)}, {"yPos", integer(firstSection)}, {"LastUpdate", longInt(0)},
             {"InhabitedTime", longInt(0)}, {"xPos", integer(chunkX)}, {"DataVersion", integer(DataVersion118)},
             {"Heightmaps", compound({})}, {"fluid_ticks", list(Type::Compound, chunk.fluidTicks)},
@@ -4992,7 +4995,7 @@ QByteArray chunkData(RenderedChunk &chunk, int chunkX, int chunkZ, qint64 now, c
     }
     return zip(write(compound({
         {"DataVersion", integer(settings.edition == ExportSettings::Edition::Java261 ? DataVersion261 : DataVersion12111)}, {"xPos", integer(chunkX)}, {"zPos", integer(chunkZ)},
-        {"yPos", integer(firstSection)}, {"Status", string(id("full"))}, {"InhabitedTime", longInt(0)},
+        {"yPos", integer(firstSection)}, {"Status", string(id(chunk.populate ? "liquid_carvers" : "full"))}, {"InhabitedTime", longInt(0)},
         {"LastUpdate", longInt(0)}, {"isLightOn", byte(!lighting.sections.empty())}, {"sections", list(Type::Compound, std::move(sections))},
         {"Heightmaps", compound({{"WORLD_SURFACE", longArray(pack(surfaceHeight, 9))},
                                  {"MOTION_BLOCKING", longArray(pack(motionHeight, 9))},
@@ -6037,16 +6040,19 @@ static void exportDimension(const World &world, const World *ceiling, const QMap
     const auto renderTerrain = [&](int x, int z, RenderedChunk *prefilled = nullptr) {
         if (selection && !selection->contains(x * ChunkSize, z * ChunkSize)) { return RenderedChunk{}; }
         auto surface = renderChunk(world, x, z, settings, key, pattern, surfaceContext ? &*surfaceContext : nullptr, false, prefilled);
+        surface.populate = !surface.blocks.empty() && (world.populate || surface.columns[0].populate);
         if (surface.blocks.empty() && extension) {
             const QPoint position(x * ChunkSize, z * ChunkSize);
             const bool inside = worldTile(x, z);
             if (borderTile(x, z) || (finiteBorder && inside && world.bounds.contains(position) &&
                                      world.at(position).hasHiddenHeightSample)) {
                 surface = renderEdge(world, x, z, settings, key, pattern, borderTerrain, false);
+                surface.populate = world.populate;
             } else if (wall && !inside) {
                 for (const QPoint step : {QPoint(-1, 0), QPoint(0, -1), QPoint(1, 0), QPoint(0, 1)}) {
                     if (finiteBorder ? borderTile(x + step.x(), z + step.y()) : worldTile(x + step.x(), z + step.y())) {
                         surface = renderEdge(world, x, z, settings, key, pattern, borderTerrain, true);
+                        surface.populate = world.populate;
                         break;
                     }
                 }
@@ -7479,6 +7485,12 @@ void importJavaChunk(World &world, QPoint position, const Tag &root, DimensionKe
                 cell.biome = Biome(known - std::begin(JavaBiomeIds));
             }
             cell.biomeExplicit = true;
+        }
+    }
+    // JavaMapImporter: an unpopulated McRegion or 1.12 chunk gets the Populate layer.
+    if (!source.populated()) {
+        for (int zz = 0; zz < 16; ++zz) {
+            for (int xx = 0; xx < 16; ++xx) { world.at(position + QPoint(xx, zz)).populate = true; }
         }
     }
     using ReadOnly = MinecraftImportOptions::ReadOnly;

@@ -3123,8 +3123,10 @@ static void writeWorld(const World &world, QIODevice &file) {
     // Version 29 adds Custom Cave/Tunnel layers; from 28 on, cells carry the tree layer intensities.
     // Version 30 adds the dimension's export settings.
     // Version 31 adds the remaining WorldPainter biomes and makes the export settings optional.
+    // It also stores the Populate layer (presence bit 32) and the dimension's populate flag.
     const auto newBiome = [](Biome biome) { return biome >= Biome::LegacyCount; };
-    const bool allBiomes = std::any_of(world.cells.cbegin(), world.cells.cend(), [&](const auto &cell) { return newBiome(cell.biome); }) ||
+    const bool allBiomes = world.populate ||
+        std::any_of(world.cells.cbegin(), world.cells.cend(), [&](const auto &cell) { return newBiome(cell.biome) || cell.populate; }) ||
         (world.surfaceSettings && world.surfaceSettings->undergroundBiome && newBiome(*world.surfaceSettings->undergroundBiome)) ||
         std::any_of(world.customTerrain.cbegin(), world.customTerrain.cend(), [&](const auto &material) {
             return material.biome && newBiome(*material.biome);
@@ -3140,7 +3142,7 @@ static void writeWorld(const World &world, QIODevice &file) {
     cells.setFloatingPointPrecision(QDataStream::SinglePrecision);
     for (const auto &cell : world.cells) {
         const quint8 presence = (cell.present ? 1 : cell.hasHiddenHeightSample ? 2 : 0) |
-            (cell.biomeExplicit ? 4 : 0) | (cell.selected ? 8 : 0) | (cell.readOnly ? 16 : 0);
+            (cell.biomeExplicit ? 4 : 0) | (cell.selected ? 8 : 0) | (cell.readOnly ? 16 : 0) | (cell.populate ? 32 : 0);
         cells << cell.height << cell.water << quint8(cell.terrain) << quint8(cell.biome) << cell.layers
               << presence << cell.rawHeightOverride << quint8(cell.resourceLevel | (cell.cavernLevel << 4))
               << quint8(cell.chasmLevel | (cell.caveLevel << 4));
@@ -3291,7 +3293,7 @@ static void writeWorld(const World &world, QIODevice &file) {
         stream << quint32(tunnels.size());
         require(stream.writeRawData(tunnels.constData(), tunnels.size()) == tunnels.size(), "Could not write the Custom Cave/Tunnel layers.");
     }
-    if (version >= 31) { stream << quint8(world.exportSettings.has_value()); }
+    if (version >= 31) { stream << quint8(world.exportSettings.has_value()) << quint8(world.populate); }
     if (version >= 30 && world.exportSettings) {
         const auto &e = *world.exportSettings;
         stream << quint8(e.water) << quint8(e.lava) << quint8(e.sand) << quint8(e.gravel) << quint8(e.cement)
@@ -3586,7 +3588,10 @@ static World readWorld(QIODevice &file, qint64 length) {
         }
     }
     quint8 hasExportSettings = 1;
-    if (version >= 31) { stream >> hasExportSettings; }
+    quint8 populate = 0;
+    if (version >= 31) { stream >> hasExportSettings >> populate; }
+    world.populate = populate == 1;
+    require(populate <= 1, "Invalid populate flag.");
     if (version >= 30 && hasExportSettings) {
         quint8 water, lava, sand, gravel, cement;
         quint16 flags;
@@ -3640,7 +3645,7 @@ static World readWorld(QIODevice &file, qint64 length) {
         cell.layers &= quint8(~quint8(Layer::Trees));
         require(std::isfinite(cell.height) && cell.height >= MinY && cell.height <= MaxY &&
                 cell.water >= MinY && cell.water <= MaxY && material < terrainLimit(version) &&
-                biome < biomeLimit(version) && present <= (version >= 15 ? 30 : version >= 13 ? 14 : version >= 9 ? 6 : version >= 4 ? 2 : 1) &&
+                biome < biomeLimit(version) && present <= (version >= 31 ? 62 : version >= 15 ? 30 : version >= 13 ? 14 : version >= 9 ? 6 : version >= 4 ? 2 : 1) &&
                 (present & 3) <= 2 &&
                 cell.resourceLevel <= 15 && cell.chasmLevel <= 15 && cell.annotation <= 15,
                 "Project contains an invalid terrain column.");
@@ -3652,6 +3657,7 @@ static World readWorld(QIODevice &file, qint64 length) {
         cell.biomeExplicit = present & 4;
         cell.selected = present & 8;
         cell.readOnly = present & 16;
+        cell.populate = present & 32;
     }
     return world;
 }

@@ -149,6 +149,8 @@ public final class ExportReference {
             case "controlled12", "controlledLegacyLights12" -> DefaultPlugin.JAVA_ANVIL;
             case "controlled15", "controlledLegacyLights15", "controlledTerrains15" -> DefaultPlugin.JAVA_ANVIL_1_15;
             case "controlledBiomes17" -> DefaultPlugin.JAVA_ANVIL_1_17;
+            case "controlledPopulate12" -> DefaultPlugin.JAVA_ANVIL;
+            case "controlledPopulateRegion" -> DefaultPlugin.JAVA_MCREGION;
             case "controlledBiomes12" -> DefaultPlugin.JAVA_ANVIL;
             case "controlledTerrains17", "controlledLevel17", "controlledLevelHardcore17" -> DefaultPlugin.JAVA_ANVIL_1_17;
             case "controlledLevel12", "controlledLevelHardcore12", "controlledLevelLarge12", "controlledLevelAmplified12",
@@ -1060,6 +1062,21 @@ public final class ExportReference {
             final var plantRandom = org.pepsoft.worldpainter.layers.plants.Plants.class.getDeclaredField("RANDOM");
             plantRandom.setAccessible(true);
             ((java.util.Random) plantRandom.get(null)).setSeed(surface.getSeed());
+        }
+        if (args[0].startsWith("controlledPopulate")) {
+            // The Populate layer on a checkerboard of chunks; the McRegion variant sets the dimension's populate flag.
+            surface.setLayerSettings(Resources.INSTANCE, null);
+            world.setCreateGoodiesChest(false);
+            for (int z = 0; z < 128; z++) {
+                for (int x = 0; x < 128; x++) {
+                    tile.setTerrain(x, z, Terrain.GRASS);
+                    tile.setHeight(x, z, 60);
+                }
+            }
+            for (int chunk = 0; chunk < 64; chunk++) {
+                if ((chunk + chunk / 8) % 3 == 0) { tile.setBitLayerValue(org.pepsoft.worldpainter.layers.Populate.INSTANCE, (chunk % 8) * 16, (chunk / 8) * 16, true); }
+            }
+            if (args[0].equals("controlledPopulateRegion")) { surface.setPopulate(true); }
         }
         if (args[0].startsWith("controlledBiomes")) {
             // Every biome the platform's biome scheme knows, painted in 6x6 squares so 3D quarts mix at the square edges.

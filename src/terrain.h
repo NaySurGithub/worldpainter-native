@@ -117,6 +117,8 @@ struct Cell {
     bool biomeExplicit = false;
     bool selected = false;
     bool readOnly = false;
+    // WorldPainter's Populate layer (a bit per chunk): let Minecraft populate the chunk.
+    bool populate = false;
     static constexpr qint32 NoRawOverride = std::numeric_limits<qint32>::max();
     qint32 rawHeightOverride = NoRawOverride;
     quint8 annotation = 0;
@@ -678,6 +680,8 @@ struct World {
     quint8 nibbleIntensity(const QString &id, QPoint point) const;
     void setNibbleIntensity(const QString &id, QPoint point, quint8 value);
     void setObjectIntensity(CustomObjectLayer &layer, QPoint point, quint8 value) const;
+    // Dimension.isPopulate: every chunk of the dimension, including border chunks, is left for Minecraft to populate.
+    bool populate = false;
 };
 
 struct DimensionKey {

@@ -539,7 +539,7 @@ int javaTreeLayerIndex(const QString &simpleName) {
 
 struct Masks {
     QByteArrayView lava, frost, empty, absent, biomes, resources, caverns, chasms, caves;
-    QByteArrayView selectedBlocks, selectedChunks, readOnly, absentBlocks, annotations;
+    QByteArrayView selectedBlocks, selectedChunks, readOnly, populate, absentBlocks, annotations;
     // The tree layers in TreeLayers order: DeciduousForest, PineForest, SwampLand and Jungle.
     std::array<QByteArrayView, 4> forests;
     QMap<QString, std::pair<const Object *, QByteArrayView>> groundCover;
@@ -567,6 +567,7 @@ Masks layers(const Object &tile, bool &converted) {
             else if (layer == "SelectionBlock") { masks.selectedBlocks = array(*value, "bits"); }
             else if (layer == "SelectionChunk") { masks.selectedChunks = array(*value, "bits"); }
             else if (layer == "ReadOnly") { masks.readOnly = array(*value, "bits"); }
+            else if (layer == "Populate") { masks.populate = array(*value, "bits"); }
             else if (layer == "Biome") { masks.biomes = value->data; }
             else if (layer == "Resources") { masks.resources = value->data; }
             else if (layer == "Caverns") { masks.caverns = value->data; }
@@ -952,6 +953,7 @@ static LegacyImport decode(const Surface &surface) {
     world.edges.wall = boundary("wallType");
     world.edges.roof = boundary("roofType");
     world.showOverlays = surface.dimension->number("overlayEnabled", 1);
+    world.populate = surface.dimension->number("populate");
     if (const auto *overlays = surface.dimension->get("overlays")) {
         for (const auto *entry : overlays->children) {
             if (!entry || !entry->is("org.pepsoft.worldpainter.Overlay")) { continue; }
@@ -1086,6 +1088,7 @@ static LegacyImport decode(const Surface &surface) {
             cell.present = !bit(masks.absent, chunk) && !bit(masks.absentBlocks, i);
             cell.selected = bit(masks.selectedBlocks, i) || bit(masks.selectedChunks, chunk);
             cell.readOnly = bit(masks.readOnly, chunk);
+            cell.populate = bit(masks.populate, chunk);
             cell.hasHiddenHeightSample = !cell.present;
             cell.annotation = nibble(masks.annotations, i);
             // Floor dimensions keep the data of the columns outside their cave or island: Java's exporters for their
@@ -1594,7 +1597,7 @@ void writeLegacyCopy(QByteArrayView source, const Project &project, const QStrin
                 world.heightMapBase == initial.heightMapBase &&
                 world.ceilingHeight == initial.ceilingHeight && world.flatFactoryHeight == initial.flatFactoryHeight &&
                 world.frostSettings == initial.frostSettings && world.overlays == initial.overlays &&
-                world.showOverlays == initial.showOverlays && world.edges == initial.edges,
+                world.showOverlays == initial.showOverlays && world.edges == initial.edges && world.populate == initial.populate,
                 "Changed generator settings, borders, reference images or name cannot be written to this Java dimension yet.");
         for (auto layer = world.undergroundPockets.cbegin(); layer != world.undergroundPockets.cend(); ++layer) {
             auto settings = layer.value();
@@ -1814,6 +1817,9 @@ void writeLegacyCopy(QByteArrayView source, const Project &project, const QStrin
                 }
                 if (edited.present && old.readOnly != edited.readOnly) {
                     patchBit("ReadOnly", masks.readOnly, chunk, edited.readOnly, true);
+                }
+                if (edited.present && old.populate != edited.populate) {
+                    patchBit("Populate", masks.populate, chunk, edited.populate, true);
                 }
                 if (edited.present && old.selected != edited.selected) {
                     if (!bit(masks.selectedChunks, chunk)) {

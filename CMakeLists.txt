@@ -224,6 +224,18 @@ if(BUILD_TESTING)
     add_test(NAME biomes_export_1_12 COMMAND worldpainter_checks --export-region
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/biomes-112.world" 112 "${CMAKE_CURRENT_BINARY_DIR}/biomes-112"
         b0a6935303eb3a2eabc7cfc02225b42c65fb4af6dcad685937945102abf4294a)
+    add_test(NAME populate_export_1_21_11 COMMAND worldpainter_checks --export-region
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/populate-12111.world" 12111 "${CMAKE_CURRENT_BINARY_DIR}/populate-12111"
+        187fa78a64834123cae1e62c2e13275fd970735e9a756844cdebe31026a655e0)
+    add_test(NAME populate_export_1_12 COMMAND worldpainter_checks --export-region
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/populate-112.world" 112 "${CMAKE_CURRENT_BINARY_DIR}/populate-112"
+        6f538b5515221621070c4ebd5643c432be07d31b7e13472cbb7416e5ee9d0bb1)
+    add_test(NAME populate_export_mcregion COMMAND worldpainter_checks --export-region
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/populate-region.world" region "${CMAKE_CURRENT_BINARY_DIR}/populate-region"
+        d33b85d4a3e31dd22448faff3a9cf7999626420c59ce56e7e2c3021eb9101b11)
+    add_test(NAME populate_round_trips COMMAND worldpainter_checks --populate-round-trips
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/populate-112.world" "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/populate-region.world"
+        "${CMAKE_CURRENT_BINARY_DIR}/populate-round-trips")
     add_test(NAME biomes_saves COMMAND worldpainter_checks --biome-saves
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/biomes-12111.world" "${CMAKE_CURRENT_BINARY_DIR}/biomes-saves")
     add_test(NAME trees_export_1_21_11 COMMAND worldpainter_checks --export-region

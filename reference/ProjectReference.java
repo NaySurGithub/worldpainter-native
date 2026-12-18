@@ -584,7 +584,7 @@ public final class ProjectReference {
                 DeciduousForest.INSTANCE, FloodWithLava.INSTANCE, Frost.INSTANCE, NotPresent.INSTANCE, NotPresentBlock.INSTANCE,
                 ReadOnly.INSTANCE, Resources.INSTANCE, SelectionBlock.INSTANCE, Void.INSTANCE,
                 org.pepsoft.worldpainter.layers.PineForest.INSTANCE, org.pepsoft.worldpainter.layers.SwampLand.INSTANCE,
-                org.pepsoft.worldpainter.layers.Jungle.INSTANCE});
+                org.pepsoft.worldpainter.layers.Jungle.INSTANCE, org.pepsoft.worldpainter.layers.Populate.INSTANCE});
         types.put("cavernsSettings", new CavernsSettings());
         types.put("chasmsSettings", new ChasmsSettings());
         types.put("cavesSettings", new CavesSettings());

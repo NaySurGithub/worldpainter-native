@@ -1110,6 +1110,44 @@ int main(int argc, char **argv) {
             if (arguments.size() == 6) { require(digest == arguments[5].toLatin1(), "The imported tiles differ from the checked import"); }
             return 0;
         }
+        if (arguments.size() == 5 && arguments[1] == "--populate-round-trips") {
+            // The Populate layer and the dimension's populate flag survive workspaces and new Java projects, and an export
+            // imports back with the same unpopulated chunks (JavaMapImporter); Java's importer agrees column by column.
+            using namespace wp;
+            QDir().mkpath(arguments[4]);
+            for (const auto &[fixture, edition, name] : {std::tuple{arguments[2], ExportSettings::Edition::Java112, QStringLiteral("112")},
+                                                          std::tuple{arguments[3], ExportSettings::Edition::McRegion, QStringLiteral("region")}}) {
+                const auto imported = readLegacyWorld(fixture);
+                const auto &world = imported.world;
+                const int painted = int(std::count_if(world.cells.cbegin(), world.cells.cend(), [](const Cell &cell) { return cell.populate; }));
+                require(painted > 0 || world.populate, "The fixture uses the Populate layer");
+                const auto workspace = QDir(arguments[4]).filePath(name + ".wpnative");
+                writeWorkspace(imported.project(), workspace);
+                const auto reread = readWorkspace(workspace).dimensions.constFind(Overworld).value();
+                require(reread.cells == world.cells && reread.populate == world.populate, "The workspace keeps the Populate layer");
+                const auto created = QDir(arguments[4]).filePath(name + "-new.world");
+                writeJavaProject(imported.project(), created, 1700000000000LL);
+                const auto java = readLegacyWorld(created).world;
+                require(java.populate == world.populate, "A new Java project keeps the populate flag");
+                for (qsizetype i = 0; i < java.cells.size(); ++i) {
+                    require(java.cells[i].populate == world.cells[i].populate, "A new Java project keeps the Populate layer");
+                }
+                const auto save = QDir(arguments[4]).filePath(name + "-save");
+                QDir(save).removeRecursively();
+                exportAnvil(imported.project(), save, {.mode = ExportSettings::Mode::Survival, .allowCommands = false, .edition = edition,
+                    .layout = ExportSettings::Layout::WorldPainter, .subsurface = ExportSettings::Subsurface::Project,
+                    .scheduleFluids = true, .clockMillis = 1700000000000LL});
+                const auto back = importMinecraftMap(save, {.readOnly = MinecraftImportOptions::ReadOnly::None, .nether = false, .end = false});
+                const auto &again = back.project.dimensions.value(Overworld);
+                for (int z = 0; z < 128; z += 16) {
+                    for (int x = 0; x < 128; x += 16) {
+                        const bool expected = world.populate || world.at({x, z}).populate;
+                        require(again.at({x, z}).populate == expected, "The import marks exactly the unpopulated chunks");
+                    }
+                }
+            }
+            return 0;
+        }
         if (arguments.size() == 4 && arguments[1] == "--biome-saves") {
             // Every WorldPainter biome survives native workspaces (format 31) and edited Java copies, and paints like any other.
             using namespace wp;
@@ -1147,7 +1185,7 @@ int main(int argc, char **argv) {
             if (leaves) { code.chop(1); }
             const bool lit = code.endsWith('L');
             if (lit) { code.chop(1); }
-            const auto edition = code == "112" ? ExportSettings::Edition::Java112 : code == "115" ? ExportSettings::Edition::Java115
+            const auto edition = code == "region" ? ExportSettings::Edition::McRegion : code == "112" ? ExportSettings::Edition::Java112 : code == "115" ? ExportSettings::Edition::Java115
                                : code == "117" ? ExportSettings::Edition::Java117 : ExportSettings::Edition::Java12111;
             const ExportSettings options{.mode = ExportSettings::Mode::Survival, .allowCommands = false, .edition = edition,
                 .layout = ExportSettings::Layout::WorldPainter, .subsurface = ExportSettings::Subsurface::Project,
@@ -1155,7 +1193,7 @@ int main(int argc, char **argv) {
                 .plantSeed = imported.world.seed};
             QDir(arguments[4]).removeRecursively();
             exportAnvil(imported.project(), arguments[4], options);
-            QFile region(QDir(arguments[4]).filePath("region/r.0.0.mca"));
+            QFile region(QDir(arguments[4]).filePath(code == "region" ? "region/r.0.0.mcr" : "region/r.0.0.mca"));
             require(region.open(QIODevice::ReadOnly), "The export wrote its region");
             const auto bytes = region.readAll();
             const auto digest = QCryptographicHash::hash(bytes, QCryptographicHash::Sha256).toHex();
