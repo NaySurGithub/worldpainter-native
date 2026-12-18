@@ -1,3 +1,4 @@
+#include "biome_studio_dialog.h"
 #include <QHBoxLayout>
 #include <QGroupBox>
 #include "editor.h"
@@ -529,8 +530,13 @@ QWidget *Editor::buildInspector() {
     trees->setObjectName("TreeLayersButton");
     connect(trees, &QPushButton::clicked, this, &Editor::manageTreeLayers);
     layerLayout->addWidget(trees);
+    auto *studio = new QPushButton("Biome Studio…", layerPanel);
+    studio->setObjectName("BiomeStudioButton");
+    studio->setToolTip("Make your own biome from blocks, plants, trees and builds");
+    connect(studio, &QPushButton::clicked, this, &Editor::openBiomeStudio);
     auto *combined = new QPushButton("Combined Layers…", layerPanel);
     connect(combined, &QPushButton::clicked, this, &Editor::manageCombinedLayers);
+    layerLayout->addWidget(studio);
     layerLayout->addWidget(combined);
     paintPages_->addWidget(layerPanel);
     auto *fluid = new QComboBox;
@@ -680,6 +686,7 @@ void Editor::buildMenus() {
     edit->addAction("Custom Objects…", this, &Editor::manageObjectLayers)->setObjectName("CustomObjectsAction");
     edit->addAction("Underground Pockets…", this, &Editor::manageUndergroundPockets)->setObjectName("UndergroundPocketsAction");
     edit->addAction("Combined Layers…", this, &Editor::manageCombinedLayers)->setObjectName("CombinedLayersAction");
+    edit->addAction("Biome Studio…", this, &Editor::openBiomeStudio)->setObjectName("BiomeStudioAction");
     edit->addAction("Tree layers…", this, &Editor::manageTreeLayers)->setObjectName("TreeLayersAction");
     edit->addAction("Dimension export settings…", this, &Editor::editDimensionExportSettings)->setObjectName("DimensionExportSettingsAction");
     edit->addAction("Custom annotations…", this, &Editor::manageAnnotationLayers)->setObjectName("CustomAnnotationsAction");
@@ -1569,6 +1576,13 @@ void Editor::manageTreeLayers() {
     }
     try { document_.setTreeLayerSettings(tree, settings); }
     catch (const std::exception &error) { showError(QString::fromUtf8(error.what())); }
+}
+
+void Editor::openBiomeStudio() {
+    if (busy_) { return; }
+    BiomeStudioDialog studio(document_, this);
+    studio.exec();
+    updateDocumentLabels();
 }
 
 void Editor::manageCombinedLayers() {

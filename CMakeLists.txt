@@ -29,7 +29,7 @@ add_executable(wp_bench bench/wp_bench.cpp)
 target_link_libraries(wp_bench PRIVATE worldpainter_core)
 
 add_library(worldpainter_desktop STATIC src/editor.cpp src/canvas.cpp src/mcp_window.cpp src/relief_view.cpp src/theme.cpp
-    src/custom_terrain_dialog.cpp src/custom_objects_dialog.cpp src/tunnel_dialog.cpp)
+    src/custom_terrain_dialog.cpp src/biome_studio_dialog.cpp src/custom_objects_dialog.cpp src/tunnel_dialog.cpp)
 target_link_libraries(worldpainter_desktop PUBLIC worldpainter_core worldpainter_mcp Qt6::Widgets Qt6::Concurrent)
 
 qt_add_executable(WorldPainterNative MACOSX_BUNDLE WIN32 src/main.cpp src/mcp_server.cpp)
@@ -54,6 +54,7 @@ if(BUILD_TESTING)
     find_package(Qt6 6.5 REQUIRED COMPONENTS Test)
     add_executable(desktop_checks tests/desktop_checks.cpp)
     target_link_libraries(desktop_checks PRIVATE worldpainter_desktop Qt6::Test)
+    target_compile_definitions(desktop_checks PRIVATE WP_FIXTURES_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures")
     add_test(NAME desktop_workflows COMMAND desktop_checks)
     set_tests_properties(desktop_workflows PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
     add_executable(mcp_checks tests/mcp_checks.cpp)

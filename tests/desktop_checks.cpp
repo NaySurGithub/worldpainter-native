@@ -1,4 +1,8 @@
 #include "editor.h"
+#include "biome_studio_dialog.h"
+#include <QListWidget>
+#include <QLabel>
+#include <QSlider>
 #include "mcp_window.h"
 #include "relief_view.h"
 #include "theme.h"
@@ -44,6 +48,7 @@ private slots:
     void placeText();
     void paintConnectedFill();
     void editCavePatches();
+    void biomeStudio();
 };
 
 void DesktopChecks::paintUndoAndOpenMcp() {
@@ -648,3 +653,48 @@ int main(int argc, char **argv) {
 }
 
 #include "desktop_checks.moc"
+
+void DesktopChecks::biomeStudio() {
+    using namespace wp;
+    Editor editor;
+    editor.resize(1400, 900);
+    editor.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&editor));
+    auto *action = editor.findChild<QAction *>("BiomeStudioAction");
+    auto *document = editor.findChild<Document *>();
+    QVERIFY(action && document);
+    QTimer watchdog;
+    watchdog.setSingleShot(true);
+    connect(&watchdog, &QTimer::timeout, &editor, [] {
+        while (auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget())) { dialog->reject(); }
+    });
+    watchdog.start(8000);
+    QString savedId;
+    QTimer::singleShot(0, &editor, [&] {
+        auto *studio = editor.findChild<BiomeStudioDialog *>("BiomeStudio");
+        QVERIFY(studio);
+        QVERIFY(studio->findChild<QLabel *>("StudioEmpty")->isVisible());
+        auto *presets = studio->findChild<QListWidget *>("StudioPresets");
+        QVERIFY(presets->count() >= 8);
+        emit presets->itemClicked(presets->item(0));
+        studio->findChild<QLineEdit *>("StudioName")->setText("My forest");
+        studio->findChild<QSlider *>("StudioTrees1")->setValue(30);
+        QVERIFY(studio->addObjectFiles({QStringLiteral(WP_FIXTURES_DIR "/objects/cedar.bo2")}));
+        QVERIFY(studio->save());
+        savedId = studio->currentId();
+        QTest::qWait(250);
+        const auto shot = qEnvironmentVariable("WP_STUDIO_SCREENSHOT");
+        if (!shot.isEmpty()) { studio->grab().save(shot); }
+        studio->reject();
+    });
+    action->trigger();
+    const auto biome = readStudioBiome(document->world(), savedId);
+    QVERIFY(biome.has_value());
+    QCOMPARE(biome->name, QStringLiteral("My forest"));
+    QCOMPARE(biome->trees[1], 30);
+    QCOMPARE(biome->objects.size(), 1);
+    QVERIFY(biome->plantDensity > 0 && !biome->ground.rows.isEmpty());
+    // Saving is one undoable edit.
+    document->history().undo();
+    QVERIFY(!readStudioBiome(document->world(), savedId).has_value());
+}

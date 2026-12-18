@@ -80,6 +80,7 @@ private:
     void manageObjectLayers();
     void manageUndergroundPockets();
     void manageCombinedLayers();
+    void openBiomeStudio();
     void manageTreeLayers();
     void editDimensionExportSettings();
     void manageAnnotationLayers();

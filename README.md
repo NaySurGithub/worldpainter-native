@@ -36,7 +36,24 @@ Run the tests with `ctest --test-dir build --output-on-failure`.
 | 🖼️ **Reference images** | Trace over imported images |
 | 🌍 **Export** | Overworld, Nether and End, in nine Minecraft formats from McRegion to 1.21 |
 | 📥 **Import** | Existing Minecraft saves and height maps |
-| 🔀 **Merge** | Your edits into an existing 1.18+ save, with every option of WorldPainter's Merge dialog |
+| 🔀 **Merge** | Your edits into an existing save, from Beta to 1.21, with every option of WorldPainter's Merge dialog |
+| 🧪 **Biome Studio** | Make your own biomes in one window: ground blocks, cover, plants, trees and your builds, with a live preview |
+
+## Biome Studio
+
+**Edit → Biome Studio…** (or the **Biome Studio…** button in the layer panel) puts everything a custom biome needs in one window.
+
+![The Biome Studio](docs/images/biome-studio.png)
+
+- **Start from a preset** (forest, pine taiga, desert, beach, snowy mountain, swamp, jungle, mesa, mushroom island, flower meadow), or from scratch.
+- **Ground and cover:** pick blocks from a searchable list with their map colours and give each a share.
+- **Plants and trees:** choose plants with their shares and how dense they grow, and how dense each of WorldPainter's forests is.
+- **Your builds:** drop `.schematic`, `.schem`, `.nbt`, `.bo2` or `.bo3` files into the window. Drag the 3D preview to turn a build, and set its chance, placement (land, under water, on the water), random turning and mirroring.
+- **Live preview:** a patch of the biome redraws as you change it.
+- **Paint it right away:** a saved biome appears in the Layer brush like any layer. Saving is one undoable step.
+- **Share it:** export a biome as a `.layer` file and import it in another project. Java WorldPainter imports the same file.
+
+A biome is saved as a standard WorldPainter Combined Layer made of a custom terrain, a Ground Cover, a Plants layer, the forest layers and a Custom Objects layer, so Java WorldPainter opens, edits and exports it. AI hosts can do all of this over MCP with `studio_presets`, `studio_list`, `studio_save` (a JSON description) and `studio_remove`.
 
 ## Use it with AI (MCP)
 

@@ -423,6 +423,20 @@ java -Djava.awt.headless=true -Duser.home="$ref" -cp '/path/to/worldpainter/lib/
 
 `.wpnative` projects carry a format version. Two development branches each wrote their own format 30 and format 32, so the reader tells the layouts apart. Format 30 holds either tile factory transforms (scale, rotate and shift) or the dimension's export settings; format 32 holds either transforms followed by the format 31 block, or the format 31 block followed by custom biomes. The reader peeks at the eight bytes after the Custom Cave/Tunnel block: a transform count from 1 to 4096 followed by a finite scale of at least 1e-6 means transforms. The other layouts start with export float modes (at most 2), or with two flag bytes and a custom biome count followed by biome ids below 256; read as a scale, those are far below 1e-6. Early transform-only format 30 files also stored cells without tree intensities (17 bytes) or without annotations (16 bytes); the reader takes the cell size from the payload header. Format 31 adds the remaining biomes, the Populate layer, the dimension's populate flag and optional export settings. The writer picks the lowest version that holds the data: 30 for transforms alone, 31 for the format 31 block, 32 (the custom biomes layout) for custom biomes without transforms, and 33 for transforms followed by the custom biomes layout. `native_format_versions` writes and reads formats 30 to 33 and loads every older layout, including the shorter cells.
 
+## Biome Studio
+
+`src/biome_studio.{h,cpp}` holds the model and `src/biome_studio_dialog.{h,cpp}` the window. A studio biome is a Combined Layer with palette `Biome Studio` whose components are `<id>.cover` (Ground Cover), `<id>.plants` (Plants), the tree layers `Deciduous`, `Pine`, `Swamp` and `Jungle` (Combined Layers can now hold the forest layers, as in Java), and `<id>.objects` (Custom Objects). The ground is a custom terrain set as the Combined Layer's terrain. Densities are component weights (percent / 100); the object layer keeps its own density and grid. Combined Layer presets now also carry Custom Objects layers.
+
+The `biome_studio` test saves every preset, checks they read back, edits with a single undo, loads objects from files, paints and applies a biome, writes a Java project and `.layer` presets and reads them back. To check that Java reads the files:
+
+```sh
+build/worldpainter_checks --studio-checks build/studio tests/fixtures/objects
+java -Djava.awt.headless=true -Duser.home="$ref" -cp '/path/to/worldpainter/lib/*' \
+  reference/ProjectReference.java check-studio build/studio/studio.world 10 build/studio/forest.layer build/studio/grove.layer
+```
+
+`mcp_connections` covers the MCP tools and `desktop_workflows` drives the window offscreen; set `WP_STUDIO_SCREENSHOT=<png>` to capture it.
+
 ## Remaining parity work
 
 ### Tile factories
