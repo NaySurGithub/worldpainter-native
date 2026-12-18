@@ -86,6 +86,24 @@ public class MergeReference {
                 }
                 try (var out = new FileOutputStream(args[2])) { new WorldIO(world).save(out); }
             }
+            case "edit-master" -> {
+                // edit-master <in.world> <out.world>: for TerrainReference's Master fixture, raise part of the detail tile
+                // and of the Master tile it falls back to.
+                final Dimension surface = world.getDimension(Dimension.Anchor.NORMAL_DETAIL);
+                for (int x = -2030; x < -2000; x++) {
+                    for (int z = 140; z < 170; z++) {
+                        surface.setHeightAt(x, z, surface.getHeightAt(x, z) + 9);
+                        surface.setTerrainAt(x, z, Terrain.SAND);
+                    }
+                }
+                final Dimension master = world.getDimension(Dimension.Anchor.NORMAL_MASTER);
+                for (int x = -100; x < -60; x++) {
+                    for (int z = 30; z < 60; z++) {
+                        master.setHeightAt(x, z, master.getHeightAt(x, z) + 5);
+                    }
+                }
+                try (var out = new FileOutputStream(args[2])) { new WorldIO(world).save(out); }
+            }
             case "shift" -> {
                 // shift <in.world> <out.world> <east>: moves the whole world east, like the Shift world dialog.
                 world.transform(new org.pepsoft.worldpainter.Translation(Integer.parseInt(args[3]), 0), null);

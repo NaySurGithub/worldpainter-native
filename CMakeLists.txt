@@ -569,6 +569,11 @@ if(BUILD_TESTING)
     # Trap by its legacy block IDs and keeps the unknown id.
     add_test(NAME merge_beta_block_entities COMMAND worldpainter_checks --merge "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/merge-beta-edited.world"
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/merge-existing-beta-block-entities" "${CMAKE_CURRENT_BINARY_DIR}/merge-beta-block-entities" blocks 39dae441bf2c120f4182b65b2a8321e2cec985a2a43e8cbce1875396bec3b810)
+    # TerrainReference.java's Master fixture (a detail tile over a 16x Master tile, 16 regions), edited with
+    # MergeReference.java edit-master and merged into its own export: only the region with detail tiles is merged, the
+    # Master filling it in, and all 16 region files match Java's merge byte for byte.
+    add_test(NAME merge_master COMMAND worldpainter_checks --merge "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/merge-master-edited.world"
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/merge-master.world" "${CMAKE_CURRENT_BINARY_DIR}/merge-master" default 07bb5405ab4b9acba91140b67333d9c0343efa21f45c770c515ccfc9e16ad452)
     add_test(NAME merge_underground COMMAND worldpainter_checks --merge "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/merge-edited.world"
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/merge-existing" "${CMAKE_CURRENT_BINARY_DIR}/merge-underground" underground 46e179233244fe8a7625460cf25627d93843f686c999d329e57b3e1851b767df)
     add_test(NAME factory_resize_maps COMMAND worldpainter_checks --edit-java-tiles

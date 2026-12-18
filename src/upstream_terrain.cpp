@@ -1,3 +1,4 @@
+#include <map>
 // Native implementation of WorldPainter's flat and noise tile factories and default terrain theme.
 #include "upstream_terrain.h"
 #include "height_map.h"
@@ -241,10 +242,19 @@ public:
     Cell sample(QPoint point) const {
         constexpr float scale = 16;
         const float x = point.x() / scale, z = point.y() / scale;
-        const auto *base = cellAt({int(x), int(z)});
-        // Truncating toward zero misses the master tile just west or north of zero, which ScaledDimension covers.
-        if (!base) { base = cellAt({int(std::floor(x)), int(std::floor(z))}); }
-        if (!base) { return Cell{.present = false}; }
+        const QPoint truncated{int(x), int(z)};
+        const auto *base = cellAt(truncated);
+        if (!base) {
+            // ScalingHelper.createScaledTile truncates toward zero, so the columns just west or north of zero read the
+            // Master tile on the other side of zero. When that tile does not exist, the column keeps what the scaled tile
+            // factory made of it (the chunk is still present because its other columns are).
+            const auto *floored = cellAt({int(std::floor(x)), int(std::floor(z))});
+            if (!floored) { return Cell{.present = false}; }
+            if (!world_.bounds.contains(truncated)) {
+                if (const auto factory = factoryCell(point)) { return *factory; }
+            }
+            base = floored;
+        }
         auto cell = *base;
         const auto height = [&](QPoint column) {
             if (const auto *value = cellAt(column)) { return value->height; }
@@ -292,6 +302,30 @@ public:
     }
 
 private:
+    // A column of the flat tile factory, which scales to itself.
+    std::optional<Cell> factoryCell(QPoint point) const {
+        if (!world_.flatFactoryHeight && !(world_.tileFactory && world_.tileFactory->shape == TileFactorySettings::Shape::Flat)) {
+            return std::nullopt;
+        }
+        const QPoint tile(point.x() >> 7, point.y() >> 7);
+        auto found = factoryTiles_.find({tile.x(), tile.y()});
+        if (found == factoryTiles_.end()) {
+            TileFactorySettings settings;
+            if (world_.tileFactory) { settings = *world_.tileFactory; }
+            else {
+                settings.shape = TileFactorySettings::Shape::Flat;
+                settings.baseHeight = int(std::lround(*world_.flatFactoryHeight));
+                settings.waterLevel = world_.seaLevel;
+                settings.beaches = false;
+            }
+            found = factoryTiles_.emplace(std::pair{tile.x(), tile.y()},
+                                          generateUpstreamTerrain(world_.name, QRect(tile, QSize(1, 1)), world_.seed, settings)).first;
+        }
+        return found->second.at(point);
+    }
+
+    mutable std::map<std::pair<int, int>, World> factoryTiles_;
+
     const Cell *cellAt(QPoint point) const {
         if (!world_.bounds.contains(point)) { return nullptr; }
         const auto &cell = world_.at(point);

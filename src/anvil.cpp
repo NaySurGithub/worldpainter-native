@@ -10666,14 +10666,20 @@ MergeResult mergeAnvil(const Project &project, const QString &source, const QStr
                 existingRegions.emplace(match.captured(1).toInt(), match.captured(2).toInt());
             }
         }
-        std::set<std::pair<int, int>> tiles;
-        for (int z = world.bounds.top(); z <= world.bounds.bottom(); ++z) {
-            for (int x = world.bounds.left(); x <= world.bounds.right(); ++x) {
-                const auto &cell = world.at({x, z});
-                if ((cell.present || cell.hasHiddenHeightSample) && !cell.readOnly) { tiles.emplace(floorDiv(x, TileSize), floorDiv(z, TileSize)); }
+        const auto tilesOf = [](const World &from) {
+            std::set<std::pair<int, int>> result;
+            for (int z = from.bounds.top(); z <= from.bounds.bottom(); ++z) {
+                for (int x = from.bounds.left(); x <= from.bounds.right(); ++x) {
+                    const auto &cell = from.at({x, z});
+                    if ((cell.present || cell.hasHiddenHeightSample) && !cell.readOnly) { result.emplace(floorDiv(x, TileSize), floorDiv(z, TileSize)); }
+                }
             }
-        }
-        for (const auto &[tx, tz] : tiles) { newRegions.emplace(floorDiv(tx, 4), floorDiv(tz, 4)); }
+            return result;
+        };
+        // Chunks merge wherever the combined dimension has terrain, but FlatteningDimension does not override getTiles, so
+        // only the detail dimension's own tiles pick the regions to merge: a Master dimension adds no regions.
+        const auto tiles = tilesOf(world);
+        for (const auto &[tx, tz] : flattened ? tilesOf(detailWorld) : tiles) { newRegions.emplace(floorDiv(tx, 4), floorDiv(tz, 4)); }
         std::set<std::pair<int, int>> all = existingRegions;
         all.insert(newRegions.cbegin(), newRegions.cend());
         // JavaWorldMerger's region order: the first two rows column by column, then row by row.

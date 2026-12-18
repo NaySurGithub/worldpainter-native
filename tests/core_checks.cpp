@@ -1118,6 +1118,8 @@ int main(int argc, char **argv) {
                 else if (platform == u"org.pepsoft.anvil.1.17") { exportSettings.edition = Edition::Java117; }
                 exportSettings.includeLighting = exportSettings.calculateLeafDistances = false;
                 exportSettings.plantSeed = base.world.seed;
+                // Like Java's export, the project's own starter chest setting.
+                exportSettings.starterChest = base.options.starterChest;
                 exportAnvil(base.project(), existing, exportSettings);
             } else {
                 copyDirectory(arguments[3], existing);
