@@ -128,6 +128,9 @@ if(BUILD_TESTING)
     set_tests_properties(objects_native_edit PROPERTIES PASS_REGULAR_EXPRESSION fb944f7e4945edf4fe36bd8e5c9038d34319b59dbb31ed5d749d26f2eaaabd48)
     add_test(NAME objects_preset_native_bo3 COMMAND object_checks --native-file-preset
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/objects" "${CMAKE_CURRENT_BINARY_DIR}/objects-native-bo3.layer" shrine.bo3)
+    add_test(NAME objects_preset_native_files COMMAND object_checks --native-file-preset
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/objects" "${CMAKE_CURRENT_BINARY_DIR}/objects-native-files.layer"
+        tower.schematic menagerie.schematic porch.schem camp.nbt ruin.nbt cache.bo3 shrine.bo3 candelabra.bo2)
     add_test(NAME objects_preset_native COMMAND object_checks --native-preset
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/objects" "${CMAKE_CURRENT_BINARY_DIR}/objects-native.layer")
     add_test(NAME objects_preset_forest COMMAND object_checks --preset
@@ -242,6 +245,18 @@ if(BUILD_TESTING)
     add_test(NAME import_nether_end_1_12 COMMAND worldpainter_checks --import-map
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/nether-end-save-112" NONE+dims "${CMAKE_CURRENT_BINARY_DIR}/nether-end-import.world"
         cdb75ad451b3b288f3f3fa63b2d81abf1b4da98645eca7c8faeb652d6e1a0c56)
+    add_test(NAME custom_biomes_export_1_21_11 COMMAND worldpainter_checks --export-region
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/custom-biomes-12111.world" 12111 "${CMAKE_CURRENT_BINARY_DIR}/custom-biomes-12111"
+        d6d93438b5b3d9a2460eb44bcee597883ab6d22e223738965e5a772800e692bf)
+    add_test(NAME custom_biomes_export_1_12 COMMAND worldpainter_checks --export-region
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/custom-biomes-112.world" 112 "${CMAKE_CURRENT_BINARY_DIR}/custom-biomes-112"
+        e24af0c1f4c8302c98c3f5b3433d02716e44c30542684609b43d6caf05befbe4)
+    add_test(NAME custom_biomes_import_1_21_11 COMMAND worldpainter_checks --import-map
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/custom-biomes-save-12111" NONE "${CMAKE_CURRENT_BINARY_DIR}/custom-biomes-import-12111.world"
+        2e997fef649940d8971a1f3401216828bd566627f8c1f8a8013713302f2c22f4)
+    add_test(NAME custom_biomes_import_1_12 COMMAND worldpainter_checks --import-map
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/custom-biomes-save-112" NONE "${CMAKE_CURRENT_BINARY_DIR}/custom-biomes-import-112.world"
+        befa5709db399957395493aed97565b67c2102cd8afb7df6559d844ded235185)
     add_test(NAME biomes_saves COMMAND worldpainter_checks --biome-saves
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/biomes-12111.world" "${CMAKE_CURRENT_BINARY_DIR}/biomes-saves")
     add_test(NAME trees_export_1_21_11 COMMAND worldpainter_checks --export-region
@@ -443,6 +458,18 @@ if(BUILD_TESTING)
     add_test(NAME plants_preset_anywhere COMMAND worldpainter_checks --plants-preset
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/plants-1.21.11.world" "Reference plants anywhere"
         "${CMAKE_CURRENT_BINARY_DIR}/plants-anywhere.layer" "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/plants-anywhere.layer")
+    add_test(NAME merge_115_default COMMAND worldpainter_checks --merge "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/merge-115-edited.world"
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/merge-existing-115" "${CMAKE_CURRENT_BINARY_DIR}/merge_115_default" default 4693858a8fd6285351eaff37076dcb54334430968e80004b154ec64bcd189f5a)
+    add_test(NAME merge_115_default_lit COMMAND worldpainter_checks --merge "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/merge-115-edited.world"
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/merge-existing-115" "${CMAKE_CURRENT_BINARY_DIR}/merge_115_default_lit" default-lit f3b12a7c061dba3e441dc795465dddf08d3f5d9890272f9b81e4c6bca2e77346)
+    add_test(NAME merge_115_replace COMMAND worldpainter_checks --merge "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/merge-115-edited.world"
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/merge-existing-115" "${CMAKE_CURRENT_BINARY_DIR}/merge_115_replace" replace 8e116f7cb232ffd8e68324b20da5d55d0ddc45d3bfbb8413d85f1470a0304027)
+    add_test(NAME merge_117_default COMMAND worldpainter_checks --merge "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/merge-117-edited.world"
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/merge-existing-117" "${CMAKE_CURRENT_BINARY_DIR}/merge_117_default" default c25ef6b918a5653ee1c37b09a56dffe6d09b74c809dd3fcf5f00d56ef44c3a10)
+    add_test(NAME merge_117_clear COMMAND worldpainter_checks --merge "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/merge-117-edited.world"
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/merge-existing-117" "${CMAKE_CURRENT_BINARY_DIR}/merge_117_clear" clear ac24dbd25f46e0144da3a92bf570634908d1e5e2dd21c4c017108199b2840bf4)
+    add_test(NAME merge_117_clear_lit COMMAND worldpainter_checks --merge "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/merge-117-edited.world"
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/merge-existing-117" "${CMAKE_CURRENT_BINARY_DIR}/merge_117_clear_lit" clear-lit e91099e85c8534027e240e8889796655afbde10bde9a61768aa9fc3e063eaa82)
     add_test(NAME merge_default COMMAND worldpainter_checks --merge "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/merge-edited.world"
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/merge-existing" "${CMAKE_CURRENT_BINARY_DIR}/merge-default" default 4decf610d37ada29a430a81d64cc788df8fa13b2a39e36b6d95e58ac8bbeae8d)
     add_test(NAME merge_replace COMMAND worldpainter_checks --merge "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/merge-edited.world"

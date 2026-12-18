@@ -214,7 +214,7 @@ constexpr int WorldTileSize = 128;
 // Native project versions before 26 knew fewer terrains and biomes and used the next value as "none".
 quint8 terrainLimit(int version) { return version >= 26 ? quint8(Terrain::Count) : version >= 18 ? quint8(Terrain::CustomEnd) : quint8(Terrain::CustomFirst); }
 quint8 noTerrainMarker(int version) { return version >= 26 ? 255 : terrainLimit(version); }
-quint8 biomeLimit(int version) { return version >= 31 ? quint8(Biome::Count) : version >= 26 ? quint8(Biome::LegacyCount) : quint8(Biome::MushroomFields); }
+quint8 biomeLimit(int version) { return version >= 32 ? quint8(BiomeSlots) : version >= 31 ? quint8(Biome::Count) : version >= 26 ? quint8(Biome::LegacyCount) : quint8(Biome::MushroomFields); }
 quint8 noBiomeMarker(int version) { return version >= 26 ? 255 : biomeLimit(version); }
 
 // The intensity of a built-in nibble layer in a column.
@@ -268,6 +268,24 @@ const char *name(Terrain terrain) {
         return result;
     }();
     return custom[int(terrain) - int(Terrain::CustomFirst)].constData();
+}
+const BiomeInfo &biomeInfo(Biome biome) {
+    if (!isCustomBiome(biome)) { return BiomeTable[int(biome) < int(Biome::Count) ? int(biome) : 0]; }
+    static const auto custom = [] {
+        static std::array<QByteArray, CustomBiomeIds.size()> labels;
+        std::array<BiomeInfo, CustomBiomeIds.size()> result{};
+        for (std::size_t i = 0; i < CustomBiomeIds.size(); ++i) {
+            labels[i] = QByteArray("Biome ") + QByteArray::number(CustomBiomeIds[i]);
+            result[i] = {CustomBiomeIds[i], nullptr, labels[i].constData(), customBiomeColour(CustomBiomeIds[i])};
+        }
+        return result;
+    }();
+    return custom[int(biome) - int(Biome::Count)];
+}
+QString World::customBiomeName(Biome biome) const {
+    const int id = javaBiomeId(biome);
+    for (const auto &entry : customBiomes) { if (entry.id == id) { return entry.name; } }
+    return {};
 }
 const char *name(Biome biome) { return biomeInfo(biome).label; }
 const char *name(Layer layer) {
@@ -3186,7 +3204,11 @@ static void writeWorld(const World &world, QIODevice &file) {
     // Version 31 adds the dimension's export settings and the remaining WorldPainter biomes and makes the export settings optional.
     // It also stores the Populate layer (presence bit 32) and the dimension's populate flag.
     const auto newBiome = [](Biome biome) { return biome >= Biome::LegacyCount; };
-    const bool allBiomes = world.populate ||
+    // Version 32 adds custom biomes: the Java ids WorldPainter has no biome for, and the dimension's names for them.
+    const bool customBiomes = !world.customBiomes.isEmpty() ||
+        std::any_of(world.cells.cbegin(), world.cells.cend(), [](const auto &cell) { return isCustomBiome(cell.biome); }) ||
+        (world.surfaceSettings && world.surfaceSettings->undergroundBiome && isCustomBiome(*world.surfaceSettings->undergroundBiome));
+    const bool allBiomes = customBiomes || world.populate ||
         std::any_of(world.cells.cbegin(), world.cells.cend(), [&](const auto &cell) { return newBiome(cell.biome) || cell.populate; }) ||
         (world.surfaceSettings && world.surfaceSettings->undergroundBiome && newBiome(*world.surfaceSettings->undergroundBiome)) ||
         std::any_of(world.customTerrain.cbegin(), world.customTerrain.cend(), [&](const auto &material) {
@@ -3224,11 +3246,13 @@ static void writeWorld(const World &world, QIODevice &file) {
     // Store bounded byte lengths so file input never allocates through QDataStream's container deserializers.
     const quint8 anchors = world.surfaceSettings ?
         quint8(world.surfaceSettings->topLayersFollowTerrain) | (quint8(world.surfaceSettings->subsurfaceLayersFollowTerrain) << 1) : 0;
-    // Format 30 was written by two branches: tile factory transforms, or export settings. readWorld tells them apart.
-    // Version 31 never has transforms; version 32 has transforms followed by the version 31 block.
+    // Format 30 was written by two branches: tile factory transforms, or export settings; format 32 by two as well:
+    // transforms with the format 31 block, or the format 31 block with custom biomes. readWorld tells them apart.
+    // The writer uses 30 for transforms alone, 31 for the format 31 block, 32 (custom biomes layout) for custom biomes
+    // without transforms, and 33 for transforms followed by the format 32 custom biomes layout.
     const bool needs31 = allBiomes || world.exportSettings.has_value();
     const bool transforms = !world.factoryTransforms.isEmpty();
-    const quint16 version = transforms && needs31 ? 32 : transforms ? 30 : needs31 ? 31 : !world.tunnelLayers.isEmpty() ? 29 : forests ? 28 : !world.objectLayers.isEmpty() ? 27 : extended ? 26 : !world.plantLayers.isEmpty() ? 25 : !world.combinedLayers.isEmpty() ? 24 : lushPatches ? 23 : cavePatches ? 22 : annotations ? 21 : !world.undergroundPockets.isEmpty() ? 20 : !world.groundCover.isEmpty() ? 19
+    const quint16 version = transforms && (needs31 || customBiomes) ? 33 : transforms ? 30 : customBiomes ? 32 : needs31 ? 31 : !world.tunnelLayers.isEmpty() ? 29 : forests ? 28 : !world.objectLayers.isEmpty() ? 27 : extended ? 26 : !world.plantLayers.isEmpty() ? 25 : !world.combinedLayers.isEmpty() ? 24 : lushPatches ? 23 : cavePatches ? 22 : annotations ? 21 : !world.undergroundPockets.isEmpty() ? 20 : !world.groundCover.isEmpty() ? 19
         : !world.customTerrain.isEmpty() || anchors ? 18 : world.tileFactory ? 17 : 16;
     stream << version << world.seed << qint16(world.seaLevel) << world.bounds << world.spawn << quint16(title.size());
     require(stream.writeRawData(title.constData(), title.size()) == title.size(), file.errorString());
@@ -3359,7 +3383,7 @@ static void writeWorld(const World &world, QIODevice &file) {
         stream << quint32(tunnels.size());
         require(stream.writeRawData(tunnels.constData(), tunnels.size()) == tunnels.size(), "Could not write the Custom Cave/Tunnel layers.");
     }
-    if (version == 30 || version == 32) {
+    if (version == 30 || version == 33) {
         require(world.factoryTransforms.size() <= 4096, "The tile factory has too many transforms.");
         stream << quint32(world.factoryTransforms.size());
         for (const auto &transform : world.factoryTransforms) {
@@ -3368,6 +3392,10 @@ static void writeWorld(const World &world, QIODevice &file) {
         }
     }
     if (version >= 31) { stream << quint8(world.exportSettings.has_value()) << quint8(world.populate); }
+    if (version >= 32) {
+        stream << quint16(world.customBiomes.size());
+        for (const auto &entry : world.customBiomes) { stream << qint32(entry.id) << entry.name << quint32(entry.colour); }
+    }
     if (version >= 31 && world.exportSettings) {
         const auto &e = *world.exportSettings;
         stream << quint8(e.water) << quint8(e.lava) << quint8(e.sand) << quint8(e.gravel) << quint8(e.cement)
@@ -3387,7 +3415,7 @@ static World readWorld(QIODevice &file, qint64 length) {
     quint16 version, titleSize;
     qint16 sea;
     stream >> version >> world.seed >> sea >> world.bounds >> world.spawn >> titleSize;
-    require(stream.status() == QDataStream::Ok && version >= 1 && version <= 32, "Unsupported Native project format.");
+    require(stream.status() == QDataStream::Ok && version >= 1 && version <= 33, "Unsupported Native project format.");
     validateBounds(world.bounds);
     require(sea >= MinY && sea <= MaxY && titleSize <= 4096 && world.bounds.contains(world.spawn),
             "Invalid project metadata.");
@@ -3664,16 +3692,20 @@ static World readWorld(QIODevice &file, qint64 length) {
     // A format 30 file holds either tile factory transforms (a count from 1 to 4096 followed by a finite, non-zero
     // scale) or, from an earlier export settings build, five float modes and a flag word. The fifth float mode is at
     // most 2, so read as the scale's high byte it gives a magnitude below 1e-30 that no transform can have.
-    bool hasTransforms = version == 32;
+    // Format 32 also has two layouts: transforms then the format 31 block, or the format 31 block then custom biomes. The
+    // second starts with two flag bytes of at most 1 and a custom biome count, followed by biome ids below 256, which
+    // read as a transform count and scale fail the same test.
+    bool hasTransforms = version == 33;
     bool legacySettings = false;
-    if (version == 30) {
+    if (version == 30 || version == 32) {
         const auto head = file.peek(8);
-        require(head.size() == 8, "Incomplete version 30 project data.");
+        require(head.size() == 8, "Incomplete version 30 or 32 project data.");
         const auto count = qFromBigEndian<quint32>(head.constData());
         const auto scale = std::bit_cast<float>(qFromBigEndian<quint32>(head.constData() + 4));
         hasTransforms = count >= 1 && count <= 4096 && std::isfinite(scale) && std::fabs(scale) >= 1e-6f;
-        legacySettings = !hasTransforms;
+        legacySettings = version == 30 && !hasTransforms;
     }
+    const bool customLayout = version == 33 || (version == 32 && !hasTransforms);
     if (hasTransforms) {
         quint32 count;
         stream >> count;
@@ -3697,6 +3729,18 @@ static World readWorld(QIODevice &file, qint64 length) {
     if (version >= 31) { stream >> hasExportSettings >> populate; }
     world.populate = populate == 1;
     require(populate <= 1 && hasExportSettings <= 1, "Invalid populate flag.");
+    if (customLayout) {
+        quint16 count = 0;
+        stream >> count;
+        for (int i = 0; i < count; ++i) {
+            qint32 id = 0;
+            QString name;
+            quint32 colour = 0;
+            stream >> id >> name >> colour;
+            require(stream.status() == QDataStream::Ok && id >= 0 && id < BiomeSlots && name.size() <= 4096, "Invalid custom biome.");
+            world.customBiomes.push_back({id, std::move(name), colour});
+        }
+    }
     if (hasExportSettings) {
         quint8 water, lava, sand, gravel, cement;
         quint16 flags;

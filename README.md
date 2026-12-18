@@ -89,9 +89,9 @@ layer. Caveats:
 
 This is a work in progress. These features are not ported yet:
 
-- Custom Objects layers made in the editor from schematic, schem or nbt files, or from bo3 files with block-entity files or `RandomBlock` lines, save only in `.wpnative`
+- bo3 objects with `RandomBlock` lines save only in `.wpnative` (WorldPainter itself can't save them in a Java project)
 - floor and roof layers of Custom Cave/Tunnel layers other than Plants, Ground Cover and Custom Objects
-- merging into saves older than 1.18
+- merging into Minecraft 1.12 and Beta (McRegion) saves
 - changing the build limits or target platform in Change height
 - Java scripts and plugins
 

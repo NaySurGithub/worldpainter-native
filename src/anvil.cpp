@@ -130,8 +130,8 @@ constexpr const char *blocks[]{"air", "grass_block", "sand", "stone", "dirt", "g
     "granite", "diorite", "andesite", "tuff", "deepslate", "deepslate"};
 static_assert(std::size(blocks) == int(Block::Count));
 const auto biomes = [] {
-    std::array<const char *, std::size_t(Biome::Count)> names{};
-    for (std::size_t i = 0; i < names.size(); ++i) { names[i] = BiomeTable[i].modernId; }
+    std::array<const char *, std::size_t(BiomeSlots)> names{};
+    for (std::size_t i = 0; i < std::size_t(Biome::Count); ++i) { names[i] = BiomeTable[i].modernId; }
     return names;
 }();
 
@@ -165,6 +165,29 @@ int wrap(int value, int unit) {
     return ((value % unit) + unit) % unit;
 }
 QString id(const char *name) { return QStringLiteral("minecraft:") + QString::fromLatin1(name); }
+
+// BiomeUtils.findBiomeName: a WorldPainter biome's modern id, or the name of a custom biome from Dimension.customBiomes.
+// The exporter registers each dimension's custom biomes before writing its chunks.
+std::mutex customBiomeNamesMutex;
+std::array<QString, BiomeSlots> customBiomeNames;
+
+void registerCustomBiomes(const World &world) {
+    const std::lock_guard lock(customBiomeNamesMutex);
+    for (const auto &entry : world.customBiomes) {
+        if (const auto biome = biomeForJavaId(entry.id); biome && isCustomBiome(*biome)) { customBiomeNames[int(*biome)] = entry.name; }
+    }
+}
+
+QString modernBiomeName(Biome biome) {
+    if (!isCustomBiome(biome)) { return id(biomes[int(biome)]); }
+    const std::lock_guard lock(customBiomeNamesMutex);
+    const auto &name = customBiomeNames[int(biome)];
+    if (name.isEmpty()) {
+        throw std::runtime_error(QStringLiteral("Biome %1 is not a valid default or custom biome.").arg(javaBiomeId(biome)).toStdString());
+    }
+    return name;
+}
+
 
 int snowThickness(Block block) {
     if (block == Block::Snow) { return 1; }
@@ -1065,12 +1088,13 @@ void setNibble(QByteArray &values, int index, quint8 value) {
 
 Tag byteArray(QByteArray values) { return Tag{.type = Type::Bytes, .bytes = std::move(values)}; }
 
-int legacyBiome(Biome biome) { return BiomeTable[int(biome)].javaId; }
+int legacyBiome(Biome biome) { return javaBiomeId(biome); }
 
 // Several Java biome ids share one modern name (e.g. the old hills variants); named palettes hold each name once.
 Biome namedBiome(Biome biome) {
     static const auto canonical = [] {
-        std::array<Biome, std::size_t(Biome::Count)> result{};
+        std::array<Biome, std::size_t(BiomeSlots)> result{};
+        for (int i = int(Biome::Count); i < BiomeSlots; ++i) { result[i] = Biome(i); }
         for (int i = 0; i < int(Biome::Count); ++i) {
             int first = i;
             for (int j = 0; j < i; ++j) {
@@ -1114,7 +1138,7 @@ Biome resolvedBiome(const World &world, const Cell &cell, int ground, DimensionK
 }
 
 Biome quartBiome(const std::array<Cell, ChunkColumns> &columns, int firstX, int firstZ) {
-    std::array<int, int(Biome::Count)> counts{};
+    std::array<int, BiomeSlots> counts{};
     for (int x = firstX; x < firstX + 4; ++x) {
         for (int z = firstZ; z < firstZ + 4; ++z) {
             const auto biome = columns[z * ChunkSize + x].biome;
@@ -1122,7 +1146,7 @@ Biome quartBiome(const std::array<Cell, ChunkColumns> &columns, int firstX, int 
         }
     }
     auto best = Biome::Plains;
-    for (int i = 0; i < int(Biome::Count); ++i) {
+    for (int i = 0; i < BiomeSlots; ++i) {
         if (counts[i] > counts[int(best)] || (counts[i] == counts[int(best)] && legacyBiome(Biome(i)) < legacyBiome(best))) { best = Biome(i); }
     }
     return best;
@@ -1254,7 +1278,7 @@ QByteArray legacyChunkData(int x, int z, Edition edition, qint64 now, const std:
             : edition == Edition::Java115 ? columns[(row + 3) * ChunkSize + col + 3].biome : quartBiome(columns, col, row);
         if (!caveBiomes.empty()) {
             const auto cave = caveBiomes[i / 64][i % 64];
-            if (cave != Biome::Count) { biome = cave; }
+            if (cave != Biome::None) { biome = cave; }
         }
         biomes3D[i] = legacyBiome(biome);
     }
@@ -1433,7 +1457,7 @@ struct RenderedChunk {
 void setSectionBiome(RenderedChunk &chunk, int section, int index, Biome biome) {
     if (chunk.caveBiomes.empty()) {
         BiomeSection unpainted;
-        unpainted.fill(Biome::Count);
+        unpainted.fill(Biome::None);
         chunk.caveBiomes.resize(chunk.blocks.size(), unpainted);
     }
     if (chunk.mixedBiomes.size() != chunk.blocks.size()) {
@@ -1449,7 +1473,7 @@ void setSectionBiome(RenderedChunk &chunk, int section, int index, Biome biome) 
             std::fill_n(current.begin(), quartLayers * 16, *chunk.undergroundBiome);
         }
         const auto &caves = chunk.caveBiomes[section];
-        for (int i = 0; i < 64; ++i) { if (caves[i] != Biome::Count) { current[i] = caves[i]; } }
+        for (int i = 0; i < 64; ++i) { if (caves[i] != Biome::None) { current[i] = caves[i]; } }
         const bool uniform = std::all_of(current.cbegin(), current.cend(), [&](Biome value) { return value == current[0]; });
         state = uniform ? 1 : 2;
         chunk.uniformBiomes[section] = current[0];
@@ -5038,7 +5062,7 @@ QByteArray chunkData(RenderedChunk &chunk, int chunkX, int chunkZ, qint64 now, c
         if (!chunk.caveBiomes.empty()) {
             const auto &caves = chunk.caveBiomes[section - firstSection];
             for (std::size_t i = 0; i < caves.size(); ++i) {
-                if (caves[i] != Biome::Count) { sectionBiomes[i] = caves[i]; }
+                if (caves[i] != Biome::None) { sectionBiomes[i] = caves[i]; }
             }
         }
         for (auto &biome : sectionBiomes) { biome = namedBiome(biome); }
@@ -5071,8 +5095,8 @@ QByteArray chunkData(RenderedChunk &chunk, int chunkX, int chunkZ, qint64 now, c
                 [&](Block block) { return catalog.state(block, referenceFormat); });
             const bool mixed = referenceFormat && section - firstSection < int(chunk.mixedBiomes.size()) &&
                                chunk.mixedBiomes[section - firstSection] == 2;
-            auto biomeTag = palette<Biome, int(Biome::Count)>(sectionBiomes, 1, Type::String, referenceFormat,
-                                                             [](Biome biome) { return string(id(biomes[int(biome)])); }, false, mixed);
+            auto biomeTag = palette<Biome, BiomeSlots>(sectionBiomes, 1, Type::String, referenceFormat,
+                                                      [](Biome biome) { return string(modernBiomeName(biome)); }, false, mixed);
             if (referenceFormat) {
                 sections.push_back(ordered({{"block_states", std::move(blocksTag)}, {"biomes", std::move(biomeTag)},
                                             {"Y", byte(section)}}));
@@ -5869,7 +5893,7 @@ bool mergeChunk(Tag &chunk, const World &terrain, QPoint origin, DimensionKey ke
             for (int i = 0; i < 64; ++i) {
                 QString biome;
                 if (const auto next = paintedBiomes.find(i % 16); next != paintedBiomes.end()) {
-                    biome = id(biomes[int(next->second)]);
+                    biome = modernBiomeName(next->second);
                 } else {
                     const int found = unpack(container, int(old.size()), i, 1);
                     biome = found >= 0 ? old[found].text : id(key == Nether ? "nether_wastes" : key == End ? "the_end" : "plains");
@@ -5973,7 +5997,7 @@ static void restoreInvertedCache(RenderCache &cache, RenderCache &flipped, Cache
         for (int section = 0; section < int(view.caveBiomes.size()); ++section) {
             for (int index = 0; index < 64; ++index) {
                 const Biome biome = view.caveBiomes[section][index];
-                if (biome == Biome::Count) { continue; }
+                if (biome == Biome::None) { continue; }
                 const int quart = (view.firstSection + section) * 4 + index / 16;
                 const int height = maxZ - quart * 4;
                 if (height < minHeight || height >= maxHeight) { continue; }
@@ -6061,6 +6085,8 @@ static void exportDimension(const World &world, const World *ceiling, const QMap
                             const QMap<int, const World *> &ceilingCaveFloors, const QDir &output,
                             DimensionKey key, bool separated, qint64 now,
                             const ExportSettings &requested, const std::optional<QRect> &selection, const Progress &progress) {
+    registerCustomBiomes(world);
+    if (ceiling) { registerCustomBiomes(*ceiling); }
     // The dimension's JavaExportSettings narrow the world export settings: a step runs only when both ask for it.
     auto settings = requested;
     settings.dimension = world.exportSettings.value_or(requested.dimension);
@@ -7657,39 +7683,43 @@ void importJavaChunk(World &world, QPoint position, const Tag &root, DimensionKe
             if (height == -std::numeric_limits<float>::max()) { cell.layers |= quint8(Layer::Void); }
             if (source.biomes() == ImportChunk::Biomes::None || mcRegion) { continue; }
             int biome = 255;
-            std::optional<Biome> named;
             const int quartY = javaRound(cell.height) >> 2;
+            const auto recordCustom = [&](int id, const QString &name) {
+                for (const auto &entry : world.customBiomes) { if (entry.id == id) { return; } }
+                world.customBiomes.push_back({id, name, customBiomeColour(id)});
+            };
             if (source.biomes() == ImportChunk::Biomes::Named) {
                 if (const auto name = source.namedBiome(xx, quartY, zz)) {
                     biome = -1;
                     for (int i = 0; i < int(Biome::Count); ++i) {
-                        if (*name == id(biomes[i])) { named = Biome(i); biome = JavaBiomeIds[i]; break; }
+                        if (*name == id(biomes[i])) { biome = JavaBiomeIds[i]; break; }
                     }
-                    if (!named) {
-                        named = chooseBiome(*name);
-                        biome = -2;
+                    if (biome == -1) {
+                        // A biome WorldPainter does not know (newer or modded): JavaMapImporter gives each name a custom id,
+                        // counting up from FIRST_UNALLOCATED_ID and skipping the ids of WorldPainter's biomes.
+                        int next = 51;
+                        for (const auto &entry : world.customBiomes) {
+                            if (entry.name == *name) { biome = entry.id; break; }
+                            next = std::max(next, entry.id + 1);
+                        }
+                        if (biome == -1) {
+                            while (next < 255 && !isCustomBiome(biomeForJavaId(next).value_or(Biome::Plains))) { ++next; }
+                            require(next < 255, "The map has more unknown biomes than WorldPainter has custom biome ids.");
+                            biome = next;
+                            recordCustom(biome, *name);
+                        }
                     }
                 }
             } else {
                 biome = source.numericBiome(xx, quartY, zz);
+                // JavaMapImporter keeps every numbered biome its scheme does not know as a custom biome named after its id.
+                if (const auto known = biomeForJavaId(biome); !known || isCustomBiome(*known)) {
+                    recordCustom(biome, QStringLiteral("Biome %1").arg(biome));
+                }
             }
             if (biome == 255 || biome == importAutoBiome(cell, key)) { continue; }
-            if (biome == -2) {
-                if (warnings && !warnings->contains("unsupported biomes")) { warnings->append("unsupported biomes"); }
-                cell.biome = *named;
-                cell.biomeExplicit = true;
-                continue;
-            }
             if (biome < 0 || biome > 255) { markReadOnly = true; continue; }
-            const auto known = std::find(std::begin(JavaBiomeIds), std::end(JavaBiomeIds), quint8(biome));
-            if (known == std::end(JavaBiomeIds)) {
-                if (warnings && !warnings->contains("unsupported biomes")) { warnings->append("unsupported biomes"); }
-                Tag single;
-                single.ints = {biome};
-                cell.biome = oldBiome(single, {0, 0}, 0, Biome::Plains);
-            } else {
-                cell.biome = Biome(known - std::begin(JavaBiomeIds));
-            }
+            cell.biome = *biomeForJavaId(biome);
             cell.biomeExplicit = true;
         }
     }
@@ -9704,6 +9734,7 @@ MergeResult mergeAnvil(const Project &project, const QString &source, const QStr
             options.mergeBiomesUnderground || options.clearTrees || options.clearResources || options.fillCaves || options.clearVegetation ||
             options.clearManMadeAboveGround || options.clearManMadeBelowGround), "Replacing chunks cannot be combined with other merge options.");
     const QDir origin(source);
+    for (const auto &world : project.dimensions) { registerCustomBiomes(world); }
     const auto metadata = readLevelMetadata(origin);
     const bool hasDataVersion = metadata.data.fields.contains("DataVersion");
     const int dataVersion = hasDataVersion ? int(metadata.data.get("DataVersion").number) : 0;

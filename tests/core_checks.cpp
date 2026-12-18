@@ -804,8 +804,8 @@ static void authorCombinedLayers(const QString &fixture, const QString &authored
     }
 }
 
-// Native project formats 30 to 32: format 30 was written by two branches (tile factory transforms, or export
-// settings), 31 adds every biome, the populate flag and optional export settings, 32 combines 30's transforms with 31.
+// Native project formats 30 to 33: formats 30 and 32 were each written by two branches (see readWorld), 31 adds every
+// biome, the populate flag and optional export settings, 33 combines transforms with the format 32 custom biomes layout.
 static void checkNativeFormatVersions() {
     using namespace wp;
     QTemporaryDir directory;
@@ -873,11 +873,37 @@ static void checkNativeFormatVersions() {
     auto everything = biomes;
     everything.factoryTransforms = transformed.factoryTransforms;
     everything.exportSettings = exported.exportSettings;
-    writeProject(everything, path("v32"));
-    require(version(bytes(path("v32"))) == 32, "Transforms with format 31 data use format 32");
-    read = readProject(path("v32"));
+    writeProject(everything, path("v33"));
+    const auto v33 = bytes(path("v33"));
+    require(version(v33) == 33, "Transforms with format 31 data use format 33");
+    read = readProject(path("v33"));
     require(read.factoryTransforms == everything.factoryTransforms && read.exportSettings == everything.exportSettings &&
-            read.populate && sameCells(read, everything), "Format 32 keeps transforms, export settings, biomes and Populate");
+            read.populate && sameCells(read, everything), "Format 33 keeps transforms, export settings, biomes and Populate");
+
+    // The transforms branch wrote format 32 as format 33 without the custom biome count.
+    auto transformed32 = v33;
+    transformed32.remove(payloadStart(transformed32, everything, 19) - 9, 2);
+    transformed32[8] = 0;
+    transformed32[9] = 32;
+    store(path("v32-transforms"), transformed32);
+    read = readProject(path("v32-transforms"));
+    require(read.factoryTransforms == everything.factoryTransforms && read.exportSettings == everything.exportSettings &&
+            read.populate && read.customBiomes.isEmpty() && sameCells(read, everything), "Format 32 written with transforms still loads");
+
+    // Custom biomes without transforms use the settings branch's format 32; with transforms, format 33.
+    auto custom = exported;
+    custom.customBiomes = {CustomBiomeEntry{.id = 200, .name = "Moon dust", .colour = 0xff806040u}};
+    writeProject(custom, path("v32"));
+    require(version(bytes(path("v32"))) == 32, "Custom biomes alone use format 32");
+    read = readProject(path("v32"));
+    require(read.customBiomes == custom.customBiomes && read.exportSettings == custom.exportSettings && read.factoryTransforms.isEmpty() &&
+            sameCells(read, custom), "Format 32 keeps custom biomes and export settings");
+    custom.factoryTransforms = transformed.factoryTransforms;
+    writeProject(custom, path("v33b"));
+    require(version(bytes(path("v33b"))) == 33, "Custom biomes with transforms use format 33");
+    read = readProject(path("v33b"));
+    require(read.customBiomes == custom.customBiomes && read.factoryTransforms == custom.factoryTransforms &&
+            read.exportSettings == custom.exportSettings && sameCells(read, custom), "Format 33 keeps custom biomes and transforms");
 
     // The export settings branch wrote format 30 with the export settings and no flag bytes before them.
     auto legacy = v31;
@@ -1313,12 +1339,28 @@ int main(int argc, char **argv) {
             const auto imported = importMinecraftMap(arguments[2], {.readOnly = mode, .nether = dims, .end = dims});
             for (const auto &warning : imported.warnings) { std::cout << "warning: " << warning.toStdString() << '\n'; }
             writeJavaProject(imported.project, arguments[4], 1700000000000LL);
+            if (!imported.project.dimensions.value(Overworld).customBiomes.isEmpty()) {
+                // Custom biomes survive a native workspace with their names and painted columns.
+                const auto workspace = arguments[4] + ".wpnative";
+                writeWorkspace(imported.project, workspace);
+                const auto reloaded = readWorkspace(workspace).dimensions.value(Overworld);
+                const auto &original = imported.project.dimensions.value(Overworld);
+                require(reloaded.customBiomes == original.customBiomes, "The workspace keeps the custom biome names");
+                for (qsizetype i = 0; i < original.cells.size(); ++i) {
+                    require(reloaded.cells[i].biome == original.cells[i].biome &&
+                            reloaded.cells[i].biomeExplicit == original.cells[i].biomeExplicit, "The workspace keeps custom biome columns");
+                }
+            }
             QCryptographicHash hash(QCryptographicHash::Sha256);
             for (const auto key : {Overworld, Nether, End}) {
             if (key != Overworld && !dims) { continue; }
             require(imported.project.dimensions.contains(key), "The import has every requested dimension");
             const auto &world = imported.project.dimensions.value(key);
             if (key != Overworld) { hash.addData(QByteArrayView(reinterpret_cast<const char *>(&world.heightMapBase), sizeof world.heightMapBase)); }
+            // Custom biomes (Dimension.customBiomes) join the digest only when the import created some.
+            for (const auto &entry : world.customBiomes) {
+                hash.addData(QByteArray::number(entry.id) + '=' + entry.name.toUtf8() + ';');
+            }
             for (const auto &cell : world.cells) {
                 hash.addData(QByteArrayView(reinterpret_cast<const char *>(&cell.height), sizeof cell.height));
                 const std::array<qint32, 8> fields{cell.water, int(cell.terrain), int(cell.biome), cell.layers, cell.present,

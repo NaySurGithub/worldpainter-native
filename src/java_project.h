@@ -121,6 +121,7 @@ struct JavaExportSettingsEdit {
     const java::Object *dimension;
     const std::optional<DimensionExportSettings> *settings;  // null leaves the export settings unchanged
     std::optional<bool> populate;                             // Dimension.populate, when changed
+    const QVector<CustomBiomeEntry> *customBiomes = nullptr;  // Dimension.customBiomes, when changed
 };
 
 struct JavaCavePatchEdit {

@@ -337,6 +337,21 @@ int main(int argc, char **argv) {
             CustomObjectLayer layer{.name = "Native files", .description = "Made in C++", .color = 0xff663333};
             for (int i = 4; i < arguments.size(); ++i) { layer.objects.append(loadCustomObject(folder.filePath(arguments[i]))); }
             writeJavaObjectLayerPreset(layer, arguments[3]);
+            // A new Java project with the layer painted (<output>.world) reads back with the same objects; Java can load
+            // it too (ProjectReference.java check-objects).
+            {
+                auto world = generate("Native files", QRect(0, 0, 128, 128), 1, 62, Landscape::Flat);
+                auto painted = layer;
+                world.setObjectIntensity(painted, {20, 30}, 15);
+                world.setObjectIntensity(painted, {90, 70}, 8);
+                world.objectLayers.insert("native-files", painted);
+                world.spawn = {64, 64};
+                writeJavaProject(Project{{{Overworld, world}}}, arguments[3] + ".world", 1700000000000LL);
+                const auto reread = readLegacyWorld(arguments[3] + ".world").world;
+                require(reread.objectLayers.size() == 1 && reread.objectLayers.first().objects.size() == layer.objects.size() &&
+                        reread.objectIntensity(reread.objectLayers.first(), {20, 30}) == 15,
+                        "The new Java project keeps the natively loaded objects and their paint");
+            }
             auto [id, preset] = readJavaLayerPreset(arguments[3]);
             const auto *objects = std::get_if<CustomObjectLayer>(&preset);
             require(objects && objects->objects.size() == layer.objects.size(), "The preset reads back as a Custom Objects layer");
