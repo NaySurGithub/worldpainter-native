@@ -531,6 +531,12 @@ if(BUILD_TESTING)
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/merge-wide.world" "${CMAKE_CURRENT_BINARY_DIR}/merge-two-regions" default 982e4d5ba43371588d9fcd92edb028aee14af606175aa31543ef137cadbbcbe0)
     add_test(NAME merge_two_regions_lit COMMAND worldpainter_checks --merge "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/merge-wide-edited.world"
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/merge-wide.world" "${CMAKE_CURRENT_BINARY_DIR}/merge-two-regions-lit" default-lit c561b356fb0e3472b9983e9c0608141d9e0c3e146eb4a76dd949d69ce0a1331d)
+    # The bench map retargeted to Minecraft 1.2 - 1.12 (BuildLimitsReference.java resize ... org.pepsoft.anvil): objects
+    # crossing a region border are fixed up with Java1_2PostProcessor, like WPObjectFixup on that platform.
+    add_test(NAME merge_two_regions_112 COMMAND worldpainter_checks --merge "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/merge-wide-edited-112.world"
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/merge-wide-112.world" "${CMAKE_CURRENT_BINARY_DIR}/merge-two-regions-112" default cd92e51e146845c6d0f10feb4006e1077483f1b0bf4b8692d4b5a456ea3cbc7c)
+    add_test(NAME merge_two_regions_112_lit COMMAND worldpainter_checks --merge "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/merge-wide-edited-112.world"
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/merge-wide-112.world" "${CMAKE_CURRENT_BINARY_DIR}/merge-two-regions-112-lit" default-lit e185591d3b0f3205cd271e81bac3ca594a660a2c6eb6ea90ca8b60aa6c2a23c3)
     add_test(NAME merge_underground COMMAND worldpainter_checks --merge "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/merge-edited.world"
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/merge-existing" "${CMAKE_CURRENT_BINARY_DIR}/merge-underground" underground 46e179233244fe8a7625460cf25627d93843f686c999d329e57b3e1851b767df)
     add_test(NAME factory_resize_maps COMMAND worldpainter_checks --edit-java-tiles

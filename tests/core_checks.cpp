@@ -1109,6 +1109,13 @@ int main(int argc, char **argv) {
                 // The existing save is the export of a project (Java's export, which the native export matches here).
                 const auto base = readLegacyWorld(arguments[3]);
                 ExportSettings exportSettings = settings;
+                // The Minecraft version of the project's platform, like WorldPainter's export.
+                const auto &platform = base.options.platform;
+                using Edition = ExportSettings::Edition;
+                if (platform == u"org.pepsoft.anvil") { exportSettings.edition = Edition::Java112; }
+                else if (platform == u"org.pepsoft.mcregion") { exportSettings.edition = Edition::McRegion; }
+                else if (platform == u"org.pepsoft.anvil.1.13") { exportSettings.edition = Edition::Java115; }
+                else if (platform == u"org.pepsoft.anvil.1.17") { exportSettings.edition = Edition::Java117; }
                 exportSettings.includeLighting = exportSettings.calculateLeafDistances = false;
                 exportSettings.plantSeed = base.world.seed;
                 exportAnvil(base.project(), existing, exportSettings);

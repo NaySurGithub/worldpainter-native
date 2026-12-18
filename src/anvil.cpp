@@ -1085,7 +1085,7 @@ LegacyBlock numericBlock(Block block, bool region, const BlockCatalog &catalog) 
     if (block == Block::Diorite) { return {1, 3}; }
     if (block == Block::Andesite) { return {1, 5}; }
     if (block == Block::Tuff || isDeepslate(block)) { return {1}; }
-    if (region && block == Block::Terracotta) { return {45}; }
+    // (Java writes terracotta as 172 in McRegion too.)
     if (region && block == Block::NetherQuartzOre) { return {87}; }
     return values[int(block)];
 }
@@ -9628,9 +9628,13 @@ void javaPostProcess(MergeRegion &world, MergeMaterials &materials, QRect area, 
 
 // Java1_2PostProcessor with WorldPainter's default Java export settings (sand, gravel and concrete powder left floating,
 // water and lava dropped and flowing, plants removed where they cannot stand). It works on block ids, like Java.
-void javaPostProcess12(MergeRegion &world, MergeMaterials &materials, QRect area, bool persistentLeaves) {
+// Over a region (the whole height) or, for an object fixup (WPObjectFixup runs the platform's post processor over the
+// object's box), between minZ and maxZ.
+template <typename MergeWorld>
+void javaPostProcess12(MergeWorld &world, MergeMaterials &materials, QRect area, bool persistentLeaves,
+                       std::optional<std::pair<int, int>> heights = {}) {
     const int worldMinZ = world.minHeight(), worldMaxZ = world.maxHeight() - 1;
-    const int minZ = worldMinZ, maxZ = worldMaxZ;
+    const int minZ = heights ? heights->first : worldMinZ, maxZ = heights ? heights->second : worldMaxZ;
     auto &catalog = materials.catalog();
     std::unordered_map<int, LegacyBlock> numbers;
     const auto number = [&](Block block) -> LegacyBlock {
@@ -10211,6 +10215,13 @@ public:
         auto *chunk = loadChunk(floorDiv(x, ChunkSize), floorDiv(y, ChunkSize));
         return chunk ? chunk->block(wrap(x, ChunkSize), z, wrap(y, ChunkSize)) : Block::Air;
     }
+    const MergeMaterial &materialAt(int x, int y, int z) { return materials_.describe(blockOf(x, y, z)); }
+    void setBlockOf(int x, int y, int z, Block block) {
+        if (z < minHeight_ || z >= maxHeight_) { return; }
+        if (auto *chunk = editChunk(floorDiv(x, ChunkSize), floorDiv(y, ChunkSize))) {
+            chunk->setBlock(wrap(x, ChunkSize), z, wrap(y, ChunkSize), block);
+        }
+    }
     void setBlock(int x, int y, int z, const TerrainMaterial &material) override {
         if (z < minHeight_ || z >= maxHeight_) { return; }
         if (auto *chunk = editChunk(floorDiv(x, ChunkSize), floorDiv(y, ChunkSize))) {
@@ -10593,10 +10604,15 @@ MergeResult mergeAnvil(const Project &project, const QString &source, const QStr
                         frostColumns(target, world, x1, x2, y1, y2, *world.frostSettings, fixupFrostRandom);
                     }
                     const int minZ = std::max(fixup.z1() - 1, minHeight), maxZ = std::min(fixup.z2() + 1, maxHeight) - 1;
-                    postProcessObjects(target, x1, x2, y1, y2, minZ, maxZ, persistentLeaves);
-                    removeUnsupportedPlants(target, x1, x2, y1, y2, minZ, maxZ, settings.dimension);
-                    if (fixupFluids) {
-                        markFluidUpdates(target, x1, x2, y1, y2, minZ, maxZ, fluidRandom, settings.dimension.flowWater, settings.dimension.flowLava);
+                    if (format == MergeFormat::Anvil112 || format == MergeFormat::McRegion) {
+                        // Minecraft 1.2 to 1.12 and Beta: Java1_2PostProcessor, which schedules no fluid updates.
+                        javaPostProcess12(target, materials, QRect(QPoint(x1, y1), QPoint(x2, y2)), persistentLeaves, std::pair(minZ, maxZ));
+                    } else {
+                        postProcessObjects(target, x1, x2, y1, y2, minZ, maxZ, persistentLeaves);
+                        removeUnsupportedPlants(target, x1, x2, y1, y2, minZ, maxZ, settings.dimension);
+                        if (fixupFluids) {
+                            markFluidUpdates(target, x1, x2, y1, y2, minZ, maxZ, fluidRandom, settings.dimension.flowWater, settings.dimension.flowLava);
+                        }
                     }
                     if (properties) {
                         properties->run(fixup.x1() - 1, fixup.x2() + 1, std::clamp(minZ - 4, minHeight, maxHeight - 1), maxZ + 1,
