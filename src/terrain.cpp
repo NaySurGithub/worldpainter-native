@@ -283,6 +283,7 @@ const char *name(Layer layer) {
         case Layer::Chasms: return "Chasms";
         case Layer::Caves: return "Caves";
         case Layer::ReadOnly: return "Read-only";
+        case Layer::Populate: return "Populate";
         case Layer::Annotations: return "Annotations";
         case Layer::Deciduous: return "Deciduous";
         case Layer::Pine: return "Pine";
@@ -306,6 +307,7 @@ QColor color(Layer layer) {
         case Layer::Chasms: return QColor(143, 126, 218);
         case Layer::Caves: return QColor(116, 144, 209);
         case Layer::ReadOnly: return QColor(217, 171, 100);
+        case Layer::Populate: return QColor(0, 160, 0);
         case Layer::Annotations: return annotationColor(14);
         case Layer::Deciduous: return QColor(45, 99, 66);
         case Layer::Pine: return QColor(28, 74, 58);
@@ -344,6 +346,7 @@ TreeLayerSettings defaultTreeLayerSettings(Layer layer) {
 
 bool hasLayer(const Cell &cell, Layer layer) {
     if (layer == Layer::ReadOnly) { return cell.readOnly; }
+    if (layer == Layer::Populate) { return cell.populate; }
     if (layer == Layer::Annotations) { return cell.annotation != 0; }
     if (const auto intensity = intensityField(layer)) { return intensity(cell) != 0; }
     return cell.layers & static_cast<quint8>(layer);
@@ -1720,6 +1723,14 @@ void Document::setDimensionExportSettings(std::optional<DimensionExportSettings>
     history_.push(new ResizeCommand(*this, std::move(next), "Edit export settings"));
 }
 
+void Document::setDimensionPopulate(bool populate) {
+    endStroke();
+    if (world_.populate == populate) { return; }
+    auto next = world_;
+    next.populate = populate;
+    history_.push(new ResizeCommand(*this, std::move(next), populate ? "Let Minecraft populate" : "Stop Minecraft populating"));
+}
+
 void Document::setAnnotationSettings(AnnotationSettings settings) {
     endStroke();
     require(settings.font.size() <= 4096 && settings.size > 0, "The annotation settings are invalid.");
@@ -1995,7 +2006,7 @@ bool Document::copySelection(QPoint destination, const SelectionCopy &options) {
     static const std::array bitLayers{
         std::pair{Layer::Snow, u"Snow cover"},
         std::pair{Layer::Frost, u"Frost"}, std::pair{Layer::Sand, u"Sand cover"}, std::pair{Layer::Void, u"Void"},
-        std::pair{Layer::ReadOnly, u"Read Only"}
+        std::pair{Layer::ReadOnly, u"Read Only"}, std::pair{Layer::Populate, u"Populate"}
     };
     struct DiscreteLayer {
         quint32 hash;
@@ -2020,16 +2031,16 @@ bool Document::copySelection(QPoint destination, const SelectionCopy &options) {
             const float weighted = selectedPart + destinationPart;
             return int(std::floor(double(weighted) + 0.5));
         };
-        const auto setChunkReadOnly = [&](bool value) {
-            if (!present || next.readOnly == value) { return; }
-            next.readOnly = value;
+        const auto setChunkBit = [&](bool Cell::*bit, bool value) {
+            if (!present || next.*bit == value) { return; }
+            next.*bit = value;
             const auto chunk = QRect(point.x() & ~15, point.y() & ~15, 16, 16).intersected(world_.bounds);
             for (int z = chunk.top(); z <= chunk.bottom(); ++z) {
                 for (int x = chunk.left(); x <= chunk.right(); ++x) {
                     const QPoint neighbor(x, z);
                     if (neighbor == point || !world_.contains(neighbor)) { continue; }
                     auto cell = std::as_const(world_).at(neighbor);
-                    cell.readOnly = value;
+                    cell.*bit = value;
                     changeCell(neighbor, cell, dirty);
                 }
             }
@@ -2053,7 +2064,8 @@ bool Document::copySelection(QPoint destination, const SelectionCopy &options) {
             const bool replace = options.replaceLayers && wins();
             if (replace) {
                 next.layers &= lava;
-                setChunkReadOnly(false);
+                setChunkBit(&Cell::readOnly, false);
+                setChunkBit(&Cell::populate, false);
             }
             const auto intensity = [&](quint8 incoming, quint8 &target) {
                 if (incoming || replace) { target = quint8(interpolate(replace ? 0 : target, incoming)); }
@@ -2085,7 +2097,8 @@ bool Document::copySelection(QPoint destination, const SelectionCopy &options) {
             }
             QVarLengthArray<DiscreteLayer, 8> discrete;
             for (const auto &[layer, id] : bitLayers) {
-                const bool painted = layer == Layer::ReadOnly ? std::as_const(world_).at(location).readOnly : hasLayer(from, layer);
+                const bool painted = layer == Layer::ReadOnly ? std::as_const(world_).at(location).readOnly
+                                   : layer == Layer::Populate ? std::as_const(world_).at(location).populate : hasLayer(from, layer);
                 if (painted) { discrete.append({layerHash(QStringView(id)), layer, {}}); }
             }
             for (auto it = sourceGroundCover.cbegin(); it != sourceGroundCover.cend(); ++it) {
@@ -2111,7 +2124,9 @@ bool Document::copySelection(QPoint destination, const SelectionCopy &options) {
                 if (!layer.cover.isEmpty()) {
                     if (present) { changeGroundCover(layer.cover, point, true, dirty); }
                 } else if (layer.builtin == Layer::ReadOnly) {
-                    setChunkReadOnly(true);
+                    setChunkBit(&Cell::readOnly, true);
+                } else if (layer.builtin == Layer::Populate) {
+                    setChunkBit(&Cell::populate, true);
                 } else {
                     next.layers |= quint8(layer.builtin);
                 }
@@ -2208,16 +2223,17 @@ void Document::paintPixel(QPoint point, Cell &cell, const Brush &paint, bool era
         intensity(cell) = level(intensity(cell));
     } else if (paint.layer == Layer::Annotations) {
         cell.annotation = erase ? 0 : std::clamp<quint8>(paint.annotation, 1, 15);
-    } else if (paint.layer == Layer::ReadOnly) {
-        if (cell.readOnly == !erase) { return; }
-        cell.readOnly = !erase;
+    } else if (paint.layer == Layer::ReadOnly || paint.layer == Layer::Populate) {
+        bool Cell::*bit = paint.layer == Layer::ReadOnly ? &Cell::readOnly : &Cell::populate;
+        if (cell.*bit == !erase) { return; }
+        cell.*bit = !erase;
         const auto chunk = QRect(point.x() & ~15, point.y() & ~15, 16, 16).intersected(world_.bounds);
         for (int z = chunk.top(); z <= chunk.bottom(); ++z) {
             for (int x = chunk.left(); x <= chunk.right(); ++x) {
                 const QPoint neighbor(x, z);
                 if (neighbor == point || !world_.contains(neighbor)) { continue; }
                 auto adjacent = std::as_const(world_).at(neighbor);
-                adjacent.readOnly = !erase;
+                adjacent.*bit = !erase;
                 changeCell(neighbor, adjacent, dirty);
             }
         }
@@ -2547,7 +2563,7 @@ bool Document::discretePaint() const {
     if (brush_.tool == Tool::Paint || brush_.tool == Tool::Biome) { return true; }
     if (brush_.tool != Tool::Layer || !brush_.undergroundPockets.isEmpty() || !brush_.combinedLayer.isEmpty()) { return false; }
     if (!brush_.groundCover.isEmpty()) { return true; }
-    return !intensityField(brush_.layer) && brush_.layer != Layer::ReadOnly;
+    return !intensityField(brush_.layer) && brush_.layer != Layer::ReadOnly && brush_.layer != Layer::Populate;
 }
 
 void Document::paintPoint(QPoint center, float dynamicLevel) {
@@ -2650,7 +2666,7 @@ void Document::applyStamp(QPointF point) {
     if ((pockets && !world_.nibbleLayerPaint(brush_.undergroundPockets)) || (combined && combinedLayer == world_.combinedLayers.end())) { return; }
     const bool builtInLayer = brush_.tool == Tool::Layer && brush_.groundCover.isEmpty() && !pockets && !combined;
     const auto intensity = builtInLayer ? intensityField(brush_.layer) : IntensityField{};
-    const bool chunkLayer = builtInLayer && brush_.layer == Layer::ReadOnly;
+    const bool chunkLayer = builtInLayer && (brush_.layer == Layer::ReadOnly || brush_.layer == Layer::Populate);
     if (timed || intensity || pockets || combined || chunkLayer) { point = point.toPoint(); }
     const int reach = brushReach(brush_);
     const QRect area = QRect(point.toPoint() - QPoint(reach, reach), QSize(reach * 2 + 1, reach * 2 + 1))
@@ -2759,12 +2775,13 @@ void Document::applyStamp(QPointF point) {
                         break;
                     }
                     if (chunkLayer) {
-                        if (pressure_ * weight > 0.75f && current.readOnly == inverted_) {
+                        bool Cell::*bit = brush_.layer == Layer::Populate ? &Cell::populate : &Cell::readOnly;
+                        if (pressure_ * weight > 0.75f && world_.at({x, z}).*bit == inverted_) {
                             const auto chunk = QRect(x & ~15, z & ~15, 16, 16).intersected(world_.bounds);
                             for (int mz = chunk.top(); mz <= chunk.bottom(); ++mz) {
                                 for (int mx = chunk.left(); mx <= chunk.right(); ++mx) {
                                     auto cell = world_.at({mx, mz});
-                                    cell.readOnly = !inverted_;
+                                    cell.*bit = !inverted_;
                                     changeCell({mx, mz}, cell, dirty);
                                 }
                             }

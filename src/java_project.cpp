@@ -2080,6 +2080,8 @@ public:
         }
     }
 
+    void setPopulate(Object &dimension, bool populate) { edit(dimension).scalars["populate"] = populate; }
+
     void setExportSettings(Object &dimension, const std::optional<DimensionExportSettings> &settings) {
         edit(dimension).fields["exportSettings"] = settings ? transplant(&builder_.javaExportSettings(*settings)) : nullptr;
     }
@@ -2468,7 +2470,11 @@ void patchJavaProject(java::Stream &graph, const java::Object &root, std::vector
                       const std::vector<JavaTreeSettingsEdit> &treeSettings, const std::optional<QStringList> &dataPacks,
                       const std::vector<JavaExportSettingsEdit> &exportSettings) {
     ProjectEditor editor(graph);
-    for (const auto &edit : exportSettings) { editor.setExportSettings(*const_cast<java::Object *>(edit.dimension), *edit.settings); }
+    for (const auto &edit : exportSettings) {
+        auto &dimension = *const_cast<java::Object *>(edit.dimension);
+        if (edit.settings) { editor.setExportSettings(dimension, *edit.settings); }
+        if (edit.populate) { editor.setPopulate(dimension, *edit.populate); }
+    }
     if (dataPacks) { editor.setDataPacks(root, *dataPacks); }
     for (const auto &layer : customLayers) { editor.updateCustomLayer(layer); }
     for (const auto &layer : combinedLayers) { editor.updateCombinedLayers(layer); }

@@ -1203,6 +1203,13 @@ public final class ProjectReference {
                 }
                 write(args[1], world, null);
             }
+            case "check-populate" -> {
+                // check-populate <project.world> <x> <z>: Dimension.isPopulate and the Populate layer at one column.
+                final var surface = load(args[1]).getDimension(Dimension.Anchor.NORMAL_DETAIL);
+                final int x = Integer.parseInt(args[2]), z = Integer.parseInt(args[3]);
+                System.out.println("populate=" + surface.isPopulate() + " layer=" +
+                        surface.getBitLayerValueAt(org.pepsoft.worldpainter.layers.Populate.INSTANCE, x, z));
+            }
             case "read" -> {
                 final var world = load(args[1]);
                 final var surface = world.getDimension(Dimension.Anchor.NORMAL_DETAIL);

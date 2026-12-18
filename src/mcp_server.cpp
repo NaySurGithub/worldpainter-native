@@ -28,7 +28,7 @@ constexpr auto Modern = "2026-07-28";
 constexpr auto ProtocolKey = "io.modelcontextprotocol/protocolVersion";
 const QJsonObject ServerInfo{{"name", "worldpainter-native"}, {"version", "0.1.0"}};
 constexpr std::array paintLayers{Layer::Deciduous, Layer::Pine, Layer::Swamp, Layer::Jungle, Layer::Snow, Layer::Frost, Layer::Sand, Layer::Void, Layer::Lava,
-                                 Layer::Resources, Layer::Caverns, Layer::Chasms, Layer::Caves, Layer::ReadOnly, Layer::Annotations};
+                                 Layer::Resources, Layer::Caverns, Layer::Chasms, Layer::Caves, Layer::ReadOnly, Layer::Populate, Layer::Annotations};
 const QStringList editions{"1.21.11", "26.1", "1.20.5", "1.19", "1.18", "1.17", "1.15", "1.12", "mcregion"};
 
 QByteArray fingerprint(const QString &path) {

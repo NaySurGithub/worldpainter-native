@@ -820,7 +820,7 @@ void Editor::updateDocumentLabels() {
         auto &brush = canvas_->brush();
         layers_->clear();
         for (auto layer : {Layer::Deciduous, Layer::Pine, Layer::Swamp, Layer::Jungle, Layer::Snow, Layer::Frost, Layer::Sand, Layer::Void, Layer::Lava, Layer::Resources,
-                           Layer::Caverns, Layer::Chasms, Layer::Caves, Layer::ReadOnly, Layer::Annotations}) {
+                           Layer::Caverns, Layer::Chasms, Layer::Caves, Layer::ReadOnly, Layer::Populate, Layer::Annotations}) {
             layers_->addItem(swatch(color(layer)), QString::fromLatin1(name(layer)), int(layer));
         }
         for (auto it = world.groundCover.cbegin(); it != world.groundCover.cend(); ++it) {
@@ -2606,6 +2606,9 @@ void Editor::editDimensionExportSettings() {
     auto *floating = check("Remove floating leaves", current.removeFloatingLeaves);
     auto *persistent = check("Make all leaves persistent", current.persistentLeaves);
     auto *plants = check("Remove plants on blocks that can't hold them", current.removePlants);
+    auto *populate = check("Let Minecraft populate the whole dimension", document_.world().populate);
+    populate->setObjectName("DimensionPopulate");
+    populate->setToolTip("Minecraft adds its own trees, ores and structures to every chunk. Paint the Populate layer to choose chunks instead.");
     floating->setEnabled(leaves->isChecked());
     connect(leaves, &QCheckBox::toggled, floating, [floating](bool on) { floating->setEnabled(on); if (!on) { floating->setChecked(false); } });
     layout->addRow("Floating sand", sand);
@@ -2613,16 +2616,22 @@ void Editor::editDimensionExportSettings() {
     layout->addRow("Floating concrete powder", cement);
     layout->addRow("Floating water", water);
     layout->addRow("Floating lava", lava);
-    for (auto *box : {flowWater, flowLava, sky, block, leaves, floating, persistent, plants}) { layout->addRow(box); }
+    for (auto *box : {flowWater, flowLava, sky, block, leaves, floating, persistent, plants, populate}) { layout->addRow(box); }
     if (!accept(dialog, layout, "Apply")) { return; }
     const auto mode = [](QComboBox *box) { return FloatMode(box->currentData().toInt()); };
     const DimensionExportSettings chosen{mode(water), mode(lava), mode(sand), mode(gravel), mode(cement), flowWater->isChecked(),
         flowLava->isChecked(), sky->isChecked(), block->isChecked(), leaves->isChecked(), floating->isChecked(), persistent->isChecked(),
         plants->isChecked()};
     try {
+        document_.history().beginMacro("Edit export settings");
         document_.setDimensionExportSettings(chosen == DimensionExportSettings{} && !document_.world().exportSettings
                                                  ? std::nullopt : std::optional(chosen));
-    } catch (const std::exception &error) { showError(QString::fromUtf8(error.what())); }
+        document_.setDimensionPopulate(populate->isChecked());
+        document_.history().endMacro();
+    } catch (const std::exception &error) {
+        document_.history().endMacro();
+        showError(QString::fromUtf8(error.what()));
+    }
 }
 
 void Editor::mergeMinecraft() {
@@ -2974,7 +2983,7 @@ void Editor::manageBrushFilters() {
         names.append(QStringLiteral("Biome · %1").arg(QString::fromLatin1(name(Biome(i)))));
     }
     for (const auto layer : {Layer::Deciduous, Layer::Pine, Layer::Swamp, Layer::Jungle, Layer::Snow, Layer::Frost, Layer::Sand, Layer::Void, Layer::Lava, Layer::Resources,
-                            Layer::Caverns, Layer::Chasms, Layer::Caves, Layer::ReadOnly, Layer::Annotations}) {
+                            Layer::Caverns, Layer::Chasms, Layer::Caves, Layer::ReadOnly, Layer::Populate, Layer::Annotations}) {
         targets.append(layer);
         names.append(QStringLiteral("Layer · %1").arg(QString::fromLatin1(name(layer))));
     }

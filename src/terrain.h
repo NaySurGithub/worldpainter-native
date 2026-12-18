@@ -71,9 +71,10 @@ inline constexpr BiomeInfo BiomeTable[]{
 static_assert(std::size(BiomeTable) == std::size_t(Biome::Count));
 inline const BiomeInfo &biomeInfo(Biome biome) { return BiomeTable[int(biome)]; }
 // Trees is the bit of an old native layer that projects before format 28 stored; it now loads as Deciduous.
-enum class Layer : quint16 {
+enum class Layer : quint32 {
     Trees = 1, Snow = 2, Frost = 4, Sand = 8, Void = 16, Lava = 32, Resources = 64, Caverns = 128, Chasms = 256, Caves = 512,
-    ReadOnly = 1024, Annotations = 2048, Deciduous = 4096, Pine = 8192, Swamp = 16384, Jungle = 32768
+    ReadOnly = 1024, Annotations = 2048, Deciduous = 4096, Pine = 8192, Swamp = 16384, Jungle = 32768,
+    Populate = 65536
 };
 // WorldPainter's built-in tree layers (DeciduousForest, PineForest, SwampLand and Jungle), in export priority order.
 inline constexpr std::array<Layer, 4> TreeLayers{Layer::Deciduous, Layer::Pine, Layer::Swamp, Layer::Jungle};
@@ -815,6 +816,7 @@ public:
     void setTreeLayerSettings(Layer layer, std::optional<TreeLayerSettings> settings);
     // The active dimension's export settings (WorldPainter's Dimension.exportSettings); none means the defaults.
     void setDimensionExportSettings(std::optional<DimensionExportSettings> settings);
+    void setDimensionPopulate(bool populate);
     void importGroundCoverPresets(QMap<QString, GroundCoverSettings> presets);
     void importLayerPresets(QMap<QString, CustomLayerPreset> presets);
     QList<Terrain> importCustomTerrains(QVector<CustomTerrain> definitions, bool duplicateIdentities);

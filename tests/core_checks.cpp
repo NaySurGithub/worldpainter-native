@@ -1145,6 +1145,31 @@ int main(int argc, char **argv) {
                 exportAnvil(imported.project(), save, {.mode = ExportSettings::Mode::Survival, .allowCommands = false, .edition = edition,
                     .layout = ExportSettings::Layout::WorldPainter, .subsurface = ExportSettings::Subsurface::Project,
                     .scheduleFluids = true, .clockMillis = 1700000000000LL});
+                // The Populate brush marks whole chunks with undo, and edited Java copies keep the brush and the dimension flag.
+                Document document;
+                document.replace(imported.project());
+                const QPoint target{70, 70};
+                const bool before = document.world().at(target).populate;
+                document.applyBrush({.tool = Tool::Layer, .shape = BrushShape::Square, .radius = 1, .strength = 100, .layer = Layer::Populate}, target, before);
+                for (int z = 64; z < 80; ++z) {
+                    for (int x = 64; x < 80; ++x) {
+                        require(document.world().at({x, z}).populate == !before, "The Populate brush marks the whole chunk");
+                    }
+                }
+                require(document.world().at({63, 70}).populate == world.at({63, 70}).populate, "The Populate brush stays in its chunk");
+                document.history().undo();
+                require(document.world().cells == world.cells, "Undo restores the Populate layer");
+                document.history().redo();
+                document.setDimensionPopulate(!world.populate);
+                const auto edited = QDir(arguments[4]).filePath(name + "-edited.world");
+                writeLegacyCopy(imported.sourceBytes, document.project(), edited);
+                const auto copy = readLegacyWorld(edited).world;
+                require(copy.populate == !world.populate, "An edited Java copy keeps the changed populate flag");
+                for (qsizetype i = 0; i < copy.cells.size(); ++i) {
+                    require(copy.cells[i].populate == document.world().cells[i].populate, "An edited Java copy keeps the Populate brush");
+                }
+                document.history().undo();
+                require(document.world().populate == world.populate, "Undo restores the populate flag");
                 const auto back = importMinecraftMap(save, {.readOnly = MinecraftImportOptions::ReadOnly::None, .nether = false, .end = false});
                 const auto &again = back.project.dimensions.value(Overworld);
                 for (int z = 0; z < 128; z += 16) {

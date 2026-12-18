@@ -1506,7 +1506,7 @@ void writeLegacyCopy(QByteArrayView source, const Project &project, const QStrin
     std::vector<std::tuple<DimensionKey, const SurfaceSettings *, bool>> layerEdits;
     std::vector<std::pair<DimensionKey, const std::optional<AnnotationSettings> *>> annotationEdits;
     std::vector<std::pair<DimensionKey, const std::array<std::optional<TreeLayerSettings>, 4> *>> treeEdits;
-    std::vector<std::pair<DimensionKey, const std::optional<DimensionExportSettings> *>> exportSettingsEdits;
+    std::vector<std::tuple<DimensionKey, const std::optional<DimensionExportSettings> *, std::optional<bool>>> exportSettingsEdits;
     std::vector<std::tuple<DimensionKey, Layer, const CaveLayerSettings *, std::array<bool, 2>>> caveEdits;
     std::vector<std::tuple<DimensionKey, const World *, QString, JavaLayerDefinition>> customLayerEdits;
     std::vector<std::tuple<DimensionKey, const World *, QMap<QString, std::optional<CombinedLayer>>>> combinedLayerEdits;
@@ -1561,8 +1561,9 @@ void writeLegacyCopy(QByteArrayView source, const Project &project, const QStrin
             treeEdits.emplace_back(key, &world.treeSettings);
             altered = true;
         }
-        if (world.exportSettings != initial.exportSettings) {
-            exportSettingsEdits.emplace_back(key, &world.exportSettings);
+        if (world.exportSettings != initial.exportSettings || world.populate != initial.populate) {
+            exportSettingsEdits.emplace_back(key, world.exportSettings != initial.exportSettings ? &world.exportSettings : nullptr,
+                                             world.populate != initial.populate ? std::optional(world.populate) : std::nullopt);
             altered = true;
         }
         auto unchangedSettings = world.surfaceSettings;
@@ -1597,7 +1598,7 @@ void writeLegacyCopy(QByteArrayView source, const Project &project, const QStrin
                 world.heightMapBase == initial.heightMapBase &&
                 world.ceilingHeight == initial.ceilingHeight && world.flatFactoryHeight == initial.flatFactoryHeight &&
                 world.frostSettings == initial.frostSettings && world.overlays == initial.overlays &&
-                world.showOverlays == initial.showOverlays && world.edges == initial.edges && world.populate == initial.populate,
+                world.showOverlays == initial.showOverlays && world.edges == initial.edges,
                 "Changed generator settings, borders, reference images or name cannot be written to this Java dimension yet.");
         for (auto layer = world.undergroundPockets.cbegin(); layer != world.undergroundPockets.cend(); ++layer) {
             auto settings = layer.value();
@@ -1942,7 +1943,7 @@ void writeLegacyCopy(QByteArrayView source, const Project &project, const QStrin
         std::vector<JavaTreeSettingsEdit> trees;
         for (const auto &[key, settings] : treeEdits) { trees.push_back({structuralDimensions.value(key), settings}); }
         std::vector<JavaExportSettingsEdit> exportSettings;
-        for (const auto &[key, settings] : exportSettingsEdits) { exportSettings.push_back({structuralDimensions.value(key), settings}); }
+        for (const auto &[key, settings, populate] : exportSettingsEdits) { exportSettings.push_back({structuralDimensions.value(key), settings, populate}); }
         std::vector<JavaCavePatchEdit> cavePatches;
         for (const auto &[key, layer, settings, changes] : caveEdits) {
             cavePatches.push_back({structuralDimensions.value(key), layer, settings, changes});

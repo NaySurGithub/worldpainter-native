@@ -112,7 +112,8 @@ struct JavaTreeSettingsEdit {
 
 struct JavaExportSettingsEdit {
     const java::Object *dimension;
-    const std::optional<DimensionExportSettings> *settings;
+    const std::optional<DimensionExportSettings> *settings;  // null leaves the export settings unchanged
+    std::optional<bool> populate;                             // Dimension.populate, when changed
 };
 
 struct JavaCavePatchEdit {
