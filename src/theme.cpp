@@ -21,7 +21,7 @@ QLabel#Brand { font-size: 19px; font-weight: 700; color: #faf3e4; }
 QLabel#Eyebrow { font-size: 10px; font-weight: 700; color: #a3ad9c; padding: 1px 3px; }
 QLabel#WorldName { font-size: 15px; font-weight: 650; color: #f0eee3; }
 QLabel#SectionTitle { font-size: 23px; font-weight: 680; color: #faf3e4; }
-QLabel#Muted { color: #aeb8b5; font-size: 12px; }
+QLabel#Muted { color: #d2d9d6; font-size: 12px; }
 QLabel#Value { color: #e6ca95; font-weight: 600; }
 QLabel#Coordinates { color: #c3cdc4; font-family: Menlo, monospace; font-size: 11px; }
 QPushButton, QComboBox, QLineEdit, QSpinBox { background: #2b3537; color: #e9eee7; border: 1px solid #465253;
@@ -68,6 +68,12 @@ void installTheme(QApplication &app) {
     palette.setColor(QPalette::ButtonText, QColor("#e7e9e3"));
     palette.setColor(QPalette::Highlight, QColor("#556d50"));
     palette.setColor(QPalette::HighlightedText, QColor("#f3eddf"));
+    palette.setColor(QPalette::PlaceholderText, QColor("#d2d9d6"));
+    palette.setColor(QPalette::ToolTipBase, QColor("#2b3537"));
+    palette.setColor(QPalette::ToolTipText, QColor("#f3f5f1"));
+    palette.setColor(QPalette::Disabled, QPalette::WindowText, QColor("#8f9a97"));
+    palette.setColor(QPalette::Disabled, QPalette::Text, QColor("#8f9a97"));
+    palette.setColor(QPalette::Disabled, QPalette::ButtonText, QColor("#8f9a97"));
     app.setPalette(palette);
     app.setStyleSheet(QString::fromLatin1(Styles));
 }
