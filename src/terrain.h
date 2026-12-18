@@ -878,7 +878,11 @@ public:
     // Dimension.transform with a scaling transform (World → Scale), by a percentage other than 100.
     void scaleWorld(int percent);
     // World → Change height without retargeting: scale every elevation and water level by a percentage, then shift it.
-    void changeHeight(int percent, int translate, bool adjustLayers = false);
+    // WorldUtils.resizeWorld and ChangeHeightDialog.changePlatform: scale and shift heights, optionally move to new build
+    // limits (minimum inclusive, maximum exclusive; the Nether and End stay within 0 and 256) and retarget the world to
+    // another WorldPainter platform id.
+    void changeHeight(int percent, int translate, bool adjustLayers = false, std::optional<std::pair<int, int>> limits = {},
+                      const QString &platform = {});
     World scaledWorld(int percent) const;
     World factoryWorld(QRect bounds, std::optional<HeightMapTransform> extra = {}) const;
     // Replaces the settings of a built-in tree layer; none restores the layer's defaults.

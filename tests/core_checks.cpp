@@ -1,3 +1,4 @@
+#include <QProcess>
 #include "anvil.h"
 #include "plants.h"
 #include "custom_terrain.h"
@@ -1490,6 +1491,24 @@ int main(int argc, char **argv) {
             }
             return 0;
         }
+        if (arguments.size() == 7 && arguments[1] == "--limits-level") {
+            // --limits-level <project.world> <output> <Java level.dat, uncompressed> <Java overworld.json> <Java pack.mcmeta>:
+            // a 1.21.11 export at explicit build limits writes Java's level.dat and WorldPainter datapack.
+            const auto imported = readLegacyWorld(arguments[2]);
+            const ExportSettings options{.mode = ExportSettings::Mode::Survival, .allowCommands = false, .edition = ExportSettings::Edition::Java12111,
+                .layout = ExportSettings::Layout::WorldPainter, .subsurface = ExportSettings::Subsurface::Project,
+                .includeLighting = false, .scheduleFluids = true, .clockMillis = 1700000000000LL, .plantSeed = imported.world.seed};
+            QDir(arguments[3]).removeRecursively();
+            exportAnvil(imported.project(), arguments[3], options);
+            const auto read = [](const QString &path) { QFile file(path); require(file.open(QIODevice::ReadOnly), "Could not read a level or datapack file"); return file.readAll(); };
+            require(nbt::unzip(read(QDir(arguments[3]).filePath("level.dat")), 1 << 20) == read(arguments[4]), "level.dat differs from Java's");
+            QTemporaryDir unpacked;
+            require(QProcess::execute("unzip", {"-q", QDir(arguments[3]).filePath("datapacks/worldpainter.zip"), "-d", unpacked.path()}) == 0,
+                    "The WorldPainter datapack is a valid zip archive");
+            require(read(QDir(unpacked.path()).filePath("data/minecraft/dimension_type/overworld.json")) == read(arguments[5]) &&
+                    read(QDir(unpacked.path()).filePath("pack.mcmeta")) == read(arguments[6]), "The datapack differs from Java's");
+            return 0;
+        }
         if ((arguments.size() == 5 || arguments.size() == 6) && arguments[1] == "--export-region") {
             // --export-region <project.world> <12111|117|115|112> <output> [Java region or SHA-256 digest]
             // An edition ending in L also calculates light, like a Java export that keeps the lighting step, and one ending
@@ -1778,6 +1797,64 @@ int main(int argc, char **argv) {
             QFile with(folder.filePath("with/region/r.0.0.mca")), plain(folder.filePath("without/region/r.0.0.mca"));
             require(with.open(QIODevice::ReadOnly) && plain.open(QIODevice::ReadOnly) && with.readAll() == plain.readAll(),
                     "Custom annotation layers do not change the export");
+            return 0;
+        }
+        if (arguments.size() >= 9 && arguments.size() <= 11 && arguments[1] == "--change-limits") {
+            // --change-limits <project.world> <out.world> <min> <max> <percent> <shift> <adjust 0|1> [platform id or -]
+            // [Java-resized project]: Change height to new build limits, compare with Java's resizeWorld, then save a new
+            // Java project.
+            using namespace wp;
+            const auto imported = readLegacyWorld(arguments[2]);
+            Document document;
+            document.replace(imported.project());
+            const auto before = document.world();
+            const std::pair limits(arguments[4].toInt(), arguments[5].toInt());
+            const auto platform = arguments.value(9) == u"-" ? QString() : arguments.value(9);
+            document.changeHeight(arguments[6].toInt(), arguments[7].toInt(), arguments[8] == "1", limits, platform);
+            const auto after = document.world();
+            if (arguments.size() == 11) {
+                const auto expected = readLegacyWorld(arguments[10]);
+                require(expected.world.bounds == after.bounds && expected.world.heightMapBase == after.heightMapBase &&
+                        expected.world.maxHeight == after.maxHeight, "The build limits match Java's resizeWorld");
+                for (qsizetype i = 0; i < after.cells.size(); ++i) {
+                    const auto &a = after.cells[i], &b = expected.world.cells[i];
+                    require(a.present == b.present && (!a.present || (a.rawHeight() == b.rawHeight() && a.water == b.water && a.terrain == b.terrain)),
+                            "Every column matches Java's resizeWorld");
+                }
+                require(expected.options.platform == document.options().platform, "The platform matches Java's changePlatform");
+                if (expected.world.surfaceSettings && after.surfaceSettings) {
+                    const auto &a = after.surfaceSettings->deposits, &b = expected.world.surfaceSettings->deposits;
+                    require(a.size() == b.size(), "The resource settings match Java's");
+                    for (qsizetype i = 0; i < a.size(); ++i) {
+                        if (a[i].material != b[i].material || a[i].maxY != b[i].maxY || a[i].minY != b[i].minY || a[i].chance != b[i].chance) {
+                            std::cerr << a[i].material.toStdString() << ' ' << a[i].minY << ' ' << a[i].maxY << ' ' << a[i].chance << " / "
+                                      << b[i].material.toStdString() << ' ' << b[i].minY << ' ' << b[i].maxY << ' ' << b[i].chance << '\n';
+                            throw std::runtime_error("Resource levels and chances match Java's setMinMaxHeight and setPlatform");
+                        }
+                    }
+                }
+            }
+            require(after.heightMapBase == limits.first && (after.maxHeight == 0 || (lowestY(after) == limits.first && highestY(after) == limits.second - 1)),
+                    "Change height sets the build limits");
+            document.history().undo();
+            require(document.world().cells == before.cells && document.world().maxHeight == before.maxHeight, "Undo restores the build limits");
+            document.history().redo();
+            require(document.world().cells == after.cells && document.world().maxHeight == after.maxHeight, "Redo applies them again");
+            bool refused = false;
+            try { writeLegacyCopy(imported.sourceBytes, document.project(), arguments[3]); } catch (const std::runtime_error &) { refused = true; }
+            require(refused, "An edited Java copy refuses changed build limits");
+            auto project = document.project();
+            project.legacySource.clear();
+            writeJavaProject(project, arguments[3], 1700000000000LL);
+            QTemporaryDir directory;
+            const auto workspace = directory.filePath("limits.wpnative");
+            writeWorkspace(project, workspace);
+            const auto reread = readWorkspace(workspace);
+            require(reread.dimensions.value(Overworld).maxHeight == after.maxHeight && reread.dimensions.value(Overworld).cells == after.cells &&
+                    reread.options.platform == project.options.platform, "A native workspace keeps the build limits and the platform");
+            const auto java = readLegacyWorld(arguments[3]);
+            require(java.world.heightMapBase == after.heightMapBase && java.world.maxHeight == after.maxHeight,
+                    "A new Java project keeps the build limits");
             return 0;
         }
         if (arguments.size() == 6 && arguments[1] == "--change-height") {

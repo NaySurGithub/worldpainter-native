@@ -1727,28 +1727,146 @@ World heightTransformedWorld(const World &world, int percent, int translate) {
     return next;
 }
 
-void Document::changeHeight(int percent, int translate, bool adjustLayers) {
+// WorldUtils.resizeDimension for a Superflat generator: a lower minimum adds (or thickens) deepslate above the bedrock,
+// a higher one thins the layers from the bottom up, keeping each at least one block thick.
+void superflatForNewMinimum(SuperflatSettings &settings, int oldMinHeight, int newMinHeight) {
+    if (newMinHeight == oldMinHeight) { return; }
+    auto &layers = settings.layers;
+    const int raiseBy = oldMinHeight - newMinHeight;
+    if (raiseBy > 0) {
+        const QString deepslate = QStringLiteral("minecraft:deepslate");
+        if (layers[0].first == u"minecraft:bedrock") {
+            if (layers.size() > 1 && layers[1].first == deepslate) { layers[1].second += raiseBy; }
+            else { layers.insert(1, {deepslate, raiseBy}); }
+        } else if (layers[0].first == deepslate) {
+            layers[0].second += raiseBy;
+        } else {
+            layers.insert(0, {deepslate, raiseBy});
+        }
+    } else {
+        int lowerBy = -raiseBy;
+        for (auto &[block, thickness] : layers) {
+            const int amount = std::min(lowerBy, thickness - 1);
+            if (amount > 0) {
+                thickness -= amount;
+                lowerBy -= amount;
+                if (lowerBy == 0) { break; }
+            }
+        }
+    }
+}
+
+namespace {
+// The WorldPainter platforms before 1.13 use the legacy block names in Superflat presets.
+bool legacyPlatform(const QString &platform) { return platform == u"org.pepsoft.mcregion" || platform == u"org.pepsoft.anvil"; }
+// ATTRIBUTE_MC_VERSION of the default platforms as major * 10000 + minor * 100 + patch; unknown ids count as the newest.
+int platformVersion(const QString &platform) {
+    static const QHash<QString, int> versions{{"org.pepsoft.mcregion", 10100}, {"org.pepsoft.anvil", 10200},
+        {"org.pepsoft.anvil.1.13", 11500}, {"org.pepsoft.anvil.1.17", 11700}, {"org.pepsoft.anvil.1.18", 11800},
+        {"org.pepsoft.anvil.1.19", 11900}, {"org.pepsoft.anvil.1.20.5", 12005}, {"org.pepsoft.anvil.1.21.11", 12111},
+        {"org.pepsoft.anvil.26.1", 260100}};
+    return versions.value(platform, 999999);
+}
+// ResourcesExporter.VERSION_MAP: the first Minecraft version that has a resource.
+int resourceVersion(const QString &material) {
+    if (material == u"minecraft:emerald_ore") { return 10200; }
+    if (material == u"minecraft:copper_ore") { return 11700; }
+    if (material == u"minecraft:ancient_debris") { return 11500; }
+    return 10100;
+}
+}
+
+void Document::changeHeight(int percent, int translate, bool adjustLayers, std::optional<std::pair<int, int>> limits, const QString &platform) {
     endStroke();
-    require(percent >= 1 && percent <= 1000 && std::abs(translate) <= 1024, "Scale heights by 1% to 1000% and shift by at most 1024 blocks.");
-    if (percent == 100 && translate == 0) { return; }
+    require(percent >= 1 && percent <= 1000 && std::abs(translate) <= 4096, "Scale heights by 1% to 1000% and shift by at most 4096 blocks.");
+    if (limits) {
+        require(limits->first >= -2032 && limits->first <= 0 && limits->first % 16 == 0 && limits->second >= 32 && limits->second <= 2048 &&
+                limits->second % 16 == 0 && limits->second > limits->first, "Choose build limits that are multiples of 16 within -2032 and 2048.");
+    }
+    const QString oldPlatform = options_.platform;
+    const bool retarget = !platform.isEmpty() && platform != oldPlatform;
+    const bool identity = percent == 100 && translate == 0;
     // WorldUtils.resizeWorld changes every dimension of the world.
     std::vector<DimensionKey> keys{active_};
     for (auto it = inactive_.cbegin(); it != inactive_.cend(); ++it) { keys.push_back(it.key()); }
-    history_.beginMacro(QStringLiteral("Change height"));
+    std::vector<std::pair<DimensionKey, World>> changed;
     for (const auto key : keys) {
-        auto next = heightTransformedWorld(worldFor(key), percent, translate);
-        if (adjustLayers && next.surfaceSettings) {
-            // ResourcesExporterSettings.setMinMaxHeight: maximum levels move with the terrain unless they are at the top.
-            const int highest = next.maxHeight ? next.maxHeight - 1 : next.heightMapBase < 0 ? MaxY : 255, lowest = next.heightMapBase;
+        const auto &world = worldFor(key);
+        const int oldMin = world.heightMapBase;
+        const int oldMax = world.maxHeight ? world.maxHeight : world.heightMapBase < 0 ? MaxY + 1 : 256;
+        int newMin = oldMin, newMax = oldMax;
+        if (limits) {
+            const bool overworld = key.id == Overworld.id;
+            newMin = overworld ? limits->first : std::max(limits->first, 0);
+            newMax = overworld ? limits->second : std::min(limits->second, 256);
+        }
+        auto next = world;
+        bool touched = false;
+        if (retarget && adjustLayers && next.surfaceSettings) {
+            // ResourcesExporterSettings.setPlatform: resources the new platform lacks no longer occur.
             for (auto &deposit : next.surfaceSettings->deposits) {
-                if (deposit.maxY != highest && deposit.maxY > 1) {
-                    const int moved = int(std::floor(float(deposit.maxY) * (float(percent) / 100.0f) + float(translate) + 0.5f));
-                    deposit.maxY = std::clamp(moved, lowest, highest);
+                if (platformVersion(platform) < resourceVersion(deposit.material) && deposit.chance) { deposit.chance = 0; touched = true; }
+            }
+        }
+        if (newMin != oldMin || newMax != oldMax || !identity) {
+            if (newMin != oldMin || newMax != oldMax) {
+                next.heightMapBase = newMin;
+                // The target platform's standard range stays implicit (as when a Java project is read), so that the
+                // export follows the chosen Minecraft version.
+                const auto target = retarget ? platform : oldPlatform;
+                const int version = platformVersion(target);
+                const bool standard = key.id != Overworld.id ? newMin == 0 && newMax == 256
+                                    : version >= 11800 ? newMin == MinY && newMax == MaxY + 1
+                                    : version >= 10200 ? newMin == 0 && newMax == 256 : newMin == 0 && newMax == 128;
+                next.maxHeight = standard ? 0 : newMax;
+            }
+            next = heightTransformedWorld(next, percent, translate);
+            if (key.inverted) {
+                if (next.ceilingHeight) { next.ceilingHeight = *next.ceilingHeight - (newMin - oldMin); }
+            } else if (next.ceilingHeight) {
+                next.ceilingHeight = newMax;
+            }
+            if (adjustLayers && next.surfaceSettings) {
+                // ResourcesExporterSettings.setMinMaxHeight: maximum levels at the top move to the new top, the others
+                // move with the terrain.
+                for (auto &deposit : next.surfaceSettings->deposits) {
+                    if (deposit.maxY == oldMax - 1) {
+                        deposit.maxY = newMax - 1;
+                    } else if (deposit.maxY > 1) {
+                        const int moved = int(std::floor(float(deposit.maxY) * (float(percent) / 100.0f) + float(translate) + 0.5f));
+                        deposit.maxY = std::clamp(moved, newMin, newMax - 1);
+                    }
+                }
+            }
+            touched = true;
+        }
+        if (touched) { changed.emplace_back(key, std::move(next)); }
+    }
+    if (retarget) {
+        // ChangeHeightDialog.changePlatform: Superflat presets switch between the legacy and the modern block names.
+        auto options = options_;
+        options.platform = platform;
+        if (adjustLayers) {
+            for (auto &[block, thickness] : options.superflat.layers) {
+                if (legacyPlatform(oldPlatform) && !legacyPlatform(platform)) {
+                    if (block == u"minecraft:grass") { block = QStringLiteral("minecraft:grass_block"); }
+                    else if (block == u"minecraft:snow_layer") { block = QStringLiteral("minecraft:snow"); }
+                } else if (!legacyPlatform(oldPlatform) && legacyPlatform(platform)) {
+                    if (block == u"minecraft:grass_block") { block = QStringLiteral("minecraft:grass"); }
+                    else if (block == u"minecraft:snow") { block = QStringLiteral("minecraft:snow_layer"); }
                 }
             }
         }
-        history_.push(new ResizeCommand(*this, std::move(next), QStringLiteral("Change height"), key));
+        if (limits && adjustLayers && options.generator == WorldOptions::Generator::Flat && !options.superflat.layers.isEmpty()) {
+            superflatForNewMinimum(options.superflat, worldFor(Overworld).heightMapBase, limits->first);
+        }
+        options_ = std::move(options);
+    } else if (limits && adjustLayers && options_.generator == WorldOptions::Generator::Flat && !options_.superflat.layers.isEmpty()) {
+        superflatForNewMinimum(options_.superflat, worldFor(Overworld).heightMapBase, limits->first);
     }
+    if (changed.empty()) { return; }
+    history_.beginMacro(QStringLiteral("Change height"));
+    for (auto &[key, next] : changed) { history_.push(new ResizeCommand(*this, std::move(next), QStringLiteral("Change height"), key)); }
     history_.endMacro();
 }
 
@@ -3218,7 +3336,7 @@ static void writeWorld(const World &world, QIODevice &file) {
             return material.biome && newBiome(*material.biome);
         });
     const bool forests = treeData || !world.tunnelLayers.isEmpty() || world.exportSettings.has_value() || allBiomes ||
-        !world.factoryTransforms.isEmpty();
+        !world.factoryTransforms.isEmpty() || world.maxHeight;
     const bool annotations = forests || extended || !world.objectLayers.isEmpty() || !world.plantLayers.isEmpty() || !world.combinedLayers.isEmpty() || cavePatches || world.annotationSettings || std::any_of(world.cells.cbegin(), world.cells.cend(), [](const auto &cell) {
         return cell.annotation != 0;
     });

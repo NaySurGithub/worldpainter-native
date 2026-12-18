@@ -695,19 +695,67 @@ void Editor::buildMenus() {
         catch (const std::exception &error) { showError(QString::fromUtf8(error.what())); }
     })->setObjectName("ScaleDimensionAction");
     edit->addAction("Change height…", this, [this] {
+        // ChangeHeightDialog: the target platform, its build limits, and a height transform.
+        struct PlatformChoice { const char *id; const char *name; std::vector<int> minimums; std::vector<int> maximums; int standardMin; int standardMax; };
+        static const std::vector<PlatformChoice> platforms{
+            {"org.pepsoft.mcregion", "Minecraft 1.1 (MCRegion)", {0}, {128}, 0, 128},
+            {"org.pepsoft.anvil", "Minecraft 1.2 - 1.12", {0}, {256}, 0, 256},
+            {"org.pepsoft.anvil.1.13", "Minecraft 1.15 - 1.16", {0}, {256}, 0, 256},
+            {"org.pepsoft.anvil.1.17", "Minecraft 1.17", {0}, {256, 320, 512, 1024, 1536, 2032}, 0, 256},
+            {"org.pepsoft.anvil.1.18", "Minecraft 1.18", {0, -64, -128, -256, -512, -1024, -2032}, {256, 320, 512, 1024, 1536, 2032}, -64, 320},
+            {"org.pepsoft.anvil.1.19", "Minecraft 1.19 - 1.20.4", {0, -64, -128, -256, -512, -1024, -2032}, {256, 320, 512, 1024, 1536, 2032}, -64, 320},
+            {"org.pepsoft.anvil.1.20.5", "Minecraft 1.20.5 - 1.21.10", {0, -64, -128, -256, -512, -1024, -2032}, {256, 320, 512, 1024, 1536, 2032}, -64, 320},
+            {"org.pepsoft.anvil.1.21.11", "Minecraft 1.21.11", {0, -64, -128, -256, -512, -1024, -2032}, {256, 320, 512, 1024, 1536, 2032}, -64, 320},
+            {"org.pepsoft.anvil.26.1", "Minecraft 26.1 or later", {0, -64, -128, -256, -512, -1024, -2032}, {256, 320, 512, 1024, 1536, 2032}, -64, 320}};
+        const auto &world = document_.world();
+        const int currentMin = world.heightMapBase;
+        const int currentMax = world.maxHeight ? world.maxHeight : world.heightMapBase < 0 ? MaxY + 1 : 256;
         QDialog dialog(this);
         dialog.setWindowTitle("Change height");
         auto *form = new QFormLayout(&dialog);
+        auto *platform = new QComboBox(&dialog);
+        platform->setObjectName("ChangeHeightPlatform");
+        for (const auto &choice : platforms) { platform->addItem(choice.name, QString::fromLatin1(choice.id)); }
+        const auto current = document_.options().platform.isEmpty() ? QStringLiteral("org.pepsoft.anvil.1.21.11") : document_.options().platform;
+        platform->setCurrentIndex(std::max(0, platform->findData(current)));
+        auto *minimum = new QComboBox(&dialog);
+        minimum->setObjectName("ChangeHeightMinimum");
+        auto *maximum = new QComboBox(&dialog);
+        maximum->setObjectName("ChangeHeightMaximum");
+        const auto fillLimits = [&] {
+            const auto &choice = platforms[std::size_t(std::max(0, platform->currentIndex()))];
+            minimum->clear();
+            maximum->clear();
+            for (const int value : choice.minimums) { minimum->addItem(QString::number(value), value); }
+            for (const int value : choice.maximums) { maximum->addItem(QString::number(value), value); }
+            // Like ChangeHeightDialog.setPlatform: the highest minimum at or below the desired one, the lowest maximum at
+            // or above the desired one.
+            const int desiredMin = std::min(choice.standardMin, currentMin);
+            int minIndex = 0;
+            for (int i = 0; i < int(choice.minimums.size()); ++i) { if (choice.minimums[std::size_t(i)] <= desiredMin) { minIndex = i; break; } }
+            minimum->setCurrentIndex(minIndex);
+            const int desiredMax = std::max(choice.standardMax, currentMax);
+            int maxIndex = int(choice.maximums.size()) - 1;
+            for (int i = 0; i < int(choice.maximums.size()); ++i) { if (choice.maximums[std::size_t(i)] >= desiredMax) { maxIndex = i; break; } }
+            maximum->setCurrentIndex(maxIndex);
+            minimum->setEnabled(choice.minimums.size() > 1);
+            maximum->setEnabled(choice.maximums.size() > 1);
+        };
+        fillLimits();
+        connect(platform, &QComboBox::currentIndexChanged, &dialog, fillLimits);
+        form->addRow("Map format", platform);
+        form->addRow(QStringLiteral("Lowest build level (now %1)").arg(currentMin), minimum);
+        form->addRow(QStringLiteral("Build height (now %1)").arg(currentMax), maximum);
         auto *scale = new QSpinBox(&dialog);
         scale->setRange(1, 1000);
         scale->setValue(100);
         scale->setSuffix(" %");
         auto *shift = new QSpinBox(&dialog);
-        shift->setRange(-1024, 1024);
+        shift->setRange(-4096, 4096);
         shift->setSuffix(" blocks");
         form->addRow("Scale heights", scale);
         form->addRow("Then shift by", shift);
-        auto *adjust = new QCheckBox("Adjust layer heights (resource maximum levels)", &dialog);
+        auto *adjust = new QCheckBox("Adjust layer heights and Superflat settings", &dialog);
         adjust->setChecked(true);
         form->addRow(adjust);
         auto *buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog);
@@ -715,7 +763,10 @@ void Editor::buildMenus() {
         connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
         form->addRow(buttons);
         if (dialog.exec() != QDialog::Accepted) { return; }
-        try { document_.changeHeight(scale->value(), shift->value(), adjust->isChecked()); }
+        const int newMin = minimum->currentData().toInt(), newMax = maximum->currentData().toInt();
+        std::optional<std::pair<int, int>> limits;
+        if (newMin != currentMin || newMax != currentMax) { limits = std::pair(newMin, newMax); }
+        try { document_.changeHeight(scale->value(), shift->value(), adjust->isChecked(), limits, platform->currentData().toString()); }
         catch (const std::exception &error) { showError(QString::fromUtf8(error.what())); }
     })->setObjectName("ChangeHeightAction");
     edit->addAction("Place text…", QKeySequence(QStringLiteral("X")), this, &Editor::placeText)->setObjectName("PlaceTextAction");

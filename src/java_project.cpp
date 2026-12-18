@@ -867,10 +867,16 @@ public:
             throw std::runtime_error("A Java project needs an Overworld with spawn on an existing terrain column.");
         }
         auto &root = clone(*world_);
-        if (surface->maxHeight) {
+        if (surface->maxHeight || surface->heightMapBase == 0) {
             // World2.minHeight and maxheight follow the surface dimension's build limits.
             root.scalars["minHeight"] = surface->heightMapBase;
-            root.scalars["maxheight"] = surface->maxHeight;
+            root.scalars["maxheight"] = surface->maxHeight ? surface->maxHeight : 256;
+        }
+        if (!project.options.platform.isEmpty()) {
+            // Platform.readResolve looks the platform up by its id, so the bundled prototype only needs a new id.
+            auto &platform = clone(field(*world_, "platform"));
+            platform.fields["id"] = &string(project.options.platform);
+            root.fields["platform"] = &platform;
         }
         const auto &title = string(surface->name);
         root.fields["name"] = &title;
@@ -1852,9 +1858,11 @@ private:
             world.cells.size() != qsizetype(world.bounds.width()) * world.bounds.height()) {
             throw std::runtime_error("The Java project contains an unsupported dimension or invalid terrain bounds.");
         }
-        // Explicit build limits (Change height), otherwise the platform's standard ones.
-        const int minimum = world.maxHeight ? world.heightMapBase : key.id == Overworld.id ? MinY : 0;
-        const int maximum = world.maxHeight ? world.maxHeight : key.id == Overworld.id ? MaxY + 1 : 256;
+        // Explicit build limits (Change height), otherwise the standard ones: an Overworld whose heights start at 0
+        // (a project for Minecraft 1.17 or earlier) keeps 0 to 256.
+        const bool legacyOverworld = key.id == Overworld.id && !world.maxHeight && world.heightMapBase == 0;
+        const int minimum = world.maxHeight ? world.heightMapBase : key.id == Overworld.id && !legacyOverworld ? MinY : 0;
+        const int maximum = world.maxHeight ? world.maxHeight : key.id == Overworld.id && !legacyOverworld ? MaxY + 1 : 256;
         const auto settings = world.surfaceSettings.value_or(SurfaceSettings{.terrainSeed = world.seed});
         auto &dimension = clone(*dimension_);
         dimension.fields["world"] = &root;

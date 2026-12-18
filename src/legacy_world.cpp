@@ -939,7 +939,23 @@ static LegacyImport decode(const Surface &surface) {
         // Explicit build limits only when they are not a platform's standard ones (WorldPainter's Change height).
         const int minimum = world.heightMapBase;
         const int maximum = int(surface.dimension->number("maxHeight", surface.tiles.front().tile->number("maxHeight", 256)));
-        const bool standard = (minimum == MinY && maximum == MaxY + 1) || (minimum == 0 && (maximum == 256 || maximum == 128));
+        // The platform's standard limits stay implicit; without a known platform, any standard pair does.
+        QString platform;
+        if (const auto *root = surface.dimension->get("world")) {
+            if (const auto *object = root->get("platform")) {
+                if (const auto *id = object->get("id")) { platform = id->text; }
+            }
+        }
+        const bool modern = platform.startsWith(u"org.pepsoft.anvil.1.1") ? platform != u"org.pepsoft.anvil.1.13" && platform != u"org.pepsoft.anvil.1.17"
+                          : platform.startsWith(u"org.pepsoft.anvil.1.2") || platform.startsWith(u"org.pepsoft.anvil.26");
+        const bool legacy = platform == u"org.pepsoft.anvil" || platform == u"org.pepsoft.anvil.1.13" || platform == u"org.pepsoft.anvil.1.17";
+        const bool overworld = surface.key.id == Overworld.id;
+        bool standard;
+        if (!overworld) { standard = minimum == 0 && maximum == 256; }
+        else if (modern) { standard = minimum == MinY && maximum == MaxY + 1; }
+        else if (legacy) { standard = minimum == 0 && maximum == 256; }
+        else if (platform == u"org.pepsoft.mcregion") { standard = minimum == 0 && maximum == 128; }
+        else { standard = (minimum == MinY && maximum == MaxY + 1) || (minimum == 0 && (maximum == 256 || maximum == 128)); }
         if (!standard && maximum > minimum && maximum <= 2032 && minimum >= -2032) { world.maxHeight = maximum; }
     }
     if (const auto *border = surface.dimension->get("border")) {
@@ -955,7 +971,7 @@ static LegacyImport decode(const Surface &surface) {
         return value->text == "BEDROCK" ? DimensionEdges::Boundary::Bedrock : DimensionEdges::Boundary::Barrier;
     };
     world.edges.width = std::clamp<qint64>(surface.dimension->number("borderSize", 2), 0, std::numeric_limits<int>::max());
-    world.edges.level = std::clamp<qint64>(surface.dimension->number("borderLevel", 62), MinY, MaxY);
+    world.edges.level = std::clamp<qint64>(surface.dimension->number("borderLevel", 62), lowestY(world), highestY(world));
     world.edges.wall = boundary("wallType");
     world.edges.roof = boundary("roofType");
     world.showOverlays = surface.dimension->number("overlayEnabled", 1);
@@ -986,10 +1002,10 @@ static LegacyImport decode(const Surface &surface) {
     if (heightMap && heightMap->is("org.pepsoft.worldpainter.heightMaps.ConstantHeightMap")) {
         const auto fallback = heightMap->number("version") > 0 ?
             std::bit_cast<double>(quint64(heightMap->number("dHeight"))) : double(std::bit_cast<float>(quint32(heightMap->number("height"))));
-        if (std::isfinite(fallback)) { world.flatFactoryHeight = float(std::clamp(fallback, double(MinY), double(MaxY))); }
+        if (std::isfinite(fallback)) { world.flatFactoryHeight = float(std::clamp(fallback, double(lowestY(world)), double(highestY(world)))); }
     }
     const auto *theme = factory ? factory->get("theme") : nullptr;
-    world.seaLevel = std::clamp<qint64>(theme ? theme->number("waterHeight", 62) : 62, MinY, MaxY);
+    world.seaLevel = std::clamp<qint64>(theme ? theme->number("waterHeight", 62) : 62, lowestY(world), highestY(world));
     world.cells.fill(Cell{.present = false}, qsizetype(world.bounds.width()) * world.bounds.height());
     CustomLayerReader reader(world, result.convertedLayers);
     const auto addLayer = [&](const Object &definition) { reader.addLayer(definition); };
@@ -1097,7 +1113,7 @@ static LegacyImport decode(const Surface &surface) {
                                         : qFromBigEndian<quint16>(job.heights.constData() + i * 2);
             const qint64 rebased = qint64(height) + qint64(job.offset - MinY) * 256;
             cell.setRawHeight(qint32(std::clamp<qint64>(rebased, std::numeric_limits<qint32>::min(),
-                                                       std::numeric_limits<qint32>::max() - 1)));
+                                                       std::numeric_limits<qint32>::max() - 1)), lowestY(world), highestY(world));
             const int chunk = ((i / TileSize) / 16) * 8 + ((i % TileSize) / 16);
             cell.present = !bit(masks.absent, chunk) && !bit(masks.absentBlocks, i);
             cell.selected = bit(masks.selectedBlocks, i) || bit(masks.selectedChunks, chunk);
@@ -1109,7 +1125,7 @@ static LegacyImport decode(const Surface &surface) {
             // second pass layers read them.
             if (!cell.present && surface.key.role != DimensionKey::Role::CaveFloor && surface.key.role != DimensionKey::Role::FloatingFloor) { continue; }
             const int water = job.tall ? qFromBigEndian<quint16>(job.waters.constData() + i * 2) : quint8(job.waters[i]);
-            cell.water = std::clamp(water + job.offset, MinY, MaxY);
+            cell.water = std::clamp(water + job.offset, std::min(MinY, lowestY(world)), highestY(world));
             const int material = quint8(job.materials[i]);
             cell.terrain = convertTerrain(material, materials);
             if (isCustomTerrain(cell.terrain) && !world.customTerrain.contains(cell.terrain)) {

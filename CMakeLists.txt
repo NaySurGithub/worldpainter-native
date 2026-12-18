@@ -328,6 +328,32 @@ if(BUILD_TESTING)
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/combined-layers.world" "${CMAKE_CURRENT_BINARY_DIR}/combined-scaled.world" 150)
     add_test(NAME dimension_scale_down COMMAND worldpainter_checks --scale
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/trees-1.21.11.world" "${CMAKE_CURRENT_BINARY_DIR}/trees-scaled.world" 33)
+    # Change height to new build limits (WorldUtils.resizeWorld, ChangeHeightDialog.changePlatform): the native result
+    # matches Java's resized project column by column, and the exports at those limits match Java's regions.
+    foreach(case "tall;-128;512;100;0;-" "tallx;-256;1024;150;40;-" "short;0;256;50;-20;org.pepsoft.anvil.1.18" "legacy;0;256;100;0;org.pepsoft.anvil")
+        list(GET case 0 name)
+        list(GET case 1 low)
+        list(GET case 2 high)
+        list(GET case 3 percent)
+        list(GET case 4 shift)
+        list(GET case 5 platform)
+        add_test(NAME change_limits_${name} COMMAND worldpainter_checks --change-limits "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/limits-base.world"
+            "${CMAKE_CURRENT_BINARY_DIR}/limits-${name}-native.world" ${low} ${high} ${percent} ${shift} 1 ${platform}
+            "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/limits-${name}.world")
+    endforeach()
+    add_test(NAME limits_export_tall COMMAND worldpainter_checks --export-region
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/limits-tall.world" 12111 "${CMAKE_CURRENT_BINARY_DIR}/limits-tall"
+        f4ff1d5e4768f141b3d7bd7bdb60115df7139813977602edfa25f43098fb2fd7)
+    add_test(NAME limits_export_tallx COMMAND worldpainter_checks --export-region
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/limits-tallx.world" 12111 "${CMAKE_CURRENT_BINARY_DIR}/limits-tallx"
+        88dd47910ac24f2fbf8f4d468f34aee8aa57960a70e76387bb7a5771601ca50e)
+    add_test(NAME limits_level_datapack COMMAND worldpainter_checks --limits-level
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/limits-tallx.world" "${CMAKE_CURRENT_BINARY_DIR}/limits-tallx-level"
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/limits-tallx-level.nbt" "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/limits-tallx-overworld.json"
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/limits-tallx-pack.mcmeta")
+    add_test(NAME limits_export_short COMMAND worldpainter_checks --export-region
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/limits-short.world" 12111 "${CMAKE_CURRENT_BINARY_DIR}/limits-short"
+        2abe430443084987fb813aca0ed046bd608c125f7e474c75fe8ba57b993ccf98)
     add_test(NAME change_height COMMAND worldpainter_checks --change-height
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/trees-1.12.world" "${CMAKE_CURRENT_BINARY_DIR}/trees-heights.world" 150 -20)
     add_test(NAME dimension_transform COMMAND worldpainter_checks --transform

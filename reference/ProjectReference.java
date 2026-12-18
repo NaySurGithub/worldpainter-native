@@ -1104,6 +1104,10 @@ public final class ProjectReference {
                 final var b = load(args[2]).getDimension(anchor);
                 int differences = 0;
                 if (a.getTileCount() != b.getTileCount()) { System.out.println("tile count " + a.getTileCount() + "/" + b.getTileCount()); differences++; }
+                if (a.getMinHeight() != b.getMinHeight() || a.getMaxHeight() != b.getMaxHeight()) {
+                    System.out.println("build limits " + a.getMinHeight() + ".." + a.getMaxHeight() + "/" + b.getMinHeight() + ".." + b.getMaxHeight());
+                    differences++;
+                }
                 final java.util.function.Function<Dimension, String> customBiomes = dimension -> dimension.getCustomBiomes() == null ? "[]"
                         : dimension.getCustomBiomes().stream().map(biome -> biome.getId() + "=" + biome.getName()).toList().toString();
                 if (!customBiomes.apply(a).equals(customBiomes.apply(b))) {

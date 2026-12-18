@@ -12,6 +12,7 @@
 #include <list>
 #include <cstdio>
 #include "anvil.h"
+#include <zlib.h>
 #include "builtin_terrain.h"
 #include "plants.h"
 #include "trees.h"
@@ -4619,7 +4620,7 @@ RenderedChunk renderChunk(const World &world, int chunkX, int chunkZ, const Expo
 
     const QPoint chest = world.spawn + QPoint(3, 3);
     const int chestY = key == Overworld && settings.starterChest && chunkBounds.contains(chest) && world.contains(chest)
-        ? int(std::floor(double(world.at(chest).height) + 0.5)) + 1 : MinY - 1;
+        ? int(std::floor(double(world.at(chest).height) + 0.5)) + 1 : std::numeric_limits<int>::min();
     if (chestY >= minimumY && chestY <= maximumY) { chunk.blockEntities.push_back(starterChest(chest, chestY, referenceFormat, settings.edition)); }
     for (int section = firstSection; section <= lastSection; ++section) {
         auto &states = terrainSections[section - firstSection];
@@ -5492,8 +5493,8 @@ QByteArray levelData(const World &world, const ExportSettings &settings, qint64 
     requireExportableGenerator(settings);
     const auto &spawn = world.at(world.spawn);
     const bool oldHeight = usesOldBuildHeight(settings.edition);
-    const int spawnHeight = std::clamp(std::max(int(std::lround(spawn.height)), int(spawn.water)) + 1,
-                                       oldHeight ? 1 : MinY + 1, lastBuildHeight(settings.edition));
+    const auto range = exportRange(world, settings.edition, Overworld);
+    const int spawnHeight = std::clamp(std::max(int(std::lround(spawn.height)), int(spawn.water)) + 1, range.minY + 1, range.maxY);
     if (oldHeight) { return legacyLevelData(world, settings, spawnHeight, now, project); }
     if (settings.edition == ExportSettings::Edition::Java261) {
         const bool compatible = settings.layout == ExportSettings::Layout::WorldPainter;
@@ -5508,7 +5509,7 @@ QByteArray levelData(const World &world, const ExportSettings &settings, qint64 
             {"Version", ordered({{"Snapshot", byte(0)}, {"Id", integer(DataVersion261)},
                                  {"Name", string(compatible ? "WorldPainter" : "26.1")}})},
             {"LevelName", string(world.name)}, {"BorderSize", decimal(60000000)}, {"DataVersion", integer(DataVersion261)},
-            {"allowCommands", byte(settings.allowCommands)}, {"MapHeight", integer(MaxY + 1)}
+            {"allowCommands", byte(settings.allowCommands)}, {"MapHeight", integer(range.maxY + 1)}
         }))}})), true);
     }
     if (usesWorldPainterCodec(settings)) {
@@ -5530,7 +5531,7 @@ QByteArray levelData(const World &world, const ExportSettings &settings, qint64 
                 {"SpawnX", spawnX}, {"SpawnForced", byte(1)}})}, {"SpawnY", spawnY}, {"SpawnZ", spawnZ},
             {"hardcore", byte(0)}, {"SpawnX", spawnX}, {"version", integer(19133)}, {"BorderSafeZone", decimal(5)},
             {"BorderWarningTime", decimal(15)}, {"LastPlayed", longInt(now)}, {"LevelName", string(world.name)},
-            {"BorderSize", decimal(60000000)}, {"DataVersion", version}, {"MapHeight", integer(MaxY + 1)}
+            {"BorderSize", decimal(60000000)}, {"DataVersion", version}, {"MapHeight", integer(range.maxY + 1)}
         }))}})), true);
     }
     auto noiseDimension = [](const char *name, const char *biomePreset) {
@@ -7270,8 +7271,67 @@ static std::optional<World> withFloorTiles(const World &detail, const World &flo
     return next;
 }
 
+namespace {
+#include "data/datapack_templates.inc"
+
+// A zip archive with stored (uncompressed) entries.
+QByteArray storedZip(const std::vector<std::pair<QString, QByteArray>> &entries) {
+    QByteArray archive, directory;
+    const auto le16 = [](QByteArray &out, quint16 value) { out.append(char(value & 0xff)).append(char(value >> 8)); };
+    const auto le32 = [&](QByteArray &out, quint32 value) { le16(out, quint16(value & 0xffff)); le16(out, quint16(value >> 16)); };
+    for (const auto &[name, data] : entries) {
+        const auto path = name.toUtf8();
+        const auto crc = quint32(::crc32(::crc32(0, nullptr, 0), reinterpret_cast<const Bytef *>(data.constData()), uInt(data.size())));
+        const auto offset = quint32(archive.size());
+        le32(archive, 0x04034b50); le16(archive, 10); le16(archive, 0); le16(archive, 0); le16(archive, 0); le16(archive, 0x21);
+        le32(archive, crc); le32(archive, quint32(data.size())); le32(archive, quint32(data.size()));
+        le16(archive, quint16(path.size())); le16(archive, 0);
+        archive.append(path).append(data);
+        le32(directory, 0x02014b50); le16(directory, 20); le16(directory, 10); le16(directory, 0); le16(directory, 0); le16(directory, 0);
+        le16(directory, 0x21); le32(directory, crc); le32(directory, quint32(data.size())); le32(directory, quint32(data.size()));
+        le16(directory, quint16(path.size())); le16(directory, 0); le16(directory, 0); le16(directory, 0); le16(directory, 0);
+        le32(directory, 0); le32(directory, offset);
+        directory.append(path);
+    }
+    const auto start = quint32(archive.size());
+    archive.append(directory);
+    le32(archive, 0x06054b50); le16(archive, 0); le16(archive, 0); le16(archive, quint16(entries.size())); le16(archive, quint16(entries.size()));
+    le32(archive, quint32(directory.size())); le32(archive, start); le16(archive, 0);
+    return archive;
+}
+
+const char *platformOf(Edition edition) {
+    switch (edition) {
+        case Edition::Java118: return "org.pepsoft.anvil.1.18";
+        case Edition::Java119: return "org.pepsoft.anvil.1.19";
+        case Edition::Java1205: return "org.pepsoft.anvil.1.20.5";
+        case Edition::Java12111: return "org.pepsoft.anvil.1.21.11";
+        case Edition::Java261: return "org.pepsoft.anvil.26.1";
+        default: return nullptr;
+    }
+}
+}
+
+// JavaLevel.save: Minecraft 1.18 and later reads build limits other than -64 and 320 from a WorldPainter datapack
+// (JavaPlatformProvider.createWorldPainterDataPack), written to datapacks/worldpainter.zip.
+QByteArray worldPainterDatapack(Edition edition, int minHeight, int maxHeight) {
+    const char *platform = platformOf(edition);
+    require(platform, "Build limits other than the standard ones export to Minecraft 1.18 or later only.");
+    for (const auto &entry : DatapackTemplates) {
+        if (qstrcmp(entry.platform, platform) != 0) { continue; }
+        const auto overworld = QString::fromUtf8(entry.overworld).arg(maxHeight - minHeight).arg(minHeight).toUtf8();
+        return storedZip({{QStringLiteral("data/minecraft/dimension_type/overworld.json"), overworld},
+                          {QStringLiteral("pack.mcmeta"), QByteArray(entry.meta)}});
+    }
+    throw std::runtime_error("No WorldPainter datapack is known for this Minecraft version.");
+}
+
 void exportAnvil(const Project &project, const QString &destination, const ExportSettings &settings, const Progress &progress) {
     require(project.dimensions.contains(Overworld), "The project needs an Overworld detail dimension.");
+    for (const auto &dimension : project.dimensions) {
+        require(!dimension.maxHeight || !usesOldBuildHeight(settings.edition),
+                "Build limits other than the standard ones are exported to Minecraft 1.18 or later only. Use Change height to return to the standard limits for older versions.");
+    }
     const auto &world = project.dimensions.constFind(Overworld).value();
     require(world.contains(world.spawn), "Place the spawn point on an existing terrain column before exporting.");
     require(!hasLayer(world.at(world.spawn), Layer::Void), "Place the spawn point outside the void before exporting.");
@@ -7351,6 +7411,10 @@ void exportAnvil(const Project &project, const QString &destination, const Expor
             return !progress || progress((completed * 99 + percent) / count);
         });
         ++completed;
+    }
+    if (world.maxHeight && !(world.heightMapBase == MinY && world.maxHeight == MaxY + 1)) {
+        require(output.mkpath("datapacks"), "Could not create the datapacks directory.");
+        writeFile(output.filePath("datapacks/worldpainter.zip"), worldPainterDatapack(settings.edition, world.heightMapBase, world.maxHeight));
     }
     writeFile(output.filePath("level.dat"), levelData(levelWorld ? *levelWorld : world, settings, now, project));
     // JavaWorldExporter.copyDataPacks: readable files go into datapacks/; missing ones are skipped.
