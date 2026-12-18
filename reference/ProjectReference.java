@@ -613,6 +613,53 @@ public final class ProjectReference {
             // A bo3 object without block entities or random blocks: the Bo3Object and Bo3BlockSpec classes.
             types.put("bo3Object", org.pepsoft.worldpainter.layers.bo2.Bo3Object.load(
                     Path.of(System.getProperty("wp.objects", "tests/fixtures/objects")).resolve("shrine.bo3").toFile()));
+            // The other object classes the native writer builds, loaded from the test object files: a bo3 block with a
+            // tile entity, an MCEdit schematic with entities, a Sponge schem and a structure with entities.
+            final var objects = Path.of(System.getProperty("wp.objects", "tests/fixtures/objects"));
+            types.put("bo3TileObject", org.pepsoft.worldpainter.layers.bo2.Bo3Object.load(objects.resolve("cache.bo3").toFile()));
+            types.put("schematicObject", org.pepsoft.worldpainter.layers.bo2.Schematic.load(objects.resolve("menagerie.schematic").toFile()));
+            types.put("schemObject", org.pepsoft.worldpainter.layers.bo2.Schem.load(objects.resolve("porch.schem").toFile()));
+            types.put("structureObject", org.pepsoft.worldpainter.layers.bo2.Structure.load(objects.resolve("camp.nbt").toFile()));
+            // Every jnbt tag class, and a list of each element type for the ListTag element classes.
+            final var tags = new java.util.LinkedHashMap<String, org.jnbt.Tag>();
+            tags.put("byte", new org.jnbt.ByteTag("byte", (byte) 1));
+            tags.put("short", new org.jnbt.ShortTag("short", (short) 2));
+            tags.put("int", new org.jnbt.IntTag("int", 3));
+            tags.put("long", new org.jnbt.LongTag("long", 4L));
+            tags.put("float", new org.jnbt.FloatTag("float", 5f));
+            tags.put("double", new org.jnbt.DoubleTag("double", 6.0));
+            tags.put("bytes", new org.jnbt.ByteArrayTag("bytes", new byte[]{7}));
+            tags.put("string", new org.jnbt.StringTag("string", "eight"));
+            tags.put("ints", new org.jnbt.IntArrayTag("ints", new int[]{9}));
+            tags.put("longs", new org.jnbt.LongArrayTag("longs", new long[]{10L}));
+            tags.put("compound", new org.jnbt.CompoundTag("compound", new java.util.HashMap<>(Map.of("int", new org.jnbt.IntTag("int", 11)))));
+            final java.util.List<org.jnbt.Tag> elements = new java.util.ArrayList<>(tags.values());
+            for (final var element : elements) {
+                @SuppressWarnings({"unchecked", "rawtypes"})
+                final var list = new org.jnbt.ListTag("list" + element.getClass().getSimpleName(), element.getClass(), new java.util.ArrayList<>(List.of(element)));
+                tags.put(list.getName(), list);
+            }
+            @SuppressWarnings({"unchecked", "rawtypes"})
+            final var lists = new org.jnbt.ListTag("listListTag", org.jnbt.ListTag.class, new java.util.ArrayList<>(List.of(tags.get("listIntTag"))));
+            tags.put(lists.getName(), lists);
+            tags.put("listEndTag", new org.jnbt.ListTag<>("listEndTag", org.jnbt.EndTag.class, new java.util.ArrayList<>()));
+            types.put("nbtTags", new org.jnbt.CompoundTag("tags", new java.util.HashMap<>(tags)));
+            // The Entity and TileEntity classes Entity.fromNBT and TileEntity.fromNBT pick by id.
+            final var kinds = new java.util.ArrayList<Object>();
+            for (final String id : new String[]{"minecraft:pig", "Painting", "Villager", "Player"}) {
+                final var tag = new java.util.HashMap<String, org.jnbt.Tag>();
+                tag.put("id", new org.jnbt.StringTag("id", id));
+                kinds.add(org.pepsoft.minecraft.Entity.fromNBT(new org.jnbt.CompoundTag("", tag), new double[]{0.5, 0, 0.5}));
+            }
+            for (final String id : new String[]{"minecraft:barrel", "minecraft:chest", "minecraft:sign"}) {
+                final var tag = new java.util.HashMap<String, org.jnbt.Tag>();
+                tag.put("id", new org.jnbt.StringTag("id", id));
+                kinds.add(org.pepsoft.minecraft.TileEntity.fromNBT(new org.jnbt.CompoundTag("", tag)));
+            }
+            types.put("nbtItemKinds", kinds);
+            // A material with several properties: Guava's ImmutableMap form (one property gives an ImmutableBiMap).
+            types.put("multiPropertyMaterial", org.pepsoft.minecraft.Material.get("minecraft:oak_fence",
+                    Map.of("north", "false", "south", "false", "east", "true", "west", "false", "waterlogged", "false")));
         } catch (java.io.IOException e) {
             throw new java.io.UncheckedIOException(e);
         }
@@ -911,9 +958,17 @@ public final class ProjectReference {
             case "compare-object-preset" -> {
                 // Compares every object of a native Custom Objects preset with Java's own load of the file it names:
                 // dimensions, offset, every block's material and the attributes other than the file.
+                // A .world names a project: its first Custom Objects layer, which must also have paint.
                 final org.pepsoft.worldpainter.layers.Bo2Layer layer;
-                try (var in = new java.io.ObjectInputStream(new java.util.zip.GZIPInputStream(Files.newInputStream(Path.of(args[1]))))) {
-                    layer = (org.pepsoft.worldpainter.layers.Bo2Layer) in.readObject();
+                if (args[1].endsWith(".world")) {
+                    final var surface = load(args[1]).getDimension(Dimension.Anchor.NORMAL_DETAIL);
+                    layer = surface.getCustomLayers().stream().filter(org.pepsoft.worldpainter.layers.Bo2Layer.class::isInstance)
+                            .map(org.pepsoft.worldpainter.layers.Bo2Layer.class::cast).findFirst().orElseThrow();
+                    if (surface.getLayerValueAt(layer, 20, 30) != 15) { throw new IllegalStateException("The project lost the layer's paint"); }
+                } else {
+                    try (var in = new java.io.ObjectInputStream(new java.util.zip.GZIPInputStream(Files.newInputStream(Path.of(args[1]))))) {
+                        layer = (org.pepsoft.worldpainter.layers.Bo2Layer) in.readObject();
+                    }
                 }
                 int checked = 0;
                 for (final var object : layer.getObjectProvider().getAllObjects()) {

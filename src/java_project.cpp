@@ -287,6 +287,12 @@ public:
                 objects.push_back(&bo2Object(*objectPrototype, object));
             } else if (object.kind == CustomObject::Kind::Bo3 && !object.source.isEmpty() && object.java.isEmpty()) {
                 objects.push_back(&bo3Object(*objectPrototype, object));
+            } else if (object.kind == CustomObject::Kind::Schematic && !object.source.isEmpty() && object.java.isEmpty()) {
+                objects.push_back(&schematicObject(*objectPrototype, object));
+            } else if (object.kind == CustomObject::Kind::Schem && !object.source.isEmpty() && object.java.isEmpty()) {
+                objects.push_back(&schemObject(*objectPrototype, object));
+            } else if (object.kind == CustomObject::Kind::Structure && !object.source.isEmpty() && object.java.isEmpty()) {
+                objects.push_back(&structureObject(*objectPrototype, object));
             } else if (!object.java.isEmpty()) {
                 // An object read from Java keeps its serialized form, class graph included; edited attributes and names
                 // replace the stored ones.
@@ -451,10 +457,6 @@ public:
         QHash<QString, std::size_t> propertyIndex;
         QHash<qint64, std::size_t> blockIndex;
         int lowX = INT_MAX, highX = INT_MIN, lowY = INT_MAX, highY = INT_MIN, lowZ = INT_MAX, highZ = INT_MIN;
-        const auto unsupported = [&](const char *what) {
-            throw std::runtime_error(QStringLiteral("%1 can't be written to a Java project yet: its bo3 file uses %2.")
-                                         .arg(object.name, QLatin1String(what)).toStdString());
-        };
         for (auto line : QString::fromLatin1(object.source).split('\n')) {
             line = line.trimmed();
             if (line.isEmpty() || line.startsWith('#')) { continue; }
@@ -464,7 +466,6 @@ public:
                 if (open < 0 || close < 0) { throw std::runtime_error("Invalid bo3 block line."); }
                 const auto args = line.mid(open + 1, close - open - 1).split(',');
                 if (args.size() < 4) { throw std::runtime_error("Invalid bo3 block line."); }
-                if (args.size() > 4) { unsupported("block entity files"); }
                 const int x = args[0].toInt(), z = args[1].toInt(), y = args[2].toInt();
                 lowX = std::min(lowX, x); highX = std::max(highX, x);
                 lowY = std::min(lowY, y); highY = std::max(highY, y);
@@ -486,7 +487,9 @@ public:
                     blocks.emplace_back(&coords, &block);
                 }
             } else if (line.startsWith("RandomBlock")) {
-                unsupported("RandomBlock lines");
+                // Bo3BlockSpec.RandomBlock is not Serializable, so WorldPainter can't save such an object either.
+                throw std::runtime_error(QStringLiteral("%1 can't be saved in a Java project: WorldPainter can't save bo3 RandomBlock lines either.")
+                                             .arg(object.name).toStdString());
             } else if (line.startsWith("LightCheck") || line.startsWith("Branch") || line.startsWith("WeightedBranch")) {
                 continue;
             } else if (const int p = int(line.indexOf(':')); p >= 0) {
@@ -511,6 +514,16 @@ public:
             const auto index = object.blockAt(x, y, z);
             if (index < 0) { throw std::runtime_error("The bo3 file no longer matches the loaded object."); }
             const_cast<Object *>(spec)->fields["material"] = &gameMaterial(object.palette[object.firstChoice(index)]);
+            // A block entity file (Bo3Object.loadTileEntity): the loaded object holds it with x, y (height) and z relative
+            // to the object.
+            for (const auto &compound : object.blockEntities) {
+                const auto tag = nbt::read(compound);
+                const auto at = [&](const char *key) { const auto found = tag.fields.find(QLatin1String(key)); return found == tag.fields.end() ? INT_MIN : int(found->second.number); };
+                if (at("x") == x && at("y") == z && at("z") == y) {
+                    const_cast<Object *>(spec)->fields["tileEntity"] = &nbtItem(tag, false);
+                    break;
+                }
+            }
         }
         auto &value = clone(prototype);
         value.fields["name"] = &string(object.name);
@@ -520,6 +533,274 @@ public:
         value.fields["dimensions"] = &point3i(pointPrototype, highX - lowX + 1, highY - lowY + 1, highZ - lowZ + 1);
         value.scalars["version"] = 2;
         value.fields["attributes"] = objectAttributes(bo2Prototype, object.attributes);
+        return value;
+    }
+
+    // A jnbt tag prototype from the schema's "nbtTags" compound, by its key there.
+    const Object &tagPrototype(const QString &key) {
+        const auto &tags = type("nbtTags");
+        return namedEntry(field(tags, "value"), key);
+    }
+
+    // The org.jnbt graph of a native tag: Tag.name plus the class's value field. Lists keep their element class.
+    Object &jnbtTag(const nbt::Tag &tag, const QString &name) {
+        using nbt::Type;
+        static const std::map<Type, const char *> keys{{Type::Byte, "byte"}, {Type::Short, "short"}, {Type::Int, "int"},
+            {Type::Long, "long"}, {Type::Float, "float"}, {Type::Double, "double"}, {Type::Bytes, "bytes"}, {Type::String, "string"},
+            {Type::Ints, "ints"}, {Type::Longs, "longs"}, {Type::Compound, "compound"}, {Type::List, "listIntTag"}};
+        static const std::map<Type, const char *> lists{{Type::Byte, "listByteTag"}, {Type::Short, "listShortTag"},
+            {Type::Int, "listIntTag"}, {Type::Long, "listLongTag"}, {Type::Float, "listFloatTag"}, {Type::Double, "listDoubleTag"},
+            {Type::Bytes, "listByteArrayTag"}, {Type::String, "listStringTag"}, {Type::Ints, "listIntArrayTag"},
+            {Type::Longs, "listLongArrayTag"}, {Type::Compound, "listCompoundTag"}, {Type::List, "listListTag"}, {Type::End, "listEndTag"}};
+        const auto key = keys.find(tag.type);
+        if (key == keys.end()) { throw std::runtime_error("An object holds an NBT tag WorldPainter can't store."); }
+        const auto &prototype = tagPrototype(QLatin1String(key->second));
+        auto &value = clone(prototype);
+        value.fields["name"] = &string(name);
+        const auto bigEndian = [](const auto &numbers) {
+            using Number = std::decay_t<decltype(numbers[0])>;
+            QByteArray bytes(numbers.size() * qsizetype(sizeof(Number)), Qt::Uninitialized);
+            for (qsizetype i = 0; i < numbers.size(); ++i) { qToBigEndian<Number>(numbers[i], bytes.data() + i * qsizetype(sizeof(Number))); }
+            return bytes;
+        };
+        switch (tag.type) {
+        case Type::Byte: case Type::Short: case Type::Int: case Type::Long: value.scalars["value"] = tag.number; break;
+        case Type::Float: value.scalars["value"] = std::bit_cast<qint32>(float(tag.real)); break;
+        case Type::Double: value.scalars["value"] = std::bit_cast<qint64>(tag.real); break;
+        case Type::String: value.fields["value"] = &string(tag.text); break;
+        case Type::Bytes: value.fields["value"] = &array(field(prototype, "value"), tag.bytes); break;
+        case Type::Ints: value.fields["value"] = &array(field(prototype, "value"), bigEndian(tag.ints)); break;
+        case Type::Longs: value.fields["value"] = &array(field(prototype, "value"), bigEndian(tag.longs)); break;
+        case Type::Compound: {
+            Entries entries;
+            const auto keysInOrder = tag.keyOrder.isEmpty() ? [&] { QStringList all; for (const auto &[k, v] : tag.fields) { all.append(k); } return all; }()
+                                                            : tag.keyOrder;
+            for (const auto &child : keysInOrder) {
+                const auto found = tag.fields.find(child);
+                if (found == tag.fields.end()) { continue; }
+                entries.emplace_back(&string(child), &jnbtTag(found->second, child));
+            }
+            value.fields["value"] = &hashMap(field(prototype, "value"), std::move(entries));
+            break;
+        }
+        case Type::List: {
+            const auto element = lists.find(tag.children.empty() && tag.element == Type::End ? Type::End : tag.element);
+            if (element == lists.end()) { throw std::runtime_error("An object holds an NBT list WorldPainter can't store."); }
+            const auto &listPrototype = tagPrototype(QLatin1String(element->second));
+            value.fields["type"] = &field(listPrototype, "type");
+            std::vector<const Object *> items;
+            for (const auto &child : tag.children) { items.push_back(&jnbtTag(child, QString())); }
+            // ListTag may hold its elements in Collections.unmodifiableList(ArrayList): fill the inner list.
+            const auto &valuePrototype = field(listPrototype, "value");
+            if (const auto *inner = valuePrototype.get("list")) {
+                auto &wrapper = clone(valuePrototype);
+                auto &elements = list(*inner, items);
+                wrapper.fields["list"] = &elements;
+                if (wrapper.fields.contains("c")) { wrapper.fields["c"] = &elements; }
+                value.fields["value"] = &wrapper;
+            } else {
+                value.fields["value"] = &list(valuePrototype, items);
+            }
+            break;
+        }
+        default: break;
+        }
+        return value;
+    }
+
+    // An org.pepsoft.minecraft.Entity or TileEntity (AbstractNBTItem) of the class Entity.fromNBT or TileEntity.fromNBT
+    // picks for the tag's id.
+    Object &nbtItem(const nbt::Tag &tag, bool entity, const std::optional<std::array<double, 3>> &relPos = {}) {
+        const auto &kinds = type("nbtItemKinds");
+        QString id;
+        if (const auto found = tag.fields.find("id"); found != tag.fields.end()) { id = found->second.text; }
+        int index = 0;
+        if (entity) {
+            index = id == u"Painting" ? 1 : id == u"Villager" ? 2 : id == u"Player" ? 3 : 0;
+        } else {
+            index = id == u"Chest" || id == u"minecraft:chest" ? 5 : id == u"Sign" || id == u"minecraft:sign" ? 6 : 4;
+        }
+        const auto *prototype = index < int(kinds.children.size()) ? kinds.children[index] : nullptr;
+        if (!prototype) { throw std::runtime_error("The Java project schema has no entity classes."); }
+        auto &value = clone(*prototype);
+        value.fields["tag"] = &jnbtTag(tag, QString());
+        value.fields["tags"] = nullptr;
+        if (entity) {
+            if (relPos) {
+                QByteArray bytes(24, Qt::Uninitialized);
+                for (int i = 0; i < 3; ++i) { qToBigEndian<quint64>(std::bit_cast<quint64>((*relPos)[i]), bytes.data() + 8 * i); }
+                value.fields["relPos"] = &array(field(*kinds.children[0], "relPos"), bytes);
+            } else {
+                value.fields["relPos"] = nullptr;
+            }
+        }
+        return value;
+    }
+
+    // ArrayList (Schematic, Schem) or Guava ImmutableList (Structure) of the object's entities or block entities; null
+    // when there are none, as the Java loaders leave it.
+    const Object *nbtItems(const CustomObject &object, bool entities, const Object &listPrototype) {
+        std::vector<const Object *> items;
+        if (entities) {
+            for (const auto &entity : object.entities) { items.push_back(&nbtItem(nbt::read(entity.nbt), true, entity.relPos)); }
+        } else {
+            for (const auto &compound : object.blockEntities) { items.push_back(&nbtItem(nbt::read(compound), false)); }
+        }
+        if (items.empty()) { return nullptr; }
+        if (listPrototype.is("java.util.ArrayList")) { return &list(listPrototype, items); }
+        // ImmutableList's serialized form: ImmutableList.SerializedForm with its Object[] elements.
+        auto &form = clone(listPrototype);
+        auto &elements = clone(field(listPrototype, "elements"));
+        elements.children = items;
+        form.fields["elements"] = &elements;
+        return &form;
+    }
+
+    // The NBT root of a natively loaded object file (gzipped or not).
+    static nbt::Tag objectRoot(const CustomObject &object) {
+        const auto bytes = object.source.size() > 2 && quint8(object.source[0]) == 0x1f && quint8(object.source[1]) == 0x8b
+            ? nbt::unzip(object.source, 512 * 1024 * 1024) : object.source;
+        auto root = nbt::read(bytes);
+        if (root.type != nbt::Type::Compound) { throw std::runtime_error("The object file is not an NBT compound."); }
+        return root;
+    }
+
+    static nbt::Tag withoutKeys(nbt::Tag tag, std::initializer_list<const char *> keys) {
+        for (const auto *key : keys) {
+            tag.fields.erase(QLatin1String(key));
+            tag.keyOrder.removeAll(QLatin1String(key));
+        }
+        return tag;
+    }
+
+    // Schematic(name, tag, attributes): the whole root stays its AbstractNBTItem tag; the arrays, sizes and offsets are
+    // copied out of it, and the Entities and TileEntities become Entity and TileEntity objects.
+    Object &schematicObject(const Object &bo2Prototype, const CustomObject &object) {
+        const auto &prototype = type("schematicObject");
+        const auto root = objectRoot(object);
+        const auto get = [&](const char *key) -> const nbt::Tag * {
+            const auto found = root.fields.find(QLatin1String(key));
+            return found == root.fields.end() ? nullptr : &found->second;
+        };
+        auto &value = clone(prototype);
+        value.fields["tag"] = &jnbtTag(root, "Schematic");
+        value.fields["tags"] = nullptr;
+        value.fields["name"] = &string(object.name);
+        value.fields["materials"] = &string(get("Materials") ? get("Materials")->text : QStringLiteral("Alpha"));
+        const auto bytes = [&](const char *key, const char *fieldName) -> const Object * {
+            const auto *tag = get(key);
+            return tag ? &array(field(prototype, fieldName), tag->bytes) : nullptr;
+        };
+        value.fields["blocks"] = bytes("Blocks", "blocks");
+        value.fields["data"] = bytes("Data", "data");
+        value.fields["addBlocks"] = get("AddBlocks") ? &array(field(prototype, "blocks"), get("AddBlocks")->bytes) : nullptr;
+        const auto number = [&](const char *key) { const auto *tag = get(key); return tag ? tag->number : 0; };
+        value.scalars["width"] = qint16(number("Width"));
+        value.scalars["length"] = qint16(number("Length"));
+        value.scalars["height"] = qint16(number("Height"));
+        for (const auto *key : {"WEOffsetX", "WEOffsetY", "WEOffsetZ", "WEOriginX", "WEOriginY", "WEOriginZ"}) {
+            auto name = QString::fromLatin1(key);
+            name = QStringLiteral("we") + name.mid(2);
+            value.scalars[name] = qint32(number(key));
+        }
+        value.fields["entities"] = nbtItems(object, true, field(prototype, "entities"));
+        value.fields["tileEntities"] = object.blockEntities.isEmpty() ? nullptr : nbtItems(object, false, field(prototype, "entities"));
+        value.fields["dimensions"] = &point3i(field(prototype, "dimensions"), object.size.x, object.size.y, object.size.z);
+        value.fields["origin"] = nullptr;
+        value.scalars["version"] = 3;
+        value.fields["attributes"] = objectAttributes(bo2Prototype, object.attributes);
+        return value;
+    }
+
+    // Schem(tag, name): the root (inside "Schematic" for version 3) minus the palette, block data and entity tags; the
+    // palette as Material[], the blocks as int[] (palette indexes, x fastest then z then y).
+    Object &schemObject(const Object &bo2Prototype, const CustomObject &object) {
+        const auto &prototype = type("schemObject");
+        auto root = objectRoot(object);
+        if (const auto found = root.fields.find("Schematic"); found != root.fields.end() && found->second.type == nbt::Type::Compound) {
+            root = found->second;
+        }
+        const int version = root.fields.contains("Version") ? int(root.fields.at("Version").number) : 1;
+        root = version == 3 ? withoutKeys(root, {"Blocks", "Entities"})
+             : version == 2 ? withoutKeys(root, {"Palette", "BlockData", "BlockEntities", "Entities"})
+                            : withoutKeys(root, {"Palette", "BlockData", "TileEntities"});
+        auto &value = clone(prototype);
+        value.fields["tag"] = &jnbtTag(root, "Schematic");
+        value.fields["tags"] = nullptr;
+        value.fields["name"] = &string(object.name);
+        const int width = object.size.x, length = object.size.y, height = object.size.z;
+        value.scalars["width"] = width;
+        value.scalars["height"] = height;
+        value.scalars["length"] = length;
+        // A palette of the object's distinct materials, with plain air at the index of empty positions.
+        const auto &palettePrototype = field(prototype, "palette");
+        std::vector<const Object *> materials;
+        QHash<qint32, qint32> indexes;
+        const qint32 air = 0;
+        materials.push_back(&gameMaterial(resolveTerrainMaterial("minecraft:air", {})));
+        QByteArray blocks(qsizetype(width) * length * height * 4, Qt::Uninitialized);
+        for (int y = 0; y < height; ++y) {
+            for (int z = 0; z < length; ++z) {
+                for (int x = 0; x < width; ++x) {
+                    const auto block = object.blockAt(x, z, y);
+                    qint32 index = air;
+                    if (block >= 0) {
+                        const auto paletteIndex = object.firstChoice(block);
+                        const auto found = indexes.constFind(paletteIndex);
+                        if (found != indexes.cend()) { index = *found; }
+                        else {
+                            index = qint32(materials.size());
+                            indexes.insert(paletteIndex, index);
+                            materials.push_back(&gameMaterial(object.palette[paletteIndex]));
+                        }
+                    }
+                    qToBigEndian<qint32>(index, blocks.data() + 4 * (x + z * width + y * width * length));
+                }
+            }
+        }
+        auto &palette = clone(palettePrototype);
+        palette.children = materials;
+        value.fields["palette"] = &palette;
+        value.fields["blocks"] = &array(field(prototype, "blocks"), blocks);
+        value.fields["tileEntities"] = object.blockEntities.isEmpty() ? nullptr : nbtItems(object, false, field(prototype, "tileEntities"));
+        value.fields["entities"] = object.entities.isEmpty() ? nullptr : nbtItems(object, true, field(prototype, "tileEntities"));
+        value.fields["attributes"] = objectAttributes(bo2Prototype, object.attributes);
+        return value;
+    }
+
+    // Structure.load: the root without its palette, blocks and entities, a HashMap<Point3i, Material> of the blocks and
+    // ImmutableLists of the entities and block entities.
+    Object &structureObject(const Object &bo2Prototype, const CustomObject &object) {
+        const auto &prototype = type("structureObject");
+        auto root = objectRoot(object);
+        // Structure.load removes the palette, blocks and entities from the root (CompoundTag.setTag with null).
+        auto &value = clone(prototype);
+        auto &rootValue = jnbtTag(withoutKeys(root, {"palette", "blocks", "entities"}), QString());
+        value.fields["root"] = &rootValue;
+        value.fields["name"] = &string(object.name);
+        const auto &blocksPrototype = field(prototype, "blocks");
+        const auto &pointPrototype = [&]() -> const Object & {
+            for (std::size_t i = 0; i + 1 < blocksPrototype.children.size(); i += 2) {
+                if (blocksPrototype.children[i]) { return *blocksPrototype.children[i]; }
+            }
+            throw std::runtime_error("The Java project schema has no structure block position.");
+        }();
+        Entries blocks;
+        for (int x = 0; x < object.size.x; ++x) {
+            for (int y = 0; y < object.size.y; ++y) {
+                for (int z = 0; z < object.size.z; ++z) {
+                    const auto block = object.blockAt(x, y, z);
+                    if (block < 0) { continue; }
+                    blocks.emplace_back(&point3i(pointPrototype, x, y, z), &gameMaterial(object.palette[object.firstChoice(block)]));
+                }
+            }
+        }
+        value.fields["blocks"] = &hashMap(blocksPrototype, std::move(blocks));
+        value.fields["entities"] = object.entities.isEmpty() ? nullptr : nbtItems(object, true, field(prototype, "entities"));
+        const auto &listPrototype = prototype.get("tileEntities") ? *prototype.get("tileEntities") : field(prototype, "entities");
+        value.fields["tileEntities"] = object.blockEntities.isEmpty() ? nullptr : nbtItems(object, false, listPrototype);
+        auto attributes = object.attributes;
+        value.fields["attributes"] = objectAttributes(bo2Prototype, attributes);
         return value;
     }
 
@@ -974,7 +1255,11 @@ private:
         identity.fields["name"] = &string(material.id);
         identity.fields["properties"] = nullptr;
         if (!material.properties.isEmpty()) {
-            auto &properties = clone(field(field(prototype, "identity"), "properties"));
+            // ImmutableMap.copyOf gives a single property an ImmutableBiMap, and several a plain ImmutableMap, whose
+            // serialized forms differ (a BiMap refuses two properties with the same value).
+            const auto &mapPrototype = material.properties.size() > 1
+                ? field(field(type("multiPropertyMaterial"), "identity"), "properties") : field(field(prototype, "identity"), "properties");
+            auto &properties = clone(mapPrototype);
             auto &keys = clone(field(properties, "keys"));
             auto &values = clone(field(properties, "values"));
             keys.children.clear();
